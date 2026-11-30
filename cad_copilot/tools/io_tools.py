@@ -6,7 +6,7 @@ import math
 import os
 from typing import Any, Dict, List
 
-from .fc import FreeCADContext
+from .fc import FreeCADContext, global_placement
 from .registry import ToolError, ToolRegistry, array, boolean, num, string
 
 MESH_FORMATS = {".stl", ".obj", ".ply", ".off", ".amf", ".3mf", ".smf"}
@@ -87,11 +87,10 @@ def register(reg: ToolRegistry) -> None:
             mesh = None
             for o in objs:
                 shape = o.Shape.copy()
-                if hasattr(o, "getGlobalPlacement"):
-                    try:
-                        shape.Placement = o.getGlobalPlacement()
-                    except Exception:
-                        pass
+                try:
+                    shape.Placement = global_placement(o)
+                except Exception:
+                    pass
                 m = MeshPart.meshFromShape(
                     Shape=shape,
                     LinearDeflection=float(a["linear_deflection"]),

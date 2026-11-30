@@ -41,8 +41,7 @@ _COMMON_LIB_DIRS = [
 def find_freecad() -> bool:
     """Make ``import FreeCAD`` work if possible. Returns True on success."""
     try:
-        import FreeCAD  # type: ignore  # noqa: F401
-
+        importlib.import_module("FreeCAD")
         return True
     except ImportError:
         pass

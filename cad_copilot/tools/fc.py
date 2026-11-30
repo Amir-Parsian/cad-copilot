@@ -16,6 +16,7 @@ FreeCAD is imported lazily so the rest of the package works without it.
 from __future__ import annotations
 
 import math
+import warnings
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .registry import Tool, ToolContext, ToolError
@@ -39,6 +40,33 @@ def r(x: float, nd: int = 4) -> float:
 
 def rv(v: Any, nd: int = 4) -> List[float]:
     return [r(v.x, nd), r(v.y, nd), r(v.z, nd)]
+
+
+def global_placement(obj):
+    """Global placement of an object (quietly using the API available in this FreeCAD)."""
+    fn = getattr(obj, "getGlobalPlacement", None)
+    if fn is None:
+        return obj.Placement
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return fn()
+
+
+def center_of(geom):
+    """Center of a conic curve/surface: 'Location' in new FreeCAD, 'Center' in older versions."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        loc = getattr(geom, "Location", None)
+        return loc if loc is not None else geom.Center
+
+
+class Later:
+    """Placeholder for an object description that is computed after the recompute."""
+
+    __slots__ = ("obj", "detail")
+
+    def __init__(self, obj, detail: bool = True) -> None:
+        self.obj, self.detail = obj, detail
 
 
 class FreeCADContext(ToolContext):
@@ -247,9 +275,22 @@ class FreeCADContext(ToolContext):
     # ------------------------------------------------------------------
     # execution: transactions + recompute + validation
     # ------------------------------------------------------------------
+    def later(self, obj, detail: bool = True) -> Later:
+        """Describe ``obj`` in the tool result once the document has been recomputed."""
+        return Later(obj, detail)
+
+    def resolve(self, value: Any) -> Any:
+        if isinstance(value, Later):
+            return self.describe(value.obj, value.detail)
+        if isinstance(value, dict):
+            return {k: self.resolve(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.resolve(v) for v in value]
+        return value
+
     def invoke(self, tool: Tool, args: Dict[str, Any]) -> Any:
         if not tool.mutates:
-            return tool.func(self, args)
+            return self.resolve(tool.func(self, args))
 
         doc = self.active_doc(create=True)
         self.ensure_undo(doc)
@@ -269,6 +310,7 @@ class FreeCADContext(ToolContext):
                     "the operation produced invalid features (%s). The change was rolled back; "
                     "adjust the parameters and try again." % details
                 )
+            result = self.resolve(result)
         except BaseException:
             try:
                 doc.abortTransaction()

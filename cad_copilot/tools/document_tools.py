@@ -6,7 +6,7 @@ import json
 import math
 from typing import Any, Dict, List
 
-from .fc import FreeCADContext, r, rv
+from .fc import FreeCADContext, center_of, global_placement, r, rv
 from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, string, vec3
 
 _HELPER_TYPES = {"App::Origin", "App::Line", "App::Plane", "App::Point", "App::LocalCoordinateSystem"}
@@ -347,7 +347,7 @@ def register(reg: ToolRegistry) -> None:
             setattr(obj, prop, value)
         except Exception as exc:
             raise ToolError("could not set %s.%s (%s) to %r: %s" % (obj.Name, prop, ptype, a["value"], exc))
-        return {"object": obj.Name, "property": prop, "value": format_value(ctx, obj, prop), "result": ctx.describe(obj)}
+        return {"object": obj.Name, "property": prop, "value": format_value(ctx, obj, prop), "result": ctx.later(obj, False)}
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -373,7 +373,7 @@ def register(reg: ToolRegistry) -> None:
             obj.setExpression(a["property"], expr or None)
         except Exception as exc:
             raise ToolError("invalid expression for %s.%s: %s" % (obj.Name, a["property"], exc))
-        return {"object": obj.Name, "property": a["property"], "expression": expr or None, "result": ctx.describe(obj)}
+        return {"object": obj.Name, "property": a["property"], "expression": expr or None, "result": ctx.later(obj, False)}
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -573,8 +573,10 @@ def describe_element(ctx: FreeCADContext, el, name: str) -> Dict[str, Any]:
                 info["radius"] = r(surf.Radius)
             if hasattr(surf, "Axis") and info["type"] in ("Cylinder", "Cone", "Toroid", "SurfaceOfRevolution"):
                 info["axis"] = rv(surf.Axis)
-                if hasattr(surf, "Center"):
-                    info["axis_point"] = rv(surf.Center)
+                try:
+                    info["axis_point"] = rv(center_of(surf))
+                except Exception:
+                    pass
         elif st == "Edge":
             curve = el.Curve
             info["type"] = type(curve).__name__
@@ -591,8 +593,8 @@ def describe_element(ctx: FreeCADContext, el, name: str) -> Dict[str, Any]:
                     info["direction"] = rv(d)
             if hasattr(curve, "Radius"):
                 info["radius"] = r(curve.Radius)
-            if hasattr(curve, "Center"):
-                info["center"] = rv(curve.Center)
+            if info["type"] in ("Circle", "ArcOfCircle", "Ellipse", "ArcOfEllipse"):
+                info["center"] = rv(center_of(curve))
             if hasattr(curve, "Axis") and info["type"] in ("Circle", "Ellipse"):
                 info["axis"] = rv(curve.Axis)
             info["closed"] = bool(el.isClosed())
@@ -644,7 +646,8 @@ def sketch_details(ctx: FreeCADContext, sk) -> Dict[str, Any]:
                 item["start"] = [r(g.StartPoint.x), r(g.StartPoint.y)]
                 item["end"] = [r(g.EndPoint.x), r(g.EndPoint.y)]
             elif tname in ("Circle", "ArcOfCircle"):
-                item["center"] = [r(g.Center.x), r(g.Center.y)]
+                c = center_of(g)
+                item["center"] = [r(c.x), r(c.y)]
                 item["radius"] = r(g.Radius)
                 if tname == "ArcOfCircle":
                     item["start"] = [r(g.StartPoint.x), r(g.StartPoint.y)]
@@ -687,7 +690,7 @@ def sketch_details(ctx: FreeCADContext, sk) -> Dict[str, Any]:
     if sup:
         out["attached_to"] = _fmt(ctx, sup)
     out["map_mode"] = getattr(sk, "MapMode", None)
-    pl = sk.getGlobalPlacement() if hasattr(sk, "getGlobalPlacement") else sk.Placement
+    pl = global_placement(sk)
     out["global_placement"] = ctx.describe_placement(pl)
     out["normal"] = rv(pl.Rotation.multVec(ctx.App.Vector(0, 0, 1)))
     return out

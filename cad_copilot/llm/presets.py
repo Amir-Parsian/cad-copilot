@@ -33,7 +33,7 @@ PRESETS: List[Preset] = [
         "https://api.anthropic.com",
         "claude-opus-5-5",
         "ANTHROPIC_API_KEY",
-        options={"effort": "high", "prompt_caching": True, "fallbacks": "default"},
+        options={"effort": "high", "thinking_display": "summarized", "prompt_caching": True, "fallbacks": "default"},
         max_tokens=64000,
     ),
     Preset(

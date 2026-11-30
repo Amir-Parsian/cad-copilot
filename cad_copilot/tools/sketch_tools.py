@@ -6,7 +6,7 @@ import math
 from typing import Any, Dict, List, Tuple
 
 from .document_tools import sketch_details
-from .fc import FreeCADContext, parse_subelements, rv
+from .fc import FreeCADContext, global_placement, parse_subelements, rv
 from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, num, string, vec2
 
 GEOMETRY_ITEM = {
@@ -234,7 +234,7 @@ _PLANE_ROTATIONS: Dict[str, Tuple[Tuple[float, float, float], float]] = {
 
 def sketch_report(ctx: FreeCADContext, sk) -> Dict[str, Any]:
     d = sketch_details(ctx, sk)
-    pl = sk.getGlobalPlacement() if hasattr(sk, "getGlobalPlacement") else sk.Placement
+    pl = global_placement(sk)
     V = ctx.App.Vector
     d["sketch_x_axis_global"] = rv(pl.Rotation.multVec(V(1, 0, 0)))
     d["sketch_y_axis_global"] = rv(pl.Rotation.multVec(V(0, 1, 0)))

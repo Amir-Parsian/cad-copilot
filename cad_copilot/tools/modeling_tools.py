@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from .fc import FreeCADContext, element_index, parse_subelements
+from .fc import FreeCADContext, element_index, global_placement, parse_subelements
 from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, num, string, vec3
 
 _PRIMITIVES = {
@@ -71,6 +71,15 @@ def _set_midplane(feat, symmetric: bool) -> None:
                 return
             except Exception:
                 continue
+
+
+def _set_originals(feat, objs) -> None:
+    """Transformed features list their inputs in 'Originals' (<= 1.0) or 'Features' (newer)."""
+    for prop in ("Originals", "Features"):
+        if hasattr(feat, prop):
+            setattr(feat, prop, list(objs))
+            return
+    raise ToolError("%s has no Originals/Features property" % feat.TypeId)
 
 
 def _profile_body(ctx: FreeCADContext, profile):
@@ -150,7 +159,7 @@ def register(reg: ToolRegistry) -> None:
         if a.get("position") is not None or a.get("rotation_angle") is not None:
             obj.Placement = ctx.placement(a.get("position"), a.get("rotation_axis"), a.get("rotation_angle"))
         _label(obj, a.get("label"))
-        return {"created": ctx.describe(obj, detail=True)}
+        return {"created": ctx.later(obj)}
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -250,7 +259,7 @@ def register(reg: ToolRegistry) -> None:
             center = ctx.vec(a["rotation_center"]) if a.get("rotation_center") is not None else pl.Base
             pl = App.Placement(App.Vector(0, 0, 0), rot, center).multiply(pl)
         setattr(obj, prop, pl)
-        return {"object": obj.Name, "changed": prop, "placement": ctx.describe_placement(pl), "result": ctx.describe(obj)}
+        return {"object": obj.Name, "changed": prop, "placement": ctx.describe_placement(pl), "result": ctx.later(obj, False)}
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -286,7 +295,7 @@ def register(reg: ToolRegistry) -> None:
             pl.Base = pl.Base.add(ctx.vec(a["translate"]))
             new.Placement = pl
         _label(new, a.get("label"))
-        return {"created": ctx.describe(new, detail=True)}
+        return {"created": ctx.later(new)}
 
     # ------------------------------------------------------------------
     edge_props = {
@@ -328,7 +337,7 @@ def register(reg: ToolRegistry) -> None:
             feat.Edges = [(element_index(e), size, size) for e in edges]
             ctx.hide(obj)
         _label(feat, a.get("label"))
-        return {"created": ctx.describe(feat, detail=True), "edges": len(edges)}
+        return {"created": ctx.later(feat), "edges": len(edges)}
 
     @reg.tool(
         "fillet",
@@ -404,7 +413,7 @@ def register(reg: ToolRegistry) -> None:
         except Exception:
             pass
         _label(feat, a.get("label"))
-        return {"created": ctx.describe(feat, detail=True)}
+        return {"created": ctx.later(feat)}
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -456,7 +465,7 @@ def register(reg: ToolRegistry) -> None:
             feat.Reversed = bool(a["reversed"])
         ctx.hide(profile)
         _label(feat, a.get("label"))
-        return {"created": ctx.describe(feat, detail=True)}
+        return {"created": ctx.later(feat)}
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -496,7 +505,7 @@ def register(reg: ToolRegistry) -> None:
             feat.Reversed = bool(a["reversed"])
             ctx.hide(profile)
             _label(feat, a.get("label"))
-            return {"created": ctx.describe(feat, detail=True)}
+            return {"created": ctx.later(feat)}
         if not a.get("target"):
             raise ToolError("%s is not in a Body; give 'target' (the object to cut from)" % profile.Name)
         target = ctx.get_shape_obj(a["target"])
@@ -562,7 +571,7 @@ def register(reg: ToolRegistry) -> None:
                 raise ToolError("subtractive revolve needs a sketch inside a Body; otherwise revolve and use boolean cut")
             feat = doc.addObject("Part::Revolution", "Revolve")
             feat.Source = profile
-            pl = profile.getGlobalPlacement() if hasattr(profile, "getGlobalPlacement") else profile.Placement
+            pl = global_placement(profile)
             if axis == "sketch_v":
                 feat.Axis = pl.Rotation.multVec(App.Vector(0, 1, 0))
                 feat.Base = pl.Base
@@ -576,7 +585,7 @@ def register(reg: ToolRegistry) -> None:
             feat.Solid = True
         ctx.hide(profile)
         _label(feat, a.get("label"))
-        return {"created": ctx.describe(feat, detail=True)}
+        return {"created": ctx.later(feat)}
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -622,22 +631,22 @@ def register(reg: ToolRegistry) -> None:
             body = ctx.body_of(obj)
             if kind == "linear":
                 feat = body.newObject("PartDesign::LinearPattern", "LinearPattern")
-                feat.Originals = [obj]
+                _set_originals(feat, [obj])
                 feat.Direction = (ctx.origin_feature(body, a["direction"].upper() + "_Axis"), [""])
                 feat.Length = float(a["spacing"]) * (a["count"] - 1)
                 feat.Occurrences = a["count"]
             elif kind == "polar":
                 feat = body.newObject("PartDesign::PolarPattern", "PolarPattern")
-                feat.Originals = [obj]
+                _set_originals(feat, [obj])
                 feat.Axis = (ctx.origin_feature(body, a["axis"].upper() + "_Axis"), [""])
                 feat.Angle = float(a["angle"])
                 feat.Occurrences = a["count"]
             else:
                 feat = body.newObject("PartDesign::Mirrored", "Mirrored")
-                feat.Originals = [obj]
+                _set_originals(feat, [obj])
                 feat.MirrorPlane = (ctx.origin_feature(body, a["plane"].upper() + "_Plane"), [""])
             _label(feat, a.get("label"))
-            return {"created": ctx.describe(feat, detail=True)}
+            return {"created": ctx.later(feat)}
 
         if kind == "mirror":
             feat = doc.addObject("Part::Mirroring", "Mirror")
@@ -645,7 +654,7 @@ def register(reg: ToolRegistry) -> None:
             feat.Normal = {"XY": App.Vector(0, 0, 1), "XZ": App.Vector(0, 1, 0), "YZ": App.Vector(1, 0, 0)}[a["plane"]]
             feat.Base = center
             _label(feat, a.get("label"))
-            return {"created": ctx.describe(feat, detail=True), "note": "the original is kept; fuse them with boolean union if needed"}
+            return {"created": ctx.later(feat), "note": "the original is kept; fuse them with boolean union if needed"}
 
         try:
             import Draft  # type: ignore
@@ -677,7 +686,7 @@ def register(reg: ToolRegistry) -> None:
             feat.Shape = Part.makeCompound(shapes)
             ctx.hide(obj)
         _label(feat, a.get("label"))
-        return {"created": ctx.describe(feat, detail=True)}
+        return {"created": ctx.later(feat)}
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -728,7 +737,7 @@ def register(reg: ToolRegistry) -> None:
         feat.Closed = bool(a["closed"])
         ctx.hide(*profs)
         _label(feat, a.get("label"))
-        return {"created": ctx.describe(feat, detail=True)}
+        return {"created": ctx.later(feat)}
 
     @reg.tool(
         "sweep",
@@ -763,4 +772,4 @@ def register(reg: ToolRegistry) -> None:
             feat.Frenet = bool(a["frenet"])
         ctx.hide(prof, path)
         _label(feat, a.get("label"))
-        return {"created": ctx.describe(feat, detail=True)}
+        return {"created": ctx.later(feat)}
