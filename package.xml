@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>CAD Copilot</name>
+  <description>AI copilot for FreeCAD: a chat panel that models, edits and inspects geometry through a large language model of your choice (Anthropic Claude, OpenAI, Google Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-compatible API).</description>
+  <version>0.1.0</version>
+  <date>2026-11-30</date>
+  <maintainer email="noreply@github.com">Amir-Parsian</maintainer>
+  <license file="LICENSE">MIT</license>
+  <url type="repository" branch="main">https://github.com/Amir-Parsian/cad-copilot</url>
+  <url type="bugtracker">https://github.com/Amir-Parsian/cad-copilot/issues</url>
+  <icon>cad_copilot/resources/icons/copilot.svg</icon>
+  <freecadmin>0.21.0</freecadmin>
+  <pythonmin>3.8</pythonmin>
+
+  <content>
+    <workbench>
+      <name>CAD Copilot</name>
+      <classname>CadCopilotWorkbench</classname>
+      <subdirectory>./</subdirectory>
+      <icon>cad_copilot/resources/icons/copilot.svg</icon>
+      <tag>AI</tag>
+      <tag>LLM</tag>
+      <tag>assistant</tag>
+      <tag>automation</tag>
+    </workbench>
+  </content>
+</package>

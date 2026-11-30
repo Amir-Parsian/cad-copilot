@@ -1,0 +1,757 @@
+"""Document, object and property tools."""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any, Dict, List
+
+from .fc import FreeCADContext, r, rv
+from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, string, vec3
+
+_HELPER_TYPES = {"App::Origin", "App::Line", "App::Plane", "App::Point", "App::LocalCoordinateSystem"}
+_SKIP_PROPS = {"Shape", "Proxy", "ExpressionEngine", "Label2", "Visibility", "AttacherType", "_Body", "AttacherEngine"}
+
+
+def format_value(ctx: FreeCADContext, obj, prop: str) -> Any:
+    try:
+        value = obj.getPropertyByName(prop)
+    except Exception as exc:
+        return "<unreadable: %s>" % exc
+    return _fmt(ctx, value)
+
+
+def _fmt(ctx: FreeCADContext, value: Any, depth: int = 0) -> Any:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return r(value, 6)
+    tname = type(value).__name__
+    if tname == "Quantity":
+        return value.UserString
+    if tname == "Vector":
+        return rv(value, 6)
+    if tname == "Placement":
+        return ctx.describe_placement(value)
+    if tname == "Rotation":
+        return {"axis": rv(value.Axis), "angle_deg": r(math.degrees(value.Angle))}
+    if hasattr(value, "TypeId") and hasattr(value, "Name") and hasattr(value, "Document"):
+        return value.Name  # linked document object
+    if isinstance(value, tuple) and len(value) == 2 and hasattr(value[0], "Name"):
+        return {"object": value[0].Name, "elements": list(value[1]) if isinstance(value[1], (list, tuple)) else value[1]}
+    if isinstance(value, (list, tuple)):
+        if depth > 1:
+            return "<%d items>" % len(value)
+        items = [_fmt(ctx, v, depth + 1) for v in value[:50]]
+        if len(value) > 50:
+            items.append("... %d more" % (len(value) - 50))
+        return items
+    if tname in ("Shape", "TopoShape"):
+        return "<shape>"
+    text = str(value)
+    return text if len(text) < 300 else text[:300] + "..."
+
+
+def register(reg: ToolRegistry) -> None:
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "get_document_info",
+        """
+        Overview of the active FreeCAD document: every object with its internal name, label, type,
+        parent body, bounding box, volume and validity, plus the current selection. Call this first
+        to understand the model before changing it.
+        """,
+        {
+            "include_hidden": boolean("Include hidden objects (default true).", default=True),
+            "max_objects": integer("Maximum number of objects to list (default 200).", default=200, minimum=1),
+        },
+        category="inspect",
+    )
+    def get_document_info(ctx: FreeCADContext, a: Dict[str, Any]):
+        App = ctx.App
+        doc = App.ActiveDocument
+        docs = [d for d in App.listDocuments()]
+        if doc is None:
+            return {"active_document": None, "open_documents": docs, "hint": "use manage_document to create one"}
+        objs = [o for o in doc.Objects if o.TypeId not in _HELPER_TYPES]
+        if not a["include_hidden"]:
+            objs = [o for o in objs if getattr(o, "Visibility", True)]
+        listed = [ctx.describe(o) for o in objs[: a["max_objects"]]]
+        info: Dict[str, Any] = {
+            "active_document": doc.Name,
+            "label": doc.Label,
+            "file": doc.FileName or None,
+            "open_documents": docs,
+            "object_count": len(objs),
+            "objects": listed,
+        }
+        if len(objs) > a["max_objects"]:
+            info["truncated"] = True
+        body = ctx.active_body()
+        if body is not None:
+            info["active_body"] = body.Name
+            tip = getattr(body, "Tip", None)
+            info["active_body_tip"] = tip.Name if tip is not None else None
+        sel = _selection(ctx)
+        if sel:
+            info["selection"] = sel
+        bad = ctx.invalid_objects(doc)
+        if bad:
+            info["objects_with_errors"] = bad
+        return info
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "get_object_details",
+        """
+        Full details of one object: shape summary, placement, editable properties with values and
+        units, expressions, and for sketches the geometry and constraints (with indices) and whether
+        the sketch is fully constrained.
+        """,
+        {
+            "object": string("Object name or label."),
+            "include_properties": boolean("Include the property list (default true).", default=True),
+        },
+        required=["object"],
+        category="inspect",
+    )
+    def get_object_details(ctx: FreeCADContext, a: Dict[str, Any]):
+        obj = ctx.get(a["object"])
+        d = ctx.describe(obj, detail=True)
+        if a["include_properties"]:
+            props = {}
+            for p in obj.PropertiesList:
+                if p in _SKIP_PROPS:
+                    continue
+                try:
+                    mode = obj.getEditorMode(p) or []
+                except Exception:
+                    mode = []
+                if "Hidden" in mode:
+                    continue
+                props[p] = {"type": obj.getTypeIdOfProperty(p).replace("App::Property", ""), "value": format_value(ctx, obj, p)}
+                if "ReadOnly" in mode:
+                    props[p]["read_only"] = True
+            d["properties"] = props
+        expressions = getattr(obj, "ExpressionEngine", None) or []
+        if expressions:
+            d["expressions"] = {p: e for p, e in expressions}
+        if obj.TypeId.startswith("Sketcher::"):
+            d["sketch"] = sketch_details(ctx, obj)
+        group = getattr(obj, "Group", None)
+        if group:
+            d["children"] = [o.Name for o in group]
+        d["depends_on"] = [o.Name for o in obj.OutList if o.TypeId not in _HELPER_TYPES][:50]
+        d["used_by"] = [o.Name for o in obj.InList][:50]
+        return d
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "get_topology",
+        """
+        List faces, edges or vertices of an object's shape with geometric descriptions (type, center,
+        normal/direction, radius, length, area). Use it to pick sub-elements for fillet, chamfer,
+        shell, sketch attachment or measurement instead of guessing indices.
+        Filters: 'aligned' keeps planar faces whose normal (or edges whose line direction / circle
+        axis) is parallel to an axis; 'at' keeps elements lying at the extreme of the shape's
+        bounding box (e.g. at='max_z' gives the top face or top edges).
+        """,
+        {
+            "object": string("Object name or label."),
+            "kind": enum("Which sub-elements to list.", ["faces", "edges", "vertices"]),
+            "type_filter": string("Only this geometry type, e.g. Plane, Cylinder, Line, Circle."),
+            "aligned": enum("Keep elements aligned with an axis; a sign (+z/-z) also checks the face normal direction.",
+                            ["x", "y", "z", "+x", "-x", "+y", "-y", "+z", "-z"]),
+            "at": enum("Keep elements at the bounding-box extreme.", ["min_x", "max_x", "min_y", "max_y", "min_z", "max_z"]),
+            "near": vec3("Sort by distance to this point"),
+            "limit": integer("Maximum elements to return (default 60).", default=60, minimum=1),
+        },
+        required=["object", "kind"],
+        category="inspect",
+    )
+    def get_topology(ctx: FreeCADContext, a: Dict[str, Any]):
+        obj = ctx.get_shape_obj(a["object"])
+        shape = obj.Shape
+        kind = a["kind"]
+        elems = {"faces": shape.Faces, "edges": shape.Edges, "vertices": shape.Vertexes}[kind]
+        prefix = {"faces": "Face", "edges": "Edge", "vertices": "Vertex"}[kind]
+        bb = shape.BoundBox
+        tol = max(bb.DiagonalLength * 1e-6, 1e-7)
+        out = []
+        for i, el in enumerate(elems, start=1):
+            info = describe_element(ctx, el, prefix + str(i))
+            if a.get("type_filter") and info.get("type", "").lower() != a["type_filter"].lower():
+                continue
+            if a.get("aligned") and not _aligned(info, a["aligned"]):
+                continue
+            if a.get("at") and not _at_extreme(el.BoundBox, bb, a["at"], tol):
+                continue
+            if a.get("near"):
+                p = ctx.vec(a["near"])
+                try:
+                    info["distance"] = r(el.distToShape(_vertex(ctx, p))[0])
+                except Exception:
+                    info["distance"] = None
+            out.append(info)
+        if a.get("near"):
+            out.sort(key=lambda d: d.get("distance") if d.get("distance") is not None else 1e30)
+        total = len(out)
+        out = out[: a["limit"]]
+        res: Dict[str, Any] = {"object": obj.Name, "kind": kind, "count": total, "elements": out}
+        if total > len(out):
+            res["truncated"] = "%d more not shown; use filters" % (total - len(out))
+        return res
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "get_selection",
+        "The objects and sub-elements (faces/edges/vertices) the user has selected in the 3D view.",
+        {},
+        category="inspect",
+    )
+    def get_selection(ctx: FreeCADContext, a: Dict[str, Any]):
+        return {"selection": _selection(ctx)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "manage_document",
+        """
+        Create, open, save or switch documents.
+        actions: new (name), open (path), save (current file), save_as (path), activate (name), list.
+        """,
+        {
+            "action": enum("What to do.", ["new", "open", "save", "save_as", "activate", "list"]),
+            "name": string("Document name for new/activate."),
+            "path": string("File path (.FCStd) for open/save_as."),
+        },
+        required=["action"],
+        category="document",
+    )
+    def manage_document(ctx: FreeCADContext, a: Dict[str, Any]):
+        App = ctx.App
+        action = a["action"]
+        if action == "list":
+            return {"documents": list(App.listDocuments()), "active": App.ActiveDocument.Name if App.ActiveDocument else None}
+        if action == "new":
+            doc = App.newDocument(a.get("name") or "Unnamed")
+            ctx.ensure_undo(doc)
+            _activate(ctx, doc.Name)
+            return {"created": doc.Name}
+        if action == "open":
+            if not a.get("path"):
+                raise ToolError("path is required")
+            doc = App.openDocument(a["path"])
+            ctx.ensure_undo(doc)
+            _activate(ctx, doc.Name)
+            return {"opened": doc.Name, "objects": len(doc.Objects)}
+        doc = ctx.active_doc()
+        if action == "save":
+            if not doc.FileName:
+                raise ToolError("the document has never been saved; use save_as with a path")
+            doc.save()
+            return {"saved": doc.FileName}
+        if action == "save_as":
+            path = a.get("path")
+            if not path:
+                raise ToolError("path is required")
+            if not path.lower().endswith(".fcstd"):
+                path += ".FCStd"
+            doc.saveAs(path)
+            return {"saved": doc.FileName}
+        if action == "activate":
+            if a.get("name") not in App.listDocuments():
+                raise ToolError("no open document %r; open documents: %s" % (a.get("name"), list(App.listDocuments())))
+            _activate(ctx, a["name"])
+            return {"active": a["name"]}
+        raise ToolError("unknown action %r" % action)
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "delete_objects",
+        "Delete objects. Fails if other objects depend on them unless with_dependents is true.",
+        {
+            "objects": array({"type": "string"}, "Object names or labels."),
+            "with_dependents": boolean("Also delete objects that use them (default false).", default=False),
+        },
+        required=["objects"],
+        mutates=True,
+        category="edit",
+    )
+    def delete_objects(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        targets = [ctx.get(n) for n in a["objects"]]
+        names = {o.Name for o in targets}
+        if a["with_dependents"]:
+            stack = list(targets)
+            while stack:
+                o = stack.pop()
+                for dep in o.InList:
+                    if dep.Name not in names and dep.TypeId != "PartDesign::Body":
+                        names.add(dep.Name)
+                        stack.append(dep)
+        else:
+            for o in targets:
+                deps = [d.Name for d in o.InList if d.Name not in names and d.TypeId != "PartDesign::Body"]
+                if deps:
+                    raise ToolError("%s is used by %s; set with_dependents=true or delete those first" % (o.Name, ", ".join(deps)))
+        removed = []
+        for name in list(names):
+            obj = doc.getObject(name)
+            if obj is None:
+                continue
+            if obj.TypeId == "PartDesign::Body" and hasattr(obj, "removeObjectsFromDocument"):
+                obj.removeObjectsFromDocument()
+            else:
+                body = ctx.body_of(obj)
+                if body is not None and body is not obj:
+                    try:
+                        body.removeObject(obj)  # lets the Body relink its Tip / BaseFeature
+                    except Exception:
+                        pass
+            if doc.getObject(name) is not None:
+                doc.removeObject(name)
+            removed.append(name)
+        return {"deleted": sorted(removed)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "set_property",
+        """
+        Set a property of an object. 'value' is a string interpreted by property type:
+        numbers or quantities with units ("12.5", "10 mm", "45 deg", "1 in"), true/false, enumeration
+        names, object names for links, JSON for vectors ([x,y,z]), lists and placements
+        ({"position":[x,y,z],"rotation_axis":[0,0,1],"rotation_angle":30}).
+        Use get_object_details to see property names and types.
+        """,
+        {
+            "object": string("Object name or label."),
+            "property": string("Property name, e.g. Length, Radius, Placement, Reversed."),
+            "value": string("New value (see description)."),
+        },
+        required=["object", "property", "value"],
+        mutates=True,
+        category="edit",
+    )
+    def set_property(ctx: FreeCADContext, a: Dict[str, Any]):
+        obj = ctx.get(a["object"])
+        prop = a["property"]
+        if prop not in obj.PropertiesList:
+            close = [p for p in obj.PropertiesList if p.lower() == prop.lower()]
+            if close:
+                prop = close[0]
+            else:
+                raise ToolError("%s has no property %r. Properties: %s" % (obj.Name, prop, ", ".join(obj.PropertiesList)))
+        ptype = obj.getTypeIdOfProperty(prop)
+        value = coerce_property_value(ctx, ptype, a["value"])
+        try:
+            setattr(obj, prop, value)
+        except Exception as exc:
+            raise ToolError("could not set %s.%s (%s) to %r: %s" % (obj.Name, prop, ptype, a["value"], exc))
+        return {"object": obj.Name, "property": prop, "value": format_value(ctx, obj, prop), "result": ctx.describe(obj)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "set_expression",
+        """
+        Bind a property to an expression so it updates automatically (parametric design), e.g.
+        object="Pad", property="Length", expression="Params.thickness * 2". Reference other objects by
+        name (Box.Length) or label (<<My Box>>.Length). An empty expression removes the binding.
+        """,
+        {
+            "object": string("Object name or label."),
+            "property": string("Property name (use dotted paths for sub-values, e.g. Placement.Base.x)."),
+            "expression": string("FreeCAD expression; empty string clears it."),
+        },
+        required=["object", "property", "expression"],
+        mutates=True,
+        category="edit",
+    )
+    def set_expression(ctx: FreeCADContext, a: Dict[str, Any]):
+        obj = ctx.get(a["object"])
+        expr = a["expression"].strip()
+        try:
+            obj.setExpression(a["property"], expr or None)
+        except Exception as exc:
+            raise ToolError("invalid expression for %s.%s: %s" % (obj.Name, a["property"], exc))
+        return {"object": obj.Name, "property": a["property"], "expression": expr or None, "result": ctx.describe(obj)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "set_parameters",
+        """
+        Create or update a parameter spreadsheet (one named parameter per row with an alias) so
+        dimensions can be driven by set_expression. Values may include units ("25 mm").
+        Returns the expression prefix to reference them, e.g. Params.width.
+        """,
+        {
+            "spreadsheet": string("Spreadsheet name/label (default Params).", default="Params"),
+            "parameters": array(
+                {
+                    "type": "object",
+                    "properties": {
+                        "name": string("Alias, a valid identifier like wall_thickness."),
+                        "value": string("Value or expression, e.g. 3, '25 mm', 'width / 2'."),
+                        "description": string("Optional comment."),
+                    },
+                    "required": ["name", "value"],
+                },
+                "Parameters to set.",
+            ),
+        },
+        required=["parameters"],
+        mutates=True,
+        category="edit",
+    )
+    def set_parameters(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        label = a["spreadsheet"]
+        sheet = doc.getObject(label) or (doc.getObjectsByLabel(label) or [None])[0]
+        if sheet is None:
+            sheet = doc.addObject("Spreadsheet::Sheet", label)
+            sheet.Label = label
+            sheet.set("A1", "Parameter")
+            sheet.set("B1", "Value")
+            sheet.set("C1", "Description")
+        elif sheet.TypeId != "Spreadsheet::Sheet":
+            raise ToolError("%s is not a spreadsheet" % label)
+        # existing aliases -> rows
+        rows: Dict[str, int] = {}
+        for row in range(2, 500):
+            alias = sheet.getAlias("B%d" % row) if hasattr(sheet, "getAlias") else None
+            if alias:
+                rows[alias] = row
+            elif not sheet.getContents("A%d" % row):
+                break
+        next_row = max(list(rows.values()) + [1]) + 1
+        written = []
+        for p in a["parameters"]:
+            name = p["name"].strip()
+            if not name.isidentifier():
+                raise ToolError("parameter name %r must be a valid identifier" % name)
+            row = rows.get(name)
+            if row is None:
+                row = next_row
+                next_row += 1
+            value = str(p["value"]).strip()
+            if not value.startswith(("=", "'")):
+                value = "=" + value  # numbers, quantities and expressions all evaluate
+            sheet.set("A%d" % row, name)
+            sheet.set("B%d" % row, value)
+            if p.get("description"):
+                sheet.set("C%d" % row, p["description"])
+            if rows.get(name) is None:
+                sheet.setAlias("B%d" % row, name)
+            written.append(name)
+        doc.recompute()
+        values = {}
+        for name in written:
+            try:
+                values[name] = _fmt(ctx, getattr(sheet, name))
+            except Exception:
+                values[name] = None
+        return {"spreadsheet": sheet.Name, "reference_as": "%s.<name>" % sheet.Name, "values": values}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "set_appearance",
+        "Change visibility, color or transparency of objects (color/transparency need the GUI).",
+        {
+            "objects": array({"type": "string"}, "Object names or labels."),
+            "visible": boolean("Show or hide."),
+            "color": array({"type": "number"}, "RGB color with components 0-1, e.g. [0.8, 0.2, 0.2].", minItems=3, maxItems=3),
+            "transparency": integer("0 (opaque) to 100.", minimum=0, maximum=100),
+        },
+        required=["objects"],
+        category="view",
+    )
+    def set_appearance(ctx: FreeCADContext, a: Dict[str, Any]):
+        changed = []
+        for n in a["objects"]:
+            obj = ctx.get(n)
+            if a.get("visible") is not None:
+                obj.Visibility = a["visible"]
+            vo = getattr(obj, "ViewObject", None)
+            if vo is not None:
+                if a.get("color") is not None and hasattr(vo, "ShapeColor"):
+                    vo.ShapeColor = tuple(float(c) for c in a["color"])
+                if a.get("transparency") is not None and hasattr(vo, "Transparency"):
+                    vo.Transparency = int(a["transparency"])
+            changed.append(obj.Name)
+        return {"updated": changed}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "undo",
+        "Undo (or redo) the last document changes, e.g. to revert your own step that went wrong.",
+        {
+            "steps": integer("How many steps (default 1).", default=1, minimum=1, maximum=50),
+            "redo": boolean("Redo instead of undo.", default=False),
+        },
+        category="edit",
+    )
+    def undo(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        names = list(getattr(doc, "RedoNames" if a["redo"] else "UndoNames", []) or [])
+        done = []
+        for i in range(a["steps"]):
+            if i >= len(names):
+                break
+            (doc.redo if a["redo"] else doc.undo)()
+            done.append(names[i])
+        doc.recompute()
+        return {"redone" if a["redo"] else "undone": done, "remaining_undo": list(getattr(doc, "UndoNames", []) or [])[:10]}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "recompute",
+        "Recompute the active document and report objects that are in an error state.",
+        {},
+        category="edit",
+    )
+    def recompute(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        doc.recompute()
+        bad = ctx.invalid_objects(doc)
+        return {"recomputed": doc.Name, "objects_with_errors": bad or None}
+
+
+# ----------------------------------------------------------------------
+# helpers
+# ----------------------------------------------------------------------
+
+
+def _activate(ctx: FreeCADContext, name: str) -> None:
+    ctx.App.setActiveDocument(name)
+    if ctx.Gui is not None:
+        try:
+            ctx.Gui.activateDocument(name)
+        except Exception:
+            pass
+
+
+def _selection(ctx: FreeCADContext) -> List[Dict[str, Any]]:
+    if ctx.Gui is None:
+        return []
+    out = []
+    try:
+        for s in ctx.Gui.Selection.getSelectionEx():
+            item: Dict[str, Any] = {"object": s.ObjectName, "label": s.Object.Label}
+            if s.SubElementNames:
+                item["elements"] = list(s.SubElementNames)
+            if getattr(s, "PickedPoints", None):
+                item["picked_points"] = [rv(p) for p in s.PickedPoints[:5]]
+            out.append(item)
+    except Exception:
+        pass
+    return out
+
+
+def _vertex(ctx: FreeCADContext, p):
+    import Part  # type: ignore
+
+    return Part.Vertex(p)
+
+
+def describe_element(ctx: FreeCADContext, el, name: str) -> Dict[str, Any]:
+    info: Dict[str, Any] = {"name": name}
+    st = type(el).__name__
+    try:
+        if st == "Face":
+            surf = el.Surface
+            info["type"] = type(surf).__name__
+            info["area"] = r(el.Area, 3)
+            c = el.CenterOfMass
+            info["center"] = rv(c)
+            try:
+                u, v = el.Surface.parameter(c)
+                n = el.normalAt(u, v)
+                if info["type"] == "Plane":
+                    info["normal"] = rv(n)
+            except Exception:
+                pass
+            if hasattr(surf, "Radius"):
+                info["radius"] = r(surf.Radius)
+            if hasattr(surf, "Axis") and info["type"] in ("Cylinder", "Cone", "Toroid", "SurfaceOfRevolution"):
+                info["axis"] = rv(surf.Axis)
+                if hasattr(surf, "Center"):
+                    info["axis_point"] = rv(surf.Center)
+        elif st == "Edge":
+            curve = el.Curve
+            info["type"] = type(curve).__name__
+            info["length"] = r(el.Length)
+            vs = el.Vertexes
+            if vs:
+                info["start"] = rv(vs[0].Point)
+                if len(vs) > 1:
+                    info["end"] = rv(vs[-1].Point)
+            if info["type"] == "Line":
+                d = vs[-1].Point.sub(vs[0].Point) if len(vs) > 1 else None
+                if d is not None and d.Length > 0:
+                    d.normalize()
+                    info["direction"] = rv(d)
+            if hasattr(curve, "Radius"):
+                info["radius"] = r(curve.Radius)
+            if hasattr(curve, "Center"):
+                info["center"] = rv(curve.Center)
+            if hasattr(curve, "Axis") and info["type"] in ("Circle", "Ellipse"):
+                info["axis"] = rv(curve.Axis)
+            info["closed"] = bool(el.isClosed())
+        elif st == "Vertex":
+            info["type"] = "Vertex"
+            info["point"] = rv(el.Point)
+    except Exception as exc:  # pragma: no cover
+        info["error"] = str(exc)
+    return info
+
+
+def _aligned(info: Dict[str, Any], spec: str) -> bool:
+    axis = spec[-1]
+    sign = spec[0] if len(spec) == 2 else ""
+    idx = "xyz".index(axis)
+    vec = info.get("normal") or info.get("direction") or info.get("axis")
+    if not vec:
+        return False
+    comp = vec[idx]
+    others = [abs(vec[i]) for i in range(3) if i != idx]
+    if abs(abs(comp) - 1.0) > 1e-3 or max(others) > 1e-3:
+        return False
+    if sign and "normal" in info:
+        return (comp > 0) == (sign == "+")
+    return True
+
+
+def _at_extreme(ebb, bb, spec: str, tol: float) -> bool:
+    which, axis = spec.split("_")
+    A = axis.upper()
+    if which == "max":
+        return getattr(ebb, A + "Min") >= getattr(bb, A + "Max") - tol
+    return getattr(ebb, A + "Max") <= getattr(bb, A + "Min") + tol
+
+
+def sketch_details(ctx: FreeCADContext, sk) -> Dict[str, Any]:
+    geo = []
+    for i, g in enumerate(sk.Geometry):
+        item: Dict[str, Any] = {"index": i, "type": type(g).__name__}
+        try:
+            construction = sk.getConstruction(i) if hasattr(sk, "getConstruction") else False
+        except Exception:
+            construction = False
+        if construction:
+            item["construction"] = True
+        tname = item["type"]
+        try:
+            if tname == "LineSegment":
+                item["start"] = [r(g.StartPoint.x), r(g.StartPoint.y)]
+                item["end"] = [r(g.EndPoint.x), r(g.EndPoint.y)]
+            elif tname in ("Circle", "ArcOfCircle"):
+                item["center"] = [r(g.Center.x), r(g.Center.y)]
+                item["radius"] = r(g.Radius)
+                if tname == "ArcOfCircle":
+                    item["start"] = [r(g.StartPoint.x), r(g.StartPoint.y)]
+                    item["end"] = [r(g.EndPoint.x), r(g.EndPoint.y)]
+            elif tname == "Point":
+                item["point"] = [r(g.X), r(g.Y)]
+        except Exception:
+            pass
+        geo.append(item)
+    cons = []
+    for i, c in enumerate(sk.Constraints):
+        item = {"index": i, "type": c.Type, "first": c.First}
+        if c.Second not in (-2000, None) and c.Second >= -2:
+            item["second"] = c.Second
+        if c.Type in ("Distance", "DistanceX", "DistanceY", "Radius", "Diameter", "Angle"):
+            val = c.Value
+            item["value"] = r(math.degrees(val)) if c.Type == "Angle" else r(val)
+        if c.Name:
+            item["name"] = c.Name
+        cons.append(item)
+    out: Dict[str, Any] = {"geometry": geo, "constraints": cons}
+    for attr in ("FullyConstrained",):
+        if hasattr(sk, attr):
+            try:
+                out["fully_constrained"] = bool(getattr(sk, attr))
+            except Exception:
+                pass
+    for attr, key in (("Conflicting", "conflicting"), ("Redundant", "redundant"), ("MalformedConstraints", "malformed")):
+        val = getattr(sk, attr, None)
+        if val:
+            out[key] = list(val) if isinstance(val, (list, tuple)) else val
+    try:
+        out["closed_wires"] = sum(1 for w in sk.Shape.Wires if w.isClosed())
+        out["open_wires"] = sum(1 for w in sk.Shape.Wires if not w.isClosed())
+    except Exception:
+        pass
+    sup = getattr(sk, "AttachmentSupport", None)
+    if sup is None:
+        sup = getattr(sk, "Support", None)
+    if sup:
+        out["attached_to"] = _fmt(ctx, sup)
+    out["map_mode"] = getattr(sk, "MapMode", None)
+    pl = sk.getGlobalPlacement() if hasattr(sk, "getGlobalPlacement") else sk.Placement
+    out["global_placement"] = ctx.describe_placement(pl)
+    out["normal"] = rv(pl.Rotation.multVec(ctx.App.Vector(0, 0, 1)))
+    return out
+
+
+def coerce_property_value(ctx: FreeCADContext, ptype: str, text: str) -> Any:
+    App = ctx.App
+    t = ptype.replace("App::Property", "")
+    s = text.strip()
+    if t in ("Bool",):
+        if s.lower() in ("true", "1", "yes", "on"):
+            return True
+        if s.lower() in ("false", "0", "no", "off"):
+            return False
+        raise ToolError("expected true/false")
+    if t in ("Integer", "IntegerConstraint", "PercentConstraint"):
+        return int(float(s))
+    if t in ("Float", "FloatConstraint", "Precision"):
+        return float(s)
+    if t in ("String", "Enumeration", "Font", "Path", "File", "FileIncluded", "UUID"):
+        return s
+    if t in (
+        "Length", "Distance", "Angle", "Quantity", "QuantityConstraint", "Area", "Volume", "Speed", "Acceleration",
+        "Force", "Pressure", "Frequency", "VacuumPermittivity", "Mass",
+    ):
+        try:
+            return float(s)
+        except ValueError:
+            try:
+                return App.Units.Quantity(s)
+            except Exception as exc:
+                raise ToolError("could not parse quantity %r: %s" % (s, exc))
+    if t in ("Vector", "VectorDistance", "Position", "Direction", "Move"):
+        v = _json(s)
+        if not isinstance(v, list) or len(v) != 3:
+            raise ToolError("expected a JSON vector [x, y, z]")
+        return ctx.vec(v)
+    if t == "Placement":
+        v = _json(s)
+        if not isinstance(v, dict):
+            raise ToolError('expected {"position":[x,y,z],"rotation_axis":[x,y,z],"rotation_angle":deg}')
+        return ctx.placement(v.get("position"), v.get("rotation_axis"), v.get("rotation_angle", 0))
+    if t in ("Link", "LinkChild", "LinkGlobal", "LinkHidden"):
+        return None if s in ("", "null", "None") else ctx.get(s)
+    if t in ("LinkList", "LinkListChild", "LinkListGlobal", "LinkListHidden"):
+        v = _json(s)
+        return [ctx.get(n) for n in (v if isinstance(v, list) else [v])]
+    if t in ("LinkSub", "LinkSubChild", "LinkSubGlobal", "LinkSubHidden"):
+        v = _json(s)
+        if not isinstance(v, dict) or "object" not in v:
+            raise ToolError('expected {"object": name, "elements": ["Face1", ...]}')
+        return (ctx.get(v["object"]), list(v.get("elements") or []))
+    if t in ("Color",):
+        v = _json(s)
+        return tuple(float(x) for x in v)
+    # generic: try JSON, then the raw string
+    try:
+        return json.loads(s)
+    except ValueError:
+        return s
+
+
+def _json(s: str) -> Any:
+    try:
+        return json.loads(s)
+    except ValueError:
+        raise ToolError("value must be valid JSON here, got %r" % s)

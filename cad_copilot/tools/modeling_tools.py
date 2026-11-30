@@ -1,0 +1,766 @@
+"""Solid modeling tools.
+
+Most tools work in both FreeCAD workflows and pick the right feature type
+automatically:
+
+* **Part (CSG)** - free-standing parametric objects combined with booleans.
+* **PartDesign** - a Body containing a chain of features (sketch -> Pad ->
+  Pocket -> Fillet ...). When the input belongs to a Body, the PartDesign
+  feature is created inside that Body.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from .fc import FreeCADContext, element_index, parse_subelements
+from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, num, string, vec3
+
+_PRIMITIVES = {
+    # kind: (Part type, PartDesign suffix, {arg: property})
+    "box": ("Part::Box", "Box", {"length": "Length", "width": "Width", "height": "Height"}),
+    "cylinder": ("Part::Cylinder", "Cylinder", {"radius": "Radius", "height": "Height", "angle": "Angle"}),
+    "sphere": ("Part::Sphere", "Sphere", {"radius": "Radius"}),
+    "cone": ("Part::Cone", "Cone", {"radius1": "Radius1", "radius2": "Radius2", "height": "Height", "angle": "Angle"}),
+    "torus": ("Part::Torus", "Torus", {"radius1": "Radius1", "radius2": "Radius2"}),
+    "prism": ("Part::Prism", "Prism", {"sides": "Polygon", "radius": "Circumradius", "height": "Height"}),
+    "ellipsoid": ("Part::Ellipsoid", "Ellipsoid", {"radius1": "Radius1", "radius2": "Radius2", "radius3": "Radius3"}),
+    "wedge": ("Part::Wedge", "Wedge", {}),
+    "plane": ("Part::Plane", None, {"length": "Length", "width": "Width"}),
+    "helix": ("Part::Helix", None, {"pitch": "Pitch", "height": "Height", "radius": "Radius"}),
+}
+
+_PLACEMENT_PROPS = {
+    "position": vec3("Position of the object's origin"),
+    "rotation_axis": vec3("Rotation axis"),
+    "rotation_angle": num("Rotation angle in degrees about rotation_axis."),
+}
+
+
+def is_partdesign_feature(obj) -> bool:
+    return obj.TypeId.startswith("PartDesign::") and obj.TypeId != "PartDesign::Body"
+
+
+def pd_base_feature(ctx: FreeCADContext, obj):
+    """For PartDesign operations: (body, feature whose shape the edges/faces refer to)."""
+    body = ctx.body_of(obj)
+    if body is None:
+        return None, None
+    if obj.TypeId == "PartDesign::Body":
+        tip = getattr(obj, "Tip", None)
+        if tip is None:
+            raise ToolError("Body %s has no features yet" % obj.Name)
+        return body, tip
+    return body, obj
+
+
+def _set_if(obj, prop: str, value: Any) -> bool:
+    if hasattr(obj, prop):
+        setattr(obj, prop, value)
+        return True
+    return False
+
+
+def _set_midplane(feat, symmetric: bool) -> None:
+    if not symmetric:
+        return
+    if not _set_if(feat, "Midplane", True):
+        for value in ("Symmetric", "Symmetric to plane"):
+            try:
+                feat.SideType = value
+                return
+            except Exception:
+                continue
+
+
+def _profile_body(ctx: FreeCADContext, profile):
+    body = ctx.body_of(profile)
+    return body if body is not None and body is not profile else None
+
+
+def _new_in(ctx: FreeCADContext, body, type_id: str, name: str):
+    if body is not None:
+        return body.newObject(type_id, name)
+    return ctx.active_doc().addObject(type_id, name)
+
+
+def _label(obj, label: Optional[str]) -> None:
+    if label:
+        obj.Label = label
+
+
+def _axis_vec(ctx: FreeCADContext, axis: str):
+    return ctx.App.Vector(*{"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}[axis.lower()[-1]])
+
+
+def register(reg: ToolRegistry) -> None:
+    # ------------------------------------------------------------------
+    props = {
+        "kind": enum("Primitive type.", list(_PRIMITIVES)),
+        "length": num("Box/plane length along X (mm)."),
+        "width": num("Box/plane width along Y (mm)."),
+        "height": num("Height along Z (mm) for box, cylinder, cone, prism, helix."),
+        "radius": num("Radius (mm) for cylinder, sphere, prism circumradius, helix."),
+        "radius1": num("Cone bottom radius / torus major radius / ellipsoid radius (mm)."),
+        "radius2": num("Cone top radius / torus minor radius / ellipsoid radius (mm)."),
+        "radius3": num("Third ellipsoid radius (mm)."),
+        "angle": num("Sweep angle in degrees for cylinder/cone (default 360)."),
+        "sides": integer("Number of sides for a prism.", minimum=3),
+        "pitch": num("Helix pitch (mm)."),
+        "label": string("Display label for the new object."),
+        "body": string("PartDesign mode: Body name to add the primitive to as an additive/subtractive feature."),
+        "subtractive": boolean("PartDesign mode only: subtract instead of add.", default=False),
+    }
+    props.update(_PLACEMENT_PROPS)
+
+    @reg.tool(
+        "create_primitive",
+        """
+        Create a parametric solid primitive (box, cylinder, sphere, cone, torus, prism, ellipsoid,
+        wedge, plane, helix). Boxes grow from their position corner along +X/+Y/+Z; cylinders, cones
+        and prisms stand on the XY plane centered on the position, extending along +Z. Units: mm and
+        degrees. Pass 'body' to create a PartDesign additive (or subtractive) primitive inside a Body.
+        """,
+        props,
+        required=["kind"],
+        mutates=True,
+        category="create",
+    )
+    def create_primitive(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc(create=True)
+        part_type, pd_suffix, mapping = _PRIMITIVES[a["kind"]]
+        if a.get("body"):
+            if not pd_suffix:
+                raise ToolError("%s is not available as a PartDesign primitive" % a["kind"])
+            body = ctx.get(a["body"])
+            if body.TypeId != "PartDesign::Body":
+                raise ToolError("%s is not a PartDesign Body" % body.Name)
+            type_id = "PartDesign::%s%s" % ("Subtractive" if a["subtractive"] else "Additive", pd_suffix)
+            obj = body.newObject(type_id, pd_suffix)
+        else:
+            obj = doc.addObject(part_type, a["kind"].capitalize())
+        for arg, prop in mapping.items():
+            if a.get(arg) is not None:
+                if arg == "sides":
+                    setattr(obj, prop, int(a[arg]))
+                else:
+                    if a[arg] <= 0 and arg not in ("angle", "radius2"):
+                        raise ToolError("%s must be positive" % arg)
+                    setattr(obj, prop, float(a[arg]))
+        if a.get("position") is not None or a.get("rotation_angle") is not None:
+            obj.Placement = ctx.placement(a.get("position"), a.get("rotation_axis"), a.get("rotation_angle"))
+        _label(obj, a.get("label"))
+        return {"created": ctx.describe(obj, detail=True)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "boolean",
+        """
+        Combine solids: union (fuse), cut (subtract tools from base) or intersection (common).
+        Creates a parametric Part boolean; inputs are hidden. Works with Part objects and whole
+        PartDesign Bodies.
+        """,
+        {
+            "operation": enum("Boolean operation.", ["union", "cut", "intersection"]),
+            "base": string("Base object name or label."),
+            "tools": array({"type": "string"}, "Tool object names or labels (one or more).", minItems=1),
+            "refine": boolean("Merge coplanar faces in the result (default true).", default=True),
+            "label": string("Label for the result."),
+        },
+        required=["operation", "base", "tools"],
+        mutates=True,
+        category="modify",
+    )
+    def boolean_op(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        base = ctx.get_shape_obj(a["base"])
+        tools = [ctx.get_shape_obj(t) for t in a["tools"]]
+        op = a["operation"]
+        if op == "union":
+            if len(tools) == 1:
+                res = doc.addObject("Part::Fuse", "Fusion")
+                res.Base, res.Tool = base, tools[0]
+            else:
+                res = doc.addObject("Part::MultiFuse", "Fusion")
+                res.Shapes = [base] + tools
+        elif op == "intersection":
+            if len(tools) == 1:
+                res = doc.addObject("Part::Common", "Common")
+                res.Base, res.Tool = base, tools[0]
+            else:
+                res = doc.addObject("Part::MultiCommon", "Common")
+                res.Shapes = [base] + tools
+        else:
+            tool = tools[0]
+            if len(tools) > 1:
+                tool = doc.addObject("Part::MultiFuse", "CutTools")
+                tool.Shapes = tools
+                ctx.hide(tool)
+            res = doc.addObject("Part::Cut", "Cut")
+            res.Base, res.Tool = base, tool
+        _set_if(res, "Refine", a["refine"])
+        ctx.hide(base, *tools)
+        _label(res, a.get("label"))
+        doc.recompute()
+        info = ctx.describe(res, detail=True)
+        if op != "union" and info.get("solids") == 0:
+            info["warning"] = "the result is empty - the inputs may not overlap"
+        return {"created": info}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "transform_object",
+        """
+        Move and/or rotate an object. 'translate' is relative; 'position' sets the absolute
+        position; rotation is about rotation_axis through rotation_center (default: the object's
+        current position). For PartDesign features move the whole Body; for attached objects the
+        attachment offset is changed.
+        """,
+        {
+            "object": string("Object name or label."),
+            "translate": vec3("Relative move (mm)"),
+            "position": vec3("Absolute position (mm)"),
+            "rotation_axis": vec3("Rotation axis"),
+            "rotation_angle": num("Rotation angle in degrees."),
+            "rotation_center": vec3("Point the rotation axis passes through"),
+        },
+        required=["object"],
+        mutates=True,
+        category="modify",
+    )
+    def transform_object(ctx: FreeCADContext, a: Dict[str, Any]):
+        App = ctx.App
+        obj = ctx.get(a["object"])
+        if is_partdesign_feature(obj) and not obj.TypeId.startswith("PartDesign::Additive") and not obj.TypeId.startswith(
+            "PartDesign::Subtractive"
+        ):
+            body = ctx.body_of(obj)
+            raise ToolError("%s is a PartDesign feature; transform its Body %s instead" % (obj.Name, body.Name if body else "?"))
+        attached = getattr(obj, "MapMode", "Deactivated") not in ("Deactivated", None) and hasattr(obj, "AttachmentOffset")
+        prop = "AttachmentOffset" if attached else "Placement"
+        if not hasattr(obj, prop):
+            raise ToolError("%s cannot be transformed" % obj.Name)
+        pl = getattr(obj, prop).copy() if hasattr(getattr(obj, prop), "copy") else App.Placement(getattr(obj, prop))
+        if a.get("position") is not None:
+            pl.Base = ctx.vec(a["position"])
+        if a.get("translate") is not None:
+            pl.Base = pl.Base.add(ctx.vec(a["translate"]))
+        if a.get("rotation_angle"):
+            rot = App.Rotation(ctx.vec(a.get("rotation_axis") or (0, 0, 1)), float(a["rotation_angle"]))
+            center = ctx.vec(a["rotation_center"]) if a.get("rotation_center") is not None else pl.Base
+            pl = App.Placement(App.Vector(0, 0, 0), rot, center).multiply(pl)
+        setattr(obj, prop, pl)
+        return {"object": obj.Name, "changed": prop, "placement": ctx.describe_placement(pl), "result": ctx.describe(obj)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "copy_object",
+        """
+        Duplicate an object. 'simple' (default) makes a static solid copy of the current shape;
+        'parametric' duplicates the object with its parameters (and dependencies when deep=true).
+        """,
+        {
+            "object": string("Object name or label."),
+            "mode": enum("Copy type.", ["simple", "parametric"], default="simple"),
+            "deep": boolean("Parametric mode: also copy dependencies (default false).", default=False),
+            "translate": vec3("Move the copy by this offset (mm)"),
+            "label": string("Label for the copy."),
+        },
+        required=["object"],
+        mutates=True,
+        category="create",
+    )
+    def copy_object(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        obj = ctx.get(a["object"])
+        if a["mode"] == "simple":
+            if not hasattr(obj, "Shape"):
+                raise ToolError("%s has no shape to copy" % obj.Name)
+            new = doc.addObject("Part::Feature", obj.Name + "_copy")
+            new.Shape = obj.Shape.copy()
+            new.Label = obj.Label + " copy"
+        else:
+            new = doc.copyObject(obj, bool(a["deep"]))
+        if a.get("translate") is not None:
+            pl = new.Placement.copy()
+            pl.Base = pl.Base.add(ctx.vec(a["translate"]))
+            new.Placement = pl
+        _label(new, a.get("label"))
+        return {"created": ctx.describe(new, detail=True)}
+
+    # ------------------------------------------------------------------
+    edge_props = {
+        "object": string("Object (or Body) name or label."),
+        "edges": array({"type": "string"}, "Edge names like Edge1, Edge5 (see get_topology)."),
+        "all_edges": boolean("Use every edge of the shape.", default=False),
+        "label": string("Label for the new feature."),
+    }
+
+    def _edges_for(ctx: FreeCADContext, shape_obj, a: Dict[str, Any]) -> List[str]:
+        if a["all_edges"]:
+            return ["Edge%d" % i for i in range(1, len(shape_obj.Shape.Edges) + 1)]
+        if not a.get("edges"):
+            raise ToolError("give 'edges' (e.g. ['Edge1','Edge3']) or set all_edges=true")
+        names = parse_subelements(a["edges"], "Edge")
+        n = len(shape_obj.Shape.Edges)
+        bad = [e for e in names if element_index(e) > n]
+        if bad:
+            raise ToolError("%s has only %d edges; invalid: %s" % (shape_obj.Name, n, ", ".join(bad)))
+        return names
+
+    def _edge_feature(ctx: FreeCADContext, a: Dict[str, Any], kind: str, size: float):
+        obj = ctx.get_shape_obj(a["object"])
+        if size <= 0:
+            raise ToolError("size must be positive")
+        body, base = pd_base_feature(ctx, obj)
+        if body is not None and (is_partdesign_feature(obj) or obj.TypeId == "PartDesign::Body"):
+            edges = _edges_for(ctx, base, a)
+            feat = body.newObject("PartDesign::" + kind, kind)
+            feat.Base = (base, edges)
+            if kind == "Fillet":
+                feat.Radius = size
+            else:
+                feat.Size = size
+        else:
+            edges = _edges_for(ctx, obj, a)
+            feat = ctx.active_doc().addObject("Part::" + kind, kind)
+            feat.Base = obj
+            feat.Edges = [(element_index(e), size, size) for e in edges]
+            ctx.hide(obj)
+        _label(feat, a.get("label"))
+        return {"created": ctx.describe(feat, detail=True), "edges": len(edges)}
+
+    @reg.tool(
+        "fillet",
+        "Round edges with a radius. Uses PartDesign::Fillet inside Bodies, Part::Fillet otherwise.",
+        dict(edge_props, radius=num("Fillet radius (mm).")),
+        required=["object", "radius"],
+        mutates=True,
+        category="modify",
+    )
+    def fillet(ctx: FreeCADContext, a: Dict[str, Any]):
+        return _edge_feature(ctx, a, "Fillet", a["radius"])
+
+    @reg.tool(
+        "chamfer",
+        "Bevel edges by a distance. Uses PartDesign::Chamfer inside Bodies, Part::Chamfer otherwise.",
+        dict(edge_props, size=num("Chamfer size (mm).")),
+        required=["object", "size"],
+        mutates=True,
+        category="modify",
+    )
+    def chamfer(ctx: FreeCADContext, a: Dict[str, Any]):
+        return _edge_feature(ctx, a, "Chamfer", a["size"])
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "shell",
+        """
+        Hollow a solid into a shell of the given wall thickness, removing the listed faces to leave
+        openings (e.g. the top face for a box-shaped container).
+        """,
+        {
+            "object": string("Object (or Body) name or label."),
+            "faces": array({"type": "string"}, "Faces to remove, e.g. ['Face6'] (see get_topology).", minItems=1),
+            "thickness": num("Wall thickness (mm)."),
+            "inward": boolean("Keep the outer dimensions and grow walls inward (default true).", default=True),
+            "label": string("Label for the new feature."),
+        },
+        required=["object", "faces", "thickness"],
+        mutates=True,
+        category="modify",
+    )
+    def shell(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        obj = ctx.get_shape_obj(a["object"])
+        faces = parse_subelements(a["faces"], "Face")
+        t = float(a["thickness"])
+        if t <= 0:
+            raise ToolError("thickness must be positive")
+        body, base = pd_base_feature(ctx, obj)
+        ref_bb = (base or obj).Shape.BoundBox
+        if body is not None and (is_partdesign_feature(obj) or obj.TypeId == "PartDesign::Body"):
+            feat = body.newObject("PartDesign::Thickness", "Thickness")
+            feat.Base = (base, faces)
+            feat.Value = t
+            flip_prop = "Reversed"
+            _set_if(feat, "Reversed", bool(a["inward"]))
+        else:
+            feat = doc.addObject("Part::Thickness", "Thickness")
+            feat.Faces = (obj, faces)
+            feat.Value = -t if a["inward"] else t
+            flip_prop = "Value"
+            ctx.hide(obj)
+        doc.recompute()
+        # The sign convention differs between versions/feature types: verify against the bounding box.
+        try:
+            grown = feat.Shape.BoundBox.DiagonalLength > ref_bb.DiagonalLength + t * 0.5
+            if a["inward"] == grown:
+                if flip_prop == "Value":
+                    feat.Value = -feat.Value
+                elif hasattr(feat, "Reversed"):
+                    feat.Reversed = not feat.Reversed
+                doc.recompute()
+        except Exception:
+            pass
+        _label(feat, a.get("label"))
+        return {"created": ctx.describe(feat, detail=True)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "extrude",
+        """
+        Extrude a closed sketch (or face) into a solid. Inside a PartDesign Body this creates a Pad;
+        otherwise a Part Extrusion. By default the extrusion follows the sketch normal; use
+        'reversed', 'symmetric' or a custom 'direction'.
+        """,
+        {
+            "profile": string("Sketch (or face object) name or label."),
+            "length": num("Extrusion length (mm)."),
+            "symmetric": boolean("Extrude half the length to each side.", default=False),
+            "reversed": boolean("Extrude opposite to the sketch normal.", default=False),
+            "direction": vec3("Custom direction vector"),
+            "label": string("Label for the new feature."),
+        },
+        required=["profile", "length"],
+        mutates=True,
+        category="create",
+    )
+    def extrude(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        profile = ctx.get(a["profile"])
+        length = float(a["length"])
+        if length <= 0:
+            raise ToolError("length must be positive")
+        body = _profile_body(ctx, profile)
+        if body is not None:
+            feat = body.newObject("PartDesign::Pad", "Pad")
+            feat.Profile = profile
+            feat.Length = length
+            _set_midplane(feat, a["symmetric"])
+            feat.Reversed = bool(a["reversed"])
+            if a.get("direction") is not None:
+                _set_if(feat, "UseCustomVector", True)
+                _set_if(feat, "Direction", ctx.vec(a["direction"]))
+        else:
+            feat = doc.addObject("Part::Extrusion", "Extrude")
+            feat.Base = profile
+            if a.get("direction") is not None:
+                feat.DirMode = "Custom"
+                feat.Dir = ctx.vec(a["direction"])
+            else:
+                feat.DirMode = "Normal"
+            feat.LengthFwd = length
+            feat.Solid = True
+            feat.Symmetric = bool(a["symmetric"])
+            feat.Reversed = bool(a["reversed"])
+        ctx.hide(profile)
+        _label(feat, a.get("label"))
+        return {"created": ctx.describe(feat, detail=True)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "pocket",
+        """
+        Cut a closed sketch into a solid. Inside a Body this is a PartDesign Pocket (cuts against the
+        sketch normal by default). Outside a Body give 'target': the sketch is extruded and subtracted
+        from the target with a boolean cut.
+        """,
+        {
+            "profile": string("Sketch name or label."),
+            "depth": num("Cut depth (mm); ignored when through_all is true."),
+            "through_all": boolean("Cut through the whole part.", default=False),
+            "reversed": boolean("Cut in the other direction.", default=False),
+            "symmetric": boolean("Cut to both sides of the sketch plane.", default=False),
+            "target": string("Part workflow only: object to cut from."),
+            "label": string("Label for the new feature."),
+        },
+        required=["profile"],
+        mutates=True,
+        category="modify",
+    )
+    def pocket(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        profile = ctx.get(a["profile"])
+        if not a["through_all"] and not a.get("depth"):
+            raise ToolError("give a depth or set through_all=true")
+        body = _profile_body(ctx, profile)
+        if body is not None:
+            feat = body.newObject("PartDesign::Pocket", "Pocket")
+            feat.Profile = profile
+            if a["through_all"]:
+                feat.Type = "ThroughAll"
+            else:
+                feat.Length = float(a["depth"])
+            _set_midplane(feat, a["symmetric"])
+            feat.Reversed = bool(a["reversed"])
+            ctx.hide(profile)
+            _label(feat, a.get("label"))
+            return {"created": ctx.describe(feat, detail=True)}
+        if not a.get("target"):
+            raise ToolError("%s is not in a Body; give 'target' (the object to cut from)" % profile.Name)
+        target = ctx.get_shape_obj(a["target"])
+        tool = doc.addObject("Part::Extrusion", "PocketTool")
+        tool.Base = profile
+        tool.DirMode = "Normal"
+        tool.Solid = True
+        if a["through_all"]:
+            tool.LengthFwd = max(target.Shape.BoundBox.DiagonalLength * 2.0, 1.0)
+            tool.Symmetric = True
+        else:
+            tool.LengthFwd = float(a["depth"])
+            tool.Symmetric = bool(a["symmetric"])
+            # like a PartDesign pocket: cut against the sketch normal unless reversed
+            tool.Reversed = not a["reversed"]
+        cut = doc.addObject("Part::Cut", "Pocket")
+        cut.Base, cut.Tool = target, tool
+        _set_if(cut, "Refine", True)
+        ctx.hide(profile, tool, target)
+        _label(cut, a.get("label"))
+        doc.recompute()
+        info = ctx.describe(cut, detail=True)
+        if target.Shape.Volume and abs(cut.Shape.Volume - target.Shape.Volume) < 1e-9:
+            info["warning"] = "nothing was removed - the cut does not intersect the target; try reversed=true"
+        return {"created": info}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "revolve",
+        """
+        Revolve a sketch around an axis (lathe-like). Inside a Body this creates a PartDesign
+        Revolution, or a Groove when subtractive=true. axis: 'sketch_v' / 'sketch_h' (the sketch's
+        own vertical/horizontal axis) or 'x'/'y'/'z' (global / body origin axes).
+        """,
+        {
+            "profile": string("Sketch name or label."),
+            "axis": enum("Axis of revolution.", ["sketch_v", "sketch_h", "x", "y", "z"]),
+            "angle": num("Angle in degrees (default 360).", default=360.0),
+            "subtractive": boolean("PartDesign only: cut (Groove) instead of add.", default=False),
+            "label": string("Label for the new feature."),
+        },
+        required=["profile", "axis"],
+        mutates=True,
+        category="create",
+    )
+    def revolve(ctx: FreeCADContext, a: Dict[str, Any]):
+        App = ctx.App
+        doc = ctx.active_doc()
+        profile = ctx.get(a["profile"])
+        axis = a["axis"]
+        body = _profile_body(ctx, profile)
+        if body is not None:
+            feat = body.newObject("PartDesign::Groove" if a["subtractive"] else "PartDesign::Revolution",
+                                  "Groove" if a["subtractive"] else "Revolution")
+            feat.Profile = profile
+            if axis.startswith("sketch_"):
+                feat.ReferenceAxis = (profile, ["V_Axis" if axis == "sketch_v" else "H_Axis"])
+            else:
+                feat.ReferenceAxis = (ctx.origin_feature(body, axis.upper() + "_Axis"), [""])
+            feat.Angle = float(a["angle"])
+        else:
+            if a["subtractive"]:
+                raise ToolError("subtractive revolve needs a sketch inside a Body; otherwise revolve and use boolean cut")
+            feat = doc.addObject("Part::Revolution", "Revolve")
+            feat.Source = profile
+            pl = profile.getGlobalPlacement() if hasattr(profile, "getGlobalPlacement") else profile.Placement
+            if axis == "sketch_v":
+                feat.Axis = pl.Rotation.multVec(App.Vector(0, 1, 0))
+                feat.Base = pl.Base
+            elif axis == "sketch_h":
+                feat.Axis = pl.Rotation.multVec(App.Vector(1, 0, 0))
+                feat.Base = pl.Base
+            else:
+                feat.Axis = _axis_vec(ctx, axis)
+                feat.Base = App.Vector(0, 0, 0)
+            feat.Angle = float(a["angle"])
+            feat.Solid = True
+        ctx.hide(profile)
+        _label(feat, a.get("label"))
+        return {"created": ctx.describe(feat, detail=True)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "pattern",
+        """
+        Repeat an object or PartDesign feature: linear (count copies spaced along a direction), polar
+        (count copies around an axis) or mirror (across a plane through 'center'). PartDesign features
+        get LinearPattern / PolarPattern / Mirrored inside their Body (axes and planes through the
+        Body origin); other objects get Draft arrays or a Part mirror.
+        """,
+        {
+            "object": string("Object or PartDesign feature name or label."),
+            "kind": enum("Pattern type.", ["linear", "polar", "mirror"]),
+            "count": integer("Total number of instances including the original (linear/polar).", minimum=2),
+            "spacing": num("Linear: distance between neighbours (mm)."),
+            "direction": enum("Linear: direction axis.", ["x", "y", "z"]),
+            "axis": enum("Polar: rotation axis.", ["x", "y", "z"]),
+            "angle": num("Polar: total angle in degrees (default 360).", default=360.0),
+            "center": vec3("Polar axis point / mirror plane point (default origin)"),
+            "plane": enum("Mirror: plane to mirror across.", ["XY", "XZ", "YZ"]),
+            "label": string("Label for the result."),
+        },
+        required=["object", "kind"],
+        mutates=True,
+        category="create",
+    )
+    def pattern(ctx: FreeCADContext, a: Dict[str, Any]):
+        App = ctx.App
+        doc = ctx.active_doc()
+        obj = ctx.get(a["object"])
+        kind = a["kind"]
+        if kind in ("linear", "polar") and not a.get("count"):
+            raise ToolError("count is required for %s patterns" % kind)
+        if kind == "linear" and (not a.get("spacing") or not a.get("direction")):
+            raise ToolError("linear patterns need spacing and direction")
+        if kind == "polar" and not a.get("axis"):
+            raise ToolError("polar patterns need an axis")
+        if kind == "mirror" and not a.get("plane"):
+            raise ToolError("mirror needs a plane (XY, XZ or YZ)")
+        center = ctx.vec(a.get("center"))
+
+        if is_partdesign_feature(obj):
+            body = ctx.body_of(obj)
+            if kind == "linear":
+                feat = body.newObject("PartDesign::LinearPattern", "LinearPattern")
+                feat.Originals = [obj]
+                feat.Direction = (ctx.origin_feature(body, a["direction"].upper() + "_Axis"), [""])
+                feat.Length = float(a["spacing"]) * (a["count"] - 1)
+                feat.Occurrences = a["count"]
+            elif kind == "polar":
+                feat = body.newObject("PartDesign::PolarPattern", "PolarPattern")
+                feat.Originals = [obj]
+                feat.Axis = (ctx.origin_feature(body, a["axis"].upper() + "_Axis"), [""])
+                feat.Angle = float(a["angle"])
+                feat.Occurrences = a["count"]
+            else:
+                feat = body.newObject("PartDesign::Mirrored", "Mirrored")
+                feat.Originals = [obj]
+                feat.MirrorPlane = (ctx.origin_feature(body, a["plane"].upper() + "_Plane"), [""])
+            _label(feat, a.get("label"))
+            return {"created": ctx.describe(feat, detail=True)}
+
+        if kind == "mirror":
+            feat = doc.addObject("Part::Mirroring", "Mirror")
+            feat.Source = obj
+            feat.Normal = {"XY": App.Vector(0, 0, 1), "XZ": App.Vector(0, 1, 0), "YZ": App.Vector(1, 0, 0)}[a["plane"]]
+            feat.Base = center
+            _label(feat, a.get("label"))
+            return {"created": ctx.describe(feat, detail=True), "note": "the original is kept; fuse them with boolean union if needed"}
+
+        try:
+            import Draft  # type: ignore
+        except Exception:
+            Draft = None
+        if Draft is not None:
+            if kind == "linear":
+                step = _axis_vec(ctx, a["direction"]) * float(a["spacing"])
+                feat = Draft.make_ortho_array(obj, v_x=step, v_y=App.Vector(0, 1, 0), v_z=App.Vector(0, 0, 1),
+                                              n_x=a["count"], n_y=1, n_z=1, use_link=False)
+            else:
+                feat = Draft.make_polar_array(obj, number=a["count"], angle=float(a["angle"]), center=center, use_link=False)
+                feat.Axis = _axis_vec(ctx, a["axis"])
+            _set_if(feat, "Fuse", True)
+        else:  # static fallback without Draft
+            import Part  # type: ignore
+
+            total = float(a["angle"])
+            step_angle = total / a["count"] if abs(total - 360.0) < 1e-9 else total / (a["count"] - 1)
+            shapes = []
+            for i in range(a["count"]):
+                s = obj.Shape.copy()
+                if kind == "linear":
+                    s.translate(_axis_vec(ctx, a["direction"]) * (float(a["spacing"]) * i))
+                else:
+                    s.rotate(center, _axis_vec(ctx, a["axis"]), step_angle * i)
+                shapes.append(s)
+            feat = doc.addObject("Part::Feature", "Array")
+            feat.Shape = Part.makeCompound(shapes)
+            ctx.hide(obj)
+        _label(feat, a.get("label"))
+        return {"created": ctx.describe(feat, detail=True)}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "create_body",
+        "Create a PartDesign Body (container for a sketch-based feature chain) and make it active.",
+        {"label": string("Label for the Body.")},
+        mutates=True,
+        category="create",
+    )
+    def create_body(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc(create=True)
+        body = doc.addObject("PartDesign::Body", "Body")
+        _label(body, a.get("label"))
+        if ctx.Gui is not None:
+            try:
+                ctx.Gui.ActiveDocument.ActiveView.setActiveObject("pdbody", body)
+            except Exception:
+                pass
+        return {"created": {"name": body.Name, "label": body.Label}}
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "loft",
+        "Create a solid lofted through two or more closed profiles (sketches), in order.",
+        {
+            "profiles": array({"type": "string"}, "Profile sketches in order.", minItems=2),
+            "ruled": boolean("Straight (ruled) faces between profiles.", default=False),
+            "closed": boolean("Connect the last profile back to the first.", default=False),
+            "label": string("Label for the result."),
+        },
+        required=["profiles"],
+        mutates=True,
+        category="create",
+    )
+    def loft(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        profs = [ctx.get(p) for p in a["profiles"]]
+        body = _profile_body(ctx, profs[0])
+        if body is not None:
+            feat = body.newObject("PartDesign::AdditiveLoft", "AdditiveLoft")
+            feat.Profile = profs[0]
+            feat.Sections = profs[1:]
+        else:
+            feat = doc.addObject("Part::Loft", "Loft")
+            feat.Sections = profs
+            feat.Solid = True
+        feat.Ruled = bool(a["ruled"])
+        feat.Closed = bool(a["closed"])
+        ctx.hide(*profs)
+        _label(feat, a.get("label"))
+        return {"created": ctx.describe(feat, detail=True)}
+
+    @reg.tool(
+        "sweep",
+        "Sweep a closed profile along a path (sketch, wire or edge object) to create a solid.",
+        {
+            "profile": string("Profile sketch name or label."),
+            "path": string("Path object name or label."),
+            "frenet": boolean("Use a Frenet frame (good for helices).", default=False),
+            "label": string("Label for the result."),
+        },
+        required=["profile", "path"],
+        mutates=True,
+        category="create",
+    )
+    def sweep(ctx: FreeCADContext, a: Dict[str, Any]):
+        doc = ctx.active_doc()
+        prof = ctx.get(a["profile"])
+        path = ctx.get_shape_obj(a["path"])
+        body = _profile_body(ctx, prof)
+        edges = ["Edge%d" % i for i in range(1, len(path.Shape.Edges) + 1)]
+        if body is not None:
+            feat = body.newObject("PartDesign::AdditivePipe", "AdditivePipe")
+            feat.Profile = prof
+            feat.Spine = (path, edges)
+            if a["frenet"]:
+                _set_if(feat, "Mode", "Frenet")
+        else:
+            feat = doc.addObject("Part::Sweep", "Sweep")
+            feat.Sections = [prof]
+            feat.Spine = (path, edges)
+            feat.Solid = True
+            feat.Frenet = bool(a["frenet"])
+        ctx.hide(prof, path)
+        _label(feat, a.get("label"))
+        return {"created": ctx.describe(feat, detail=True)}

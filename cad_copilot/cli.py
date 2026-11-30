@@ -1,0 +1,323 @@
+"""Command line interface - chat with the copilot without the FreeCAD GUI.
+
+Run it with FreeCAD's own Python so ``import FreeCAD`` works:
+
+    freecadcmd -c "import cad_copilot.cli as c; c.main()"            # args via CAD_COPILOT_ARGS
+    CAD_COPILOT_ARGS='chat --prompt "a 20 mm cube with 2 mm fillets" --save cube.FCStd' freecadcmd -c "..."
+
+or with a Python interpreter matching FreeCAD's version, pointing FREECAD_LIB
+at FreeCAD's lib directory:
+
+    FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat
+
+Commands that do not touch FreeCAD (profiles, tools, models, config-path)
+work in any Python 3.8+.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import importlib
+import json
+import os
+import shlex
+import sys
+from typing import Any, Dict, List, Optional
+
+from . import __version__
+
+_COMMON_LIB_DIRS = [
+    "/usr/lib/freecad/lib",
+    "/usr/lib/freecad-python3/lib",
+    "/usr/local/lib/freecad/lib",
+    "/opt/freecad/lib",
+    "/Applications/FreeCAD.app/Contents/Resources/lib",
+    r"C:\Program Files\FreeCAD 1.0\bin",
+    r"C:\Program Files\FreeCAD 1.1\bin",
+]
+
+
+def find_freecad() -> bool:
+    """Make ``import FreeCAD`` work if possible. Returns True on success."""
+    try:
+        import FreeCAD  # type: ignore  # noqa: F401
+
+        return True
+    except ImportError:
+        pass
+    candidates = [os.environ.get("FREECAD_LIB", ""), os.environ.get("FREECAD_PATH", "")] + _COMMON_LIB_DIRS
+    candidates += glob.glob("/usr/lib/freecad*/lib") + glob.glob(os.path.expanduser("~/squashfs-root/usr/lib"))
+    for d in candidates:
+        if d and os.path.isdir(d) and d not in sys.path:
+            sys.path.append(d)
+            try:
+                importlib.import_module("FreeCAD")
+                return True
+            except ImportError:
+                sys.path.remove(d)
+    return False
+
+
+# ----------------------------------------------------------------------
+# output helpers
+# ----------------------------------------------------------------------
+
+class Printer:
+    def __init__(self, verbose: bool = False, color: Optional[bool] = None) -> None:
+        self.verbose = verbose
+        self.color = sys.stdout.isatty() if color is None else color
+        self._in_text = False
+
+    def c(self, code: str, text: str) -> str:
+        return "\033[%sm%s\033[0m" % (code, text) if self.color else text
+
+    def _end_text(self) -> None:
+        if self._in_text:
+            sys.stdout.write("\n")
+            self._in_text = False
+
+    def __call__(self, event: Any) -> None:
+        k, d = event.kind, event.data
+        if k == "text":
+            sys.stdout.write(d["text"])
+            sys.stdout.flush()
+            self._in_text = True
+        elif k == "thinking" and self.verbose:
+            sys.stdout.write(self.c("2", d["text"]))
+            sys.stdout.flush()
+            self._in_text = True
+        elif k == "tool_start":
+            self._end_text()
+            call = d["call"]
+            args = json.dumps(call.arguments, ensure_ascii=False)
+            if len(args) > 160 and not self.verbose:
+                args = args[:157] + "..."
+            print(self.c("36", "  > %s %s" % (call.name, args)))
+        elif k == "tool_end":
+            res = d["result"]
+            text = res.text.replace("\n", " ")
+            limit = 2000 if self.verbose else 160
+            if len(text) > limit:
+                text = text[: limit - 3] + "..."
+            mark = self.c("31", "x") if res.is_error else self.c("32", "ok")
+            print("    %s %s %s" % (mark, self.c("2", "(%.1fs)" % d.get("duration", 0)), text))
+        elif k == "retry":
+            self._end_text()
+            print(self.c("33", "  (retrying: %s)" % d["message"]))
+        elif k == "error":
+            self._end_text()
+            print(self.c("31", "Error: %s" % d["message"]))
+        elif k == "turn_end":
+            self._end_text()
+
+
+def cli_approver(auto: bool):
+    def approve(name: str, args: Dict[str, Any]) -> bool:
+        if auto:
+            return True
+        print("\nThe copilot wants to run %s:" % name)
+        if args.get("description"):
+            print("  " + args["description"])
+        if "code" in args:
+            print("-" * 60 + "\n" + args["code"] + "\n" + "-" * 60)
+        try:
+            return input("Allow? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    return approve
+
+
+# ----------------------------------------------------------------------
+# commands
+# ----------------------------------------------------------------------
+
+def _settings(args):
+    from .config import load_settings
+
+    return load_settings(args.config)
+
+
+def _profile(settings, args):
+    profile = settings.get_profile(args.profile) if args.profile else settings.active()
+    if profile is None:
+        raise SystemExit("unknown profile %r; see 'profiles'" % args.profile)
+    if getattr(args, "model", None):
+        profile.model = args.model
+    return profile
+
+
+def cmd_profiles(args) -> int:
+    settings = _settings(args)
+    active = settings.active()
+    for p in settings.profiles:
+        mark = "*" if active is not None and p.id == active.id else " "
+        key = "key ok" if p.has_key else ("no key" if p.needs_key else "no key needed")
+        print("%s %-24s %-10s %-34s %s" % (mark, p.name, p.kind, p.model, key))
+    return 0
+
+
+def cmd_tools(args) -> int:
+    from .tools import build_registry
+
+    for t in build_registry():
+        flags = ",".join(f for f, on in (("modifies", t.mutates), ("approval", t.risky), ("gui", t.requires_gui)) if on)
+        first = t.description.strip().splitlines()[0]
+        print("%-20s %-22s %s" % (t.name, flags, first))
+    return 0
+
+
+def cmd_models(args) -> int:
+    from .copilot import make_provider
+
+    profile = _profile(_settings(args), args)
+    for m in make_provider(profile).list_models():
+        print(m)
+    return 0
+
+
+def cmd_config_path(args) -> int:
+    from .config import config_path
+
+    print(args.config or config_path())
+    return 0
+
+
+def cmd_chat(args) -> int:
+    if not find_freecad():
+        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
+        return 2
+    import FreeCAD  # type: ignore
+
+    from .agent.session import messages_from_json, messages_to_json, transcript_markdown
+    from .copilot import create_agent
+    from .llm.http import CancelToken
+
+    settings = _settings(args)
+    profile = _profile(settings, args)
+    if args.yes:
+        settings.auto_approve_python = True
+    if args.open:
+        doc = FreeCAD.openDocument(os.path.abspath(args.open))
+    elif FreeCAD.ActiveDocument is None:
+        doc = FreeCAD.newDocument("Copilot")
+    else:
+        doc = FreeCAD.ActiveDocument
+    try:
+        doc.UndoMode = 1
+    except Exception:
+        pass
+
+    agent = create_agent(settings, profile, gui=False, approver=cli_approver(args.yes))
+    if args.resume:
+        with open(args.resume, "r", encoding="utf-8") as fh:
+            agent.messages = messages_from_json(fh.read())
+    printer = Printer(args.verbose)
+
+    def run(text: str) -> Any:
+        cancel = CancelToken()
+        try:
+            return agent.run(text, on_event=printer, cancel=cancel)
+        except KeyboardInterrupt:
+            cancel.cancel()
+            print("\n(interrupted)")
+            return None
+
+    def save_doc() -> None:
+        if args.save and FreeCAD.ActiveDocument is not None:
+            FreeCAD.ActiveDocument.saveAs(os.path.abspath(args.save))
+            print("Saved %s" % FreeCAD.ActiveDocument.FileName)
+
+    status = 0
+    if args.prompt:
+        res = run(args.prompt)
+        save_doc()
+        status = 0 if res is not None and res.status == "done" else 1
+    else:
+        print("CAD Copilot %s - %s (%s). Type /help for commands, Ctrl+D to quit." % (__version__, profile.name, profile.model))
+        while True:
+            try:
+                line = input(printer.c("1", "you> "))
+            except EOFError:
+                print()
+                break
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith("/"):
+                cmd, _, rest = line.partition(" ")
+                if cmd in ("/quit", "/exit"):
+                    break
+                elif cmd == "/help":
+                    print("/new  /undo  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
+                elif cmd == "/new":
+                    agent.reset()
+                    print("(new conversation)")
+                elif cmd == "/undo":
+                    n = agent.ctx.undo_turn()
+                    print("(undid %d step(s) of the last turn)" % n)
+                elif cmd == "/usage":
+                    u = agent.usage
+                    print("input %d (+%d cached, %d cache writes), output %d" % (
+                        u.input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens))
+                elif cmd == "/save" and rest:
+                    FreeCAD.ActiveDocument.saveAs(os.path.abspath(rest.strip()))
+                    print("Saved %s" % FreeCAD.ActiveDocument.FileName)
+                elif cmd == "/export" and rest:
+                    path = rest.strip()
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(messages_to_json(agent.messages) if path.endswith(".json") else transcript_markdown(agent.messages))
+                    print("Wrote %s" % path)
+                else:
+                    print("unknown command; /help")
+                continue
+            run(line)
+        save_doc()
+    return status
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="cad-copilot", description="AI copilot for FreeCAD")
+    ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
+    ap.add_argument("--config", help="settings file (default: %s)" % "per-user config.json")
+    sub = ap.add_subparsers(dest="command")
+
+    chat = sub.add_parser("chat", help="chat with the copilot (needs FreeCAD)")
+    chat.add_argument("--profile", help="profile name or id")
+    chat.add_argument("--model", help="override the profile's model")
+    chat.add_argument("--prompt", help="run a single request and exit")
+    chat.add_argument("--open", help="FreeCAD document to open first")
+    chat.add_argument("--save", help="save the document here at the end")
+    chat.add_argument("--resume", help="continue a conversation saved with /export x.json")
+    chat.add_argument("--yes", action="store_true", help="auto-approve run_python")
+    chat.add_argument("-v", "--verbose", action="store_true")
+    chat.set_defaults(func=cmd_chat)
+
+    for name, func, help_text in (
+        ("profiles", cmd_profiles, "list provider profiles"),
+        ("tools", cmd_tools, "list the CAD tools"),
+        ("config-path", cmd_config_path, "print the settings file location"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.set_defaults(func=func)
+    models = sub.add_parser("models", help="list models available to a profile")
+    models.add_argument("--profile")
+    models.set_defaults(func=cmd_models, model=None)
+    return ap
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    if argv is None:
+        env = os.environ.get("CAD_COPILOT_ARGS")
+        argv = shlex.split(env) if env else sys.argv[1:]
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 0
+    return int(args.func(args) or 0)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

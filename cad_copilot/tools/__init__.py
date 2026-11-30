@@ -1,0 +1,30 @@
+"""CAD tools exposed to the model."""
+
+from __future__ import annotations
+
+from .registry import Tool, ToolContext, ToolError, ToolOutput, ToolRegistry
+
+_MODULES = (
+    "document_tools",
+    "sketch_tools",
+    "modeling_tools",
+    "inspect_tools",
+    "view_tools",
+    "io_tools",
+    "python_tools",
+)
+
+
+def build_registry(disabled=()) -> ToolRegistry:
+    """Registry with every built-in FreeCAD tool (FreeCAD is only imported when a tool runs)."""
+    import importlib
+
+    reg = ToolRegistry()
+    for name in _MODULES:
+        importlib.import_module("%s.%s" % (__name__, name)).register(reg)
+    for name in disabled:
+        reg.remove(name)
+    return reg
+
+
+__all__ = ["Tool", "ToolContext", "ToolError", "ToolOutput", "ToolRegistry", "build_registry"]

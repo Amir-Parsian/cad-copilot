@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    name: Unit tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install pytest pyflakes
+      - run: python -m pyflakes cad_copilot InitGui.py
+      - run: python -m pytest -q tests --ignore=tests/freecad
+
+  freecad:
+    name: FreeCAD ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: "1.0"
+            spec: "freecad=1.0"
+          - label: latest
+            spec: "freecad"
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: fc
+          create-args: >-
+            -c conda-forge
+            ${{ matrix.spec }}
+            pytest
+          init-shell: bash
+      - name: FreeCAD version
+        run: freecadcmd --version || true
+      - name: Headless integration tests
+        run: python -m pytest -v tests/freecad
+      - name: Install Xvfb
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 libegl1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xfixes0 libxcb-shape0 libxcb-cursor0
+      - name: GUI smoke test (chat panel inside FreeCAD)
+        env:
+          CAD_COPILOT_ROOT: ${{ github.workspace }}
+          SMOKE_OUT: ${{ github.workspace }}/smoke
+          QT_QPA_PLATFORM: xcb
+        run: |
+          timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" freecad tests/freecad/gui_smoke.py || status=$?
+          cat smoke/result.json || true
+          python -c "import json,sys; sys.exit(0 if json.load(open('smoke/result.json')).get('ok') else 1)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gui-smoke-${{ matrix.label }}
+          path: smoke/
+          if-no-files-found: ignore
