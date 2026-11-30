@@ -1,0 +1,382 @@
+"""FreeCAD tool context and shared helpers.
+
+Everything that touches FreeCAD goes through :class:`FreeCADContext`, which
+
+* runs every document-changing tool inside an undo transaction
+  ("Copilot: <tool>") so each AI step can be undone with Ctrl+Z,
+* recomputes afterwards and rolls the transaction back if the step left
+  features in an error state - the model gets the error and the user's
+  document is unchanged,
+* records the transactions of the current turn so the GUI can offer
+  "undo the whole AI turn".
+
+FreeCAD is imported lazily so the rest of the package works without it.
+"""
+
+from __future__ import annotations
+
+import math
+import warnings
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from .registry import Tool, ToolContext, ToolError
+
+TRANSACTION_PREFIX = "Copilot: "
+
+
+def _freecad():
+    try:
+        import FreeCAD  # type: ignore
+    except ImportError:  # pragma: no cover - depends on environment
+        raise ToolError("FreeCAD is not available in this Python interpreter")
+    return FreeCAD
+
+
+def r(x: float, nd: int = 4) -> float:
+    """Round for display, avoiding -0.0."""
+    v = round(float(x), nd)
+    return 0.0 if v == 0 else v
+
+
+def rv(v: Any, nd: int = 4) -> List[float]:
+    return [r(v.x, nd), r(v.y, nd), r(v.z, nd)]
+
+
+def global_placement(obj):
+    """Global placement of an object (quietly using the API available in this FreeCAD)."""
+    fn = getattr(obj, "getGlobalPlacement", None)
+    if fn is None:
+        return obj.Placement
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return fn()
+
+
+def center_of(geom):
+    """Center of a conic curve/surface: 'Location' in new FreeCAD, 'Center' in older versions."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        loc = getattr(geom, "Location", None)
+        return loc if loc is not None else geom.Center
+
+
+class Later:
+    """Placeholder for an object description that is computed after the recompute."""
+
+    __slots__ = ("obj", "detail")
+
+    def __init__(self, obj, detail: bool = True) -> None:
+        self.obj, self.detail = obj, detail
+
+
+class FreeCADContext(ToolContext):
+    def __init__(self, gui: Optional[bool] = None) -> None:
+        super().__init__()
+        self.App = _freecad()
+        if gui is None:
+            gui = bool(getattr(self.App, "GuiUp", False))
+        self.gui_available = gui
+        self.Gui = None
+        if gui:
+            try:
+                import FreeCADGui  # type: ignore
+
+                self.Gui = FreeCADGui
+            except ImportError:  # pragma: no cover
+                self.gui_available = False
+        # (document name, transaction name) committed during the current turn
+        self.turn_transactions: List[Tuple[str, str]] = []
+        self.python_namespace: Optional[Dict[str, Any]] = None
+
+    # ------------------------------------------------------------------
+    # documents & objects
+    # ------------------------------------------------------------------
+    def active_doc(self, create: bool = False):
+        doc = self.App.ActiveDocument
+        if doc is None and create:
+            doc = self.App.newDocument("Copilot")
+            self.ensure_undo(doc)
+        if doc is None:
+            raise ToolError("no document is open. Create one with new_document.")
+        return doc
+
+    @staticmethod
+    def ensure_undo(doc) -> None:
+        try:
+            if getattr(doc, "UndoMode", 1) == 0:
+                doc.UndoMode = 1
+        except Exception:  # pragma: no cover
+            pass
+
+    def get(self, ref: str, doc=None):
+        """Find an object by internal Name, then by Label (exact, then case-insensitive)."""
+        if not ref:
+            raise ToolError("an object name is required")
+        doc = doc or self.active_doc()
+        obj = doc.getObject(ref)
+        if obj is not None:
+            return obj
+        matches = doc.getObjectsByLabel(ref)
+        if matches:
+            return matches[0]
+        lowered = ref.lower()
+        for o in doc.Objects:
+            if o.Label.lower() == lowered or o.Name.lower() == lowered:
+                return o
+        names = ["%s (%s)" % (o.Name, o.Label) if o.Label != o.Name else o.Name for o in doc.Objects]
+        hint = ", ".join(names[:40]) or "the document is empty"
+        raise ToolError("no object named %r. Objects: %s" % (ref, hint))
+
+    def get_shape_obj(self, ref: str):
+        obj = self.get(ref)
+        shape = getattr(obj, "Shape", None)
+        if shape is None:
+            raise ToolError("%s has no shape" % obj.Name)
+        return obj
+
+    def body_of(self, obj):
+        """The PartDesign Body containing ``obj`` (or ``obj`` itself if it is a Body)."""
+        if obj is None:
+            return None
+        if obj.TypeId == "PartDesign::Body":
+            return obj
+        try:
+            parent = obj.getParentGeoFeatureGroup()
+        except Exception:
+            parent = None
+        if parent is not None and parent.TypeId == "PartDesign::Body":
+            return parent
+        for o in getattr(obj, "InList", []):
+            if o.TypeId == "PartDesign::Body":
+                return o
+        return None
+
+    def active_body(self, create: bool = False):
+        doc = self.active_doc(create=create)
+        body = None
+        if self.Gui is not None:
+            try:
+                view = self.Gui.ActiveDocument.ActiveView
+                body = view.getActiveObject("pdbody")
+            except Exception:
+                body = None
+        if body is None:
+            bodies = [o for o in doc.Objects if o.TypeId == "PartDesign::Body"]
+            if len(bodies) == 1:
+                body = bodies[0]
+        if body is None and create:
+            body = doc.addObject("PartDesign::Body", "Body")
+        return body
+
+    @staticmethod
+    def origin_feature(body, role: str):
+        """Return an origin axis/plane of a Body: X_Axis, Y_Axis, Z_Axis, XY_Plane, XZ_Plane, YZ_Plane."""
+        origin = getattr(body, "Origin", None)
+        if origin is None:
+            raise ToolError("%s has no Origin" % body.Name)
+        feats = getattr(origin, "OriginFeatures", None) or getattr(origin, "Group", [])
+        for f in feats:
+            frole = getattr(f, "Role", "") or ""
+            if frole == role or f.Label.startswith(role) or f.Name.startswith(role):
+                return f
+        raise ToolError("origin feature %s not found in %s" % (role, body.Name))
+
+    # ------------------------------------------------------------------
+    # geometry helpers
+    # ------------------------------------------------------------------
+    def vec(self, v: Optional[Sequence[float]], default=(0.0, 0.0, 0.0)):
+        v = v if v is not None else default
+        return self.App.Vector(float(v[0]), float(v[1]), float(v[2]) if len(v) > 2 else 0.0)
+
+    def placement(self, position=None, axis=None, angle=None, base=None):
+        """Placement from position [x,y,z] and rotation axis/angle in degrees."""
+        p = base.copy() if base is not None else self.App.Placement()
+        if position is not None:
+            p.Base = self.vec(position)
+        if angle is not None:
+            p.Rotation = self.App.Rotation(self.vec(axis or (0, 0, 1)), float(angle))
+        return p
+
+    def describe_placement(self, pl) -> Dict[str, Any]:
+        axis = pl.Rotation.Axis
+        return {
+            "position": rv(pl.Base),
+            "rotation_axis": rv(axis),
+            "rotation_angle_deg": r(math.degrees(pl.Rotation.Angle)),
+        }
+
+    def shape_summary(self, shape) -> Dict[str, Any]:
+        info: Dict[str, Any] = {}
+        try:
+            if shape.isNull():
+                return {"null_shape": True}
+            bb = shape.BoundBox
+            info["bbox_min"] = [r(bb.XMin), r(bb.YMin), r(bb.ZMin)]
+            info["bbox_max"] = [r(bb.XMax), r(bb.YMax), r(bb.ZMax)]
+            info["size"] = [r(bb.XLength), r(bb.YLength), r(bb.ZLength)]
+            info["solids"] = len(shape.Solids)
+            info["faces"] = len(shape.Faces)
+            info["edges"] = len(shape.Edges)
+            if shape.Solids:
+                info["volume"] = r(shape.Volume, 3)
+            info["area"] = r(shape.Area, 3)
+            info["valid"] = bool(shape.isValid())
+        except Exception as exc:  # pragma: no cover
+            info["error"] = str(exc)
+        return info
+
+    def describe(self, obj, detail: bool = False) -> Dict[str, Any]:
+        d: Dict[str, Any] = {"name": obj.Name, "label": obj.Label, "type": obj.TypeId}
+        body = self.body_of(obj)
+        if body is not None and body is not obj:
+            d["body"] = body.Name
+        state = [s for s in (getattr(obj, "State", []) or []) if s in ("Invalid", "Error", "Touched")]
+        if state:
+            d["state"] = state
+            msg = self.status_message(obj)
+            if msg:
+                d["error"] = msg
+        if not getattr(obj, "Visibility", True):
+            d["visible"] = False
+        shape = getattr(obj, "Shape", None)
+        if shape is not None and obj.TypeId not in ("App::Origin", "App::Line", "App::Plane"):
+            if obj.TypeId.startswith("Sketcher::"):
+                d["closed_wires"] = sum(1 for w in shape.Wires if w.isClosed())
+                d["open_wires"] = sum(1 for w in shape.Wires if not w.isClosed())
+                if detail:
+                    d.update(self.shape_summary(shape))
+            else:
+                d.update(self.shape_summary(shape))
+        if detail and hasattr(obj, "Placement"):
+            d["placement"] = self.describe_placement(obj.Placement)
+        return d
+
+    @staticmethod
+    def status_message(obj) -> str:
+        for attr in ("getStatusString",):
+            fn = getattr(obj, attr, None)
+            if fn:
+                try:
+                    msg = fn()
+                    if msg and msg not in ("Valid", "Touched"):
+                        return msg
+                except Exception:
+                    pass
+        return ""
+
+    def invalid_objects(self, doc) -> Dict[str, str]:
+        bad = {}
+        for o in doc.Objects:
+            st = getattr(o, "State", []) or []
+            if "Invalid" in st or "Error" in st:
+                bad[o.Name] = self.status_message(o) or "invalid"
+        return bad
+
+    # ------------------------------------------------------------------
+    # execution: transactions + recompute + validation
+    # ------------------------------------------------------------------
+    def later(self, obj, detail: bool = True) -> Later:
+        """Describe ``obj`` in the tool result once the document has been recomputed."""
+        return Later(obj, detail)
+
+    def resolve(self, value: Any) -> Any:
+        if isinstance(value, Later):
+            return self.describe(value.obj, value.detail)
+        if isinstance(value, dict):
+            return {k: self.resolve(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.resolve(v) for v in value]
+        return value
+
+    def invoke(self, tool: Tool, args: Dict[str, Any]) -> Any:
+        if not tool.mutates:
+            return self.resolve(tool.func(self, args))
+
+        doc = self.active_doc(create=True)
+        self.ensure_undo(doc)
+        before_bad = self.invalid_objects(doc)
+        visibility = {o.Name: getattr(o, "Visibility", True) for o in doc.Objects}
+        name = TRANSACTION_PREFIX + tool.name
+        doc.openTransaction(name)
+        try:
+            result = tool.func(self, args)
+            target = self.App.ActiveDocument or doc
+            target.recompute()
+            after_bad = self.invalid_objects(target)
+            new_bad = {k: v for k, v in after_bad.items() if k not in before_bad}
+            if new_bad:
+                details = "; ".join("%s: %s" % kv for kv in new_bad.items())
+                raise ToolError(
+                    "the operation produced invalid features (%s). The change was rolled back; "
+                    "adjust the parameters and try again." % details
+                )
+            result = self.resolve(result)
+        except BaseException:
+            try:
+                doc.abortTransaction()
+                for obj_name, visible in visibility.items():
+                    obj = doc.getObject(obj_name)
+                    if obj is not None and getattr(obj, "Visibility", visible) != visible:
+                        obj.Visibility = visible
+                doc.recompute()
+            except Exception:  # pragma: no cover
+                pass
+            raise
+        doc.commitTransaction()
+        self.turn_transactions.append((doc.Name, name))
+        return result
+
+    def begin_turn(self) -> None:
+        self.turn_transactions = []
+
+    def undo_turn(self) -> int:
+        """Undo every Copilot transaction of the last turn. Returns the number undone."""
+        count = 0
+        for doc_name, tname in reversed(self.turn_transactions):
+            doc = self.App.getDocument(doc_name) if doc_name in self.App.listDocuments() else None
+            if doc is None:
+                continue
+            names = list(getattr(doc, "UndoNames", []) or [])
+            if names and names[0] != tname:
+                break  # the user did something after the AI; stop to be safe
+            doc.undo()
+            count += 1
+        if count:
+            for doc_name, _ in self.turn_transactions:
+                if doc_name in self.App.listDocuments():
+                    self.App.getDocument(doc_name).recompute()
+        self.turn_transactions = []
+        return count
+
+    # ------------------------------------------------------------------
+    def hide(self, *objs: Any) -> None:
+        for o in objs:
+            try:
+                o.Visibility = False
+            except Exception:
+                pass
+
+    def unique_label(self, label: Optional[str]) -> Optional[str]:
+        return label or None
+
+
+def parse_subelements(names: Iterable[str], prefix: str) -> List[str]:
+    """Normalise ["Edge1", 2, "edge3"] -> ["Edge1", "Edge2", "Edge3"]."""
+    out = []
+    for n in names:
+        s = str(n).strip()
+        if s.isdigit():
+            s = prefix + s
+        elif s.lower().startswith(prefix.lower()):
+            s = prefix + s[len(prefix):]
+        else:
+            raise ToolError("expected %s names like %s1, got %r" % (prefix.lower(), prefix, n))
+        out.append(s)
+    return out
+
+
+def element_index(name: str) -> int:
+    digits = "".join(ch for ch in name if ch.isdigit())
+    if not digits:
+        raise ToolError("bad sub-element name %r" % name)
+    return int(digits)

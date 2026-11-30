@@ -1,0 +1,255 @@
+"""Integration tests against a real FreeCAD kernel (headless)."""
+
+import math
+
+import pytest
+
+PI = math.pi
+
+
+def approx(x, rel=1e-3):
+    return pytest.approx(x, rel=rel)
+
+
+def test_box_measure_and_details(run, doc):
+    out = run("create_primitive", kind="box", length=10, width=20, height=30, label="Block")
+    obj = out["created"]
+    assert obj["label"] == "Block" and obj["volume"] == approx(6000)
+    m = run("measure", a="Block")
+    assert m["center_of_mass"] == [approx(5), approx(10), approx(15)]
+    d = run("get_object_details", object="Block")
+    assert d["properties"]["Length"]["value"].startswith("10")
+    info = run("get_document_info")
+    assert info["object_count"] == 1 and info["objects"][0]["name"] == obj["name"]
+
+
+def test_boolean_cut(run, doc):
+    run("create_primitive", kind="box", length=20, width=20, height=20, label="Base")
+    run("create_primitive", kind="cylinder", radius=5, height=20, position=[10, 10, 0], label="Hole")
+    out = run("boolean", operation="cut", base="Base", tools=["Hole"], label="Plate")
+    assert out["created"]["volume"] == approx(8000 - PI * 25 * 20)
+    assert doc.getObjectsByLabel("Base")[0].Visibility is False
+
+
+def test_topology_filters(run, doc):
+    run("create_primitive", kind="box", length=10, width=10, height=10)
+    top = run("get_topology", object="Box", kind="faces", aligned="+z", at="max_z")
+    assert top["count"] == 1
+    assert top["elements"][0]["normal"] == [0, 0, 1]
+    edges = run("get_topology", object="Box", kind="edges", at="max_z")
+    assert edges["count"] == 4
+    vertical = run("get_topology", object="Box", kind="edges", aligned="z")
+    assert vertical["count"] == 4
+
+
+def test_fillet_and_chamfer(run, doc):
+    run("create_primitive", kind="box", length=10, width=10, height=10)
+    out = run("fillet", object="Box", all_edges=True, radius=1)
+    assert 900 < out["created"]["volume"] < 1000 and out["created"]["valid"]
+    run("create_primitive", kind="box", length=10, width=10, height=10, position=[20, 0, 0], label="B2")
+    edges = run("get_topology", object="B2", kind="edges", at="max_z")
+    names = [e["name"] for e in edges["elements"]]
+    out = run("chamfer", object="B2", edges=names, size=1)
+    assert out["created"]["volume"] == approx(1000 - 4 * 0.5 * 10, rel=1e-2)
+
+
+def test_failed_operation_rolls_back(run, doc):
+    run("create_primitive", kind="box", length=10, width=10, height=10)
+    n_before = len(doc.Objects)
+    res = run.raw("fillet", object="Box", all_edges=True, radius=50)
+    assert res.is_error
+    assert len(doc.Objects) == n_before
+    assert doc.getObject("Box").Visibility is True
+
+
+def test_partdesign_pad_pocket_pattern(run, doc):
+    body = run("create_body", label="Plate")["created"]["name"]
+    sk = run("create_sketch", body=body, plane="XY",
+             geometry=[{"type": "rectangle", "corner": [0, 0], "width": 60, "height": 20}])
+    assert sk["closed_wires"] == 1
+    pad = run("extrude", profile=sk["created"], length=5)
+    assert pad["created"]["volume"] == approx(6000)
+    hole = run("create_sketch", body=body, plane="XY", geometry=[{"type": "circle", "center": [10, 10], "radius": 3}])
+    pocket = run("pocket", profile=hole["created"], through_all=True, symmetric=True)
+    assert pocket["created"]["volume"] == approx(6000 - PI * 9 * 5)
+    pat = run("pattern", object=pocket["created"]["name"], kind="linear", direction="x", spacing=20, count=3)
+    assert pat["created"]["volume"] == approx(6000 - 3 * PI * 9 * 5)
+
+
+def test_sketch_on_face_and_pocket(run, doc):
+    body = run("create_body")["created"]["name"]
+    sk = run("create_sketch", body=body, geometry=[{"type": "rectangle", "center": [0, 0], "centered": True,
+                                                    "width": 40, "height": 40}])
+    pad = run("extrude", profile=sk["created"], length=10)["created"]["name"]
+    top = run("get_topology", object=pad, kind="faces", at="max_z")["elements"][0]["name"]
+    hole = run("create_sketch", attach_object=pad, attach_face=top,
+               geometry=[{"type": "circle", "center": [0, 0], "radius": 5}])
+    assert hole["body"] == body and hole["normal"] == [0, 0, 1]
+    pocket = run("pocket", profile=hole["created"], depth=4)
+    assert pocket["created"]["volume"] == approx(16000 - PI * 25 * 4)
+
+
+def test_part_pocket_with_target(run, doc):
+    run("create_primitive", kind="box", length=20, width=20, height=10)
+    sk = run("create_sketch", body="none", plane="XY", offset=10,
+             geometry=[{"type": "circle", "center": [10, 10], "radius": 4}])
+    out = run("pocket", profile=sk["created"], depth=5, target="Box")
+    assert out["created"]["volume"] == approx(4000 - PI * 16 * 5)
+
+
+def test_revolve_free_sketch(run, doc):
+    sk = run("create_sketch", body="none", plane="XZ",
+             geometry=[{"type": "rectangle", "corner": [5, 0], "width": 5, "height": 10}])
+    assert sk["sketch_y_axis_global"] == [0, 0, 1]
+    out = run("revolve", profile=sk["created"], axis="z")
+    assert out["created"]["volume"] == approx(PI * (100 - 25) * 10)
+
+
+def test_shell_keeps_outer_size(run, doc):
+    run("create_primitive", kind="box", length=20, width=20, height=20)
+    top = run("get_topology", object="Box", kind="faces", at="max_z")["elements"][0]["name"]
+    out = run("shell", object="Box", faces=[top], thickness=2)
+    c = out["created"]
+    assert c["size"] == [approx(20), approx(20), approx(20)]
+    assert c["volume"] == approx(8000 - 16 * 16 * 18, rel=1e-2)
+
+
+def test_slot_and_constraints(run, doc):
+    sk = run("create_sketch", body="none", geometry=[
+        {"type": "slot", "center": [0, 0], "center2": [20, 0], "radius": 3},
+        {"type": "line", "start": [0, 10], "end": [10, 10]},
+    ], constraints=[{"type": "DistanceX", "args": [4, 1, 4, 2, 10]}, {"type": "Horizontal", "args": [4]}])
+    assert sk["closed_wires"] == 1 and sk["open_wires"] == 1
+    idx = sk["constraints_added"][0]
+    out = run("edit_sketch", sketch=sk["created"], set_values=[{"constraint": idx, "value": 15}])
+    line = [g for g in out["geometry"] if g["index"] == 4][0]
+    assert abs(line["end"][0] - line["start"][0]) == approx(15)
+
+
+def test_parameters_and_expressions(run, doc):
+    run("create_primitive", kind="box", length=10, width=10, height=10)
+    run("set_property", object="Box", property="Length", value="25 mm")
+    assert doc.getObject("Box").Length.Value == approx(25)
+    p = run("set_parameters", parameters=[{"name": "width", "value": "12 mm"}, {"name": "height", "value": "3"}])
+    sheet = p["spreadsheet"]
+    run("set_expression", object="Box", property="Width", expression="%s.width" % sheet)
+    run("set_expression", object="Box", property="Height", expression="%s.height * 2" % sheet)
+    doc.recompute()
+    box = doc.getObject("Box")
+    assert box.Width.Value == approx(12) and box.Height.Value == approx(6)
+    run("set_parameters", parameters=[{"name": "width", "value": "20 mm"}])
+    doc.recompute()
+    assert box.Width.Value == approx(20)
+
+
+def test_transform_copy_mirror_delete(run, doc):
+    run("create_primitive", kind="box", length=10, width=10, height=10)
+    run("transform_object", object="Box", translate=[5, 0, 0])
+    run("transform_object", object="Box", rotation_axis=[0, 0, 1], rotation_angle=90, rotation_center=[0, 0, 0])
+    bb = doc.getObject("Box").Shape.BoundBox
+    assert bb.XMin == approx(-10, rel=1e-6) and bb.YMin == approx(5, rel=1e-6)
+    copy = run("copy_object", object="Box", translate=[0, 0, 20])["created"]["name"]
+    mirror = run("pattern", object="Box", kind="mirror", plane="YZ")["created"]
+    assert mirror["bbox_min"][0] == approx(0, rel=1e-6) or mirror["bbox_max"][0] == approx(10)
+    with pytest.raises(AssertionError):
+        run("delete_objects", objects=["Box"])  # used by the mirror
+    run("delete_objects", objects=["Box"], with_dependents=True)
+    assert doc.getObject("Box") is None and doc.getObject(copy) is not None
+
+
+def test_check_geometry(run, doc):
+    run("create_primitive", kind="sphere", radius=5)
+    out = run("check_geometry", object="Sphere")
+    assert out["ok"] and out["solids"] == 1
+
+
+def test_run_python_and_rollback(run, doc, ctx):
+    out = run("run_python", code="b = doc.addObject('Part::Box', 'PyBox')\nb.Length = 3\nb.Length.Value")
+    assert out["result"] == "3.0" and out["new_objects"][0]["name"] == "PyBox"
+    res = run.raw("run_python", code="doc.addObject('Part::Box', 'Doomed')\nraise ValueError('oops')")
+    assert res.is_error and "ValueError: oops" in res.text
+    assert doc.getObject("Doomed") is None
+    api = run("inspect_api", path="Part.makeBox")
+    assert "doc" in api
+
+
+def test_export_import(run, doc, tmp_path, App):
+    run("create_primitive", kind="cylinder", radius=5, height=10)
+    step = str(tmp_path / "part.step")
+    stl = str(tmp_path / "part.stl")
+    assert run("export_file", path=step)["bytes"] > 0
+    assert run("export_file", path=stl, linear_deflection=0.1)["bytes"] > 0
+    assert run.raw("export_file", path=step).is_error  # no overwrite by default
+    other = App.newDocument("ImportTarget")
+    App.setActiveDocument(other.Name)
+    try:
+        out = run("import_file", path=step)
+        assert out["count"] >= 1
+        solids = [o for o in other.Objects if hasattr(o, "Shape") and o.Shape.Solids]
+        assert solids and solids[0].Shape.Volume == approx(PI * 25 * 10)
+    finally:
+        App.closeDocument(other.Name)
+
+
+def test_undo_turn(run, doc, ctx):
+    ctx.begin_turn()
+    run("create_primitive", kind="box", length=1, width=1, height=1)
+    run("create_primitive", kind="sphere", radius=1)
+    assert len(doc.Objects) == 2
+    assert ctx.undo_turn() == 2
+    assert len(doc.Objects) == 0
+
+
+def test_document_context(run, doc, ctx):
+    from cad_copilot.agent.context import document_context
+
+    run("create_body", label="Housing")
+    text = document_context(ctx)
+    assert "Housing" in text and text.startswith("<freecad_context>")
+
+
+def test_agent_end_to_end(doc, ctx, reg):
+    """Full loop with a scripted model driving real FreeCAD tools."""
+    from cad_copilot.agent import Agent
+    from cad_copilot.agent.context import document_context
+    from cad_copilot.llm import ChatResponse, Message, ProviderConfig
+    from cad_copilot.llm.base import Provider
+    from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, TextBlock, ToolCall
+
+    script = [
+        [ToolCall("a", "create_primitive", {"kind": "box", "length": 30, "width": 20, "height": 10, "label": "Base"})],
+        [ToolCall("b", "get_topology", {"object": "Base", "kind": "edges", "aligned": "z"})],
+        None,  # filled from the previous tool result
+        [ToolCall("d", "measure", {"a": "Fillet"})],
+        "Done: 30x20x10 block with filleted vertical edges.",
+    ]
+
+    class Scripted(Provider):
+        kind = "scripted"
+
+        def __init__(self):
+            super().__init__(ProviderConfig(kind="scripted", model="s"))
+            self.i = 0
+
+        def generate(self, request, on_event=None, cancel=None):
+            step = script[self.i]
+            if step is None:  # choose edges from the topology result, like a model would
+                import json
+
+                topo = json.loads(request.messages[-1].tool_results[0].text)
+                names = [e["name"] for e in topo["elements"]]
+                step = [ToolCall("c", "fillet", {"object": "Base", "edges": names, "radius": 2})]
+            self.i += 1
+            if isinstance(step, str):
+                return ChatResponse(Message("assistant", [TextBlock(step)]), STOP_END)
+            return ChatResponse(Message("assistant", list(step)), STOP_TOOL_USE)
+
+    agent = Agent(Scripted(), reg, ctx, "system", context_builder=lambda: document_context(ctx))
+    res = agent.run("Make a 30x20x10 block and round the vertical edges with r=2")
+    assert res.status == "done", res
+    assert res.tool_calls == 4
+    fillet = doc.getObjectsByLabel("Fillet") or [o for o in doc.Objects if o.TypeId == "Part::Fillet"]
+    assert fillet and fillet[0].Shape.Volume == approx(6000 - 4 * (4 - PI) * 10)
+    for m in agent.messages:
+        for r in m.tool_results:
+            assert not r.is_error, r.text

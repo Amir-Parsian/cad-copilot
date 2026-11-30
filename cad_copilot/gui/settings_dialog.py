@@ -1,0 +1,322 @@
+"""Settings dialog: provider profiles and copilot behaviour."""
+
+from __future__ import annotations
+
+import copy
+import json
+from typing import Optional
+
+from ..config import Profile, Settings
+from ..llm.presets import PRESETS, PRESETS_BY_ID
+from .qt import QtCore, QtGui, QtWidgets
+
+
+class SettingsDialog(QtWidgets.QDialog):
+    def __init__(self, settings: Settings, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("CAD Copilot Settings")
+        self.resize(760, 560)
+        self.settings = copy.deepcopy(settings)
+        self._current: Optional[Profile] = None
+        self._loading = False
+
+        lay = QtWidgets.QVBoxLayout(self)
+        tabs = QtWidgets.QTabWidget()
+        tabs.addTab(self._build_profiles_tab(), "Models")
+        tabs.addTab(self._build_general_tab(), "Behaviour")
+        lay.addWidget(tabs)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+        self._refresh_list()
+
+    # ------------------------------------------------------------------
+    # profiles tab
+    # ------------------------------------------------------------------
+    def _build_profiles_tab(self) -> QtWidgets.QWidget:
+        w = QtWidgets.QWidget()
+        h = QtWidgets.QHBoxLayout(w)
+
+        left = QtWidgets.QVBoxLayout()
+        self.list = QtWidgets.QListWidget()
+        self.list.currentRowChanged.connect(self._on_select)
+        left.addWidget(self.list)
+        row = QtWidgets.QHBoxLayout()
+        add = QtWidgets.QToolButton()
+        add.setText("Add")
+        add.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu = QtWidgets.QMenu(add)
+        for p in PRESETS:
+            menu.addAction(p.label, lambda pid=p.id: self._add(pid))
+        add.setMenu(menu)
+        row.addWidget(add)
+        dup = QtWidgets.QPushButton("Duplicate")
+        dup.clicked.connect(self._duplicate)
+        row.addWidget(dup)
+        rem = QtWidgets.QPushButton("Remove")
+        rem.clicked.connect(self._remove)
+        row.addWidget(rem)
+        left.addLayout(row)
+        self.use_btn = QtWidgets.QPushButton("Use this profile")
+        self.use_btn.clicked.connect(self._make_active)
+        left.addWidget(self.use_btn)
+        h.addLayout(left, 1)
+
+        form_w = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(form_w)
+        self.f_name = QtWidgets.QLineEdit()
+        self.f_kind = QtWidgets.QComboBox()
+        self.f_kind.addItems(["anthropic", "openai", "gemini"])
+        self.f_kind.setToolTip("Wire protocol. 'openai' covers every OpenAI-compatible server (Ollama, LM Studio, OpenRouter, ...).")
+        self.f_url = QtWidgets.QLineEdit()
+        model_row = QtWidgets.QHBoxLayout()
+        self.f_model = QtWidgets.QComboBox()
+        self.f_model.setEditable(True)
+        model_row.addWidget(self.f_model, 1)
+        fetch = QtWidgets.QPushButton("Fetch")
+        fetch.setToolTip("List the models this endpoint offers")
+        fetch.clicked.connect(self._fetch_models)
+        model_row.addWidget(fetch)
+        self.f_key = QtWidgets.QLineEdit()
+        self.f_key.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.f_key.setPlaceholderText("stored in the settings file (owner-only permissions)")
+        self.f_key_env = QtWidgets.QLineEdit()
+        self.f_key_env.setPlaceholderText("e.g. ANTHROPIC_API_KEY - used when the key field is empty")
+        self.f_max = QtWidgets.QSpinBox()
+        self.f_max.setRange(256, 1000000)
+        self.f_max.setSingleStep(1024)
+        self.f_stream = QtWidgets.QCheckBox("Stream responses")
+        self.f_options = QtWidgets.QPlainTextEdit()
+        self.f_options.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        self.f_options.setToolTip(
+            "Provider options as JSON.\n"
+            "anthropic: effort, thinking, thinking_display, prompt_caching, fallbacks\n"
+            "openai: max_tokens_param, reasoning_effort, auth, vision, stream_usage, extra_body\n"
+            "gemini: include_thoughts, thinking_level, thinking_budget, schema_mode"
+        )
+        self.f_headers = QtWidgets.QLineEdit()
+        self.f_headers.setPlaceholderText('extra HTTP headers as JSON, e.g. {"HTTP-Referer": "..."}')
+        form.addRow("Name", self.f_name)
+        form.addRow("Protocol", self.f_kind)
+        form.addRow("Base URL", self.f_url)
+        form.addRow("Model", model_row)
+        form.addRow("API key", self.f_key)
+        form.addRow("Key env var", self.f_key_env)
+        form.addRow("Max output tokens", self.f_max)
+        form.addRow("", self.f_stream)
+        form.addRow("Options (JSON)", self.f_options)
+        form.addRow("Extra headers", self.f_headers)
+        test = QtWidgets.QPushButton("Test connection")
+        test.clicked.connect(self._test)
+        form.addRow("", test)
+        self.f_note = QtWidgets.QLabel("")
+        self.f_note.setWordWrap(True)
+        form.addRow("", self.f_note)
+        h.addWidget(form_w, 2)
+        return w
+
+    def _refresh_list(self, select: Optional[str] = None) -> None:
+        self.list.blockSignals(True)
+        self.list.clear()
+        active = self.settings.active()
+        row = 0
+        for i, p in enumerate(self.settings.profiles):
+            label = p.name + ("  (active)" if active is not None and p.id == active.id else "")
+            self.list.addItem(label)
+            if p.id == (select or (self._current.id if self._current else None)):
+                row = i
+        self.list.blockSignals(False)
+        if self.settings.profiles:
+            self.list.setCurrentRow(row)
+            self._on_select(row)
+
+    def _on_select(self, row: int) -> None:
+        if not self._store_current():
+            return
+        if row < 0 or row >= len(self.settings.profiles):
+            self._current = None
+            return
+        p = self.settings.profiles[row]
+        self._current = p
+        self._loading = True
+        self.f_name.setText(p.name)
+        self.f_kind.setCurrentText(p.kind)
+        self.f_url.setText(p.base_url)
+        self.f_model.clear()
+        self.f_model.setEditText(p.model)
+        self.f_key.setText(p.api_key)
+        self.f_key_env.setText(p.api_key_env)
+        self.f_max.setValue(int(p.max_tokens))
+        self.f_stream.setChecked(bool(p.stream))
+        self.f_options.setPlainText(json.dumps(p.options, indent=1))
+        self.f_headers.setText(json.dumps(p.extra_headers) if p.extra_headers else "")
+        preset = PRESETS_BY_ID.get(p.preset)
+        self.f_note.setText(preset.note if preset else "")
+        self._loading = False
+
+    def _store_current(self) -> bool:
+        p = self._current
+        if p is None or self._loading:
+            return True
+        try:
+            options = json.loads(self.f_options.toPlainText() or "{}")
+            headers = json.loads(self.f_headers.text() or "{}")
+            if not isinstance(options, dict) or not isinstance(headers, dict):
+                raise ValueError("must be JSON objects")
+        except ValueError as exc:
+            QtWidgets.QMessageBox.warning(self, "Invalid JSON", "Options / headers: %s" % exc)
+            return False
+        p.name = self.f_name.text().strip() or p.name
+        p.kind = self.f_kind.currentText()
+        p.base_url = self.f_url.text().strip()
+        p.model = self.f_model.currentText().strip()
+        p.api_key = self.f_key.text().strip()
+        p.api_key_env = self.f_key_env.text().strip()
+        p.max_tokens = int(self.f_max.value())
+        p.stream = self.f_stream.isChecked()
+        p.options = options
+        p.extra_headers = headers
+        return True
+
+    def _add(self, preset_id: str) -> None:
+        if not self._store_current():
+            return
+        p = Profile.from_preset(preset_id)
+        self.settings.profiles.append(p)
+        self._current = None
+        self._refresh_list(select=p.id)
+
+    def _duplicate(self) -> None:
+        if self._current is None or not self._store_current():
+            return
+        p = copy.deepcopy(self._current)
+        import uuid
+
+        p.id = uuid.uuid4().hex[:8]
+        p.name += " copy"
+        self.settings.profiles.append(p)
+        self._current = None
+        self._refresh_list(select=p.id)
+
+    def _remove(self) -> None:
+        if self._current is None or len(self.settings.profiles) <= 1:
+            return
+        self.settings.profiles = [p for p in self.settings.profiles if p.id != self._current.id]
+        if self.settings.active_profile == self._current.id:
+            self.settings.active_profile = self.settings.profiles[0].id
+        self._current = None
+        self._refresh_list()
+
+    def _make_active(self) -> None:
+        if self._current is None or not self._store_current():
+            return
+        self.settings.active_profile = self._current.id
+        self._refresh_list(select=self._current.id)
+
+    def _provider_for_test(self):
+        from ..llm import create_provider
+
+        if not self._store_current() or self._current is None:
+            return None
+        cfg = self._current.to_provider_config()
+        cfg.timeout, cfg.max_retries = 30.0, 0
+        return create_provider(cfg)
+
+    def _fetch_models(self) -> None:
+        provider = self._provider_for_test()
+        if provider is None:
+            return
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            models = provider.list_models()
+        except Exception as exc:
+            QtWidgets.QApplication.restoreOverrideCursor()
+            QtWidgets.QMessageBox.warning(self, "Fetch models", "Could not list models:\n%s" % exc)
+            return
+        QtWidgets.QApplication.restoreOverrideCursor()
+        current = self.f_model.currentText()
+        self.f_model.clear()
+        self.f_model.addItems(models)
+        self.f_model.setEditText(current)
+        self.f_note.setText("%d models available - pick one from the list." % len(models))
+
+    def _test(self) -> None:
+        from ..llm.types import ChatRequest, Message
+
+        provider = self._provider_for_test()
+        if provider is None:
+            return
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            resp = provider.generate(ChatRequest("", [Message.user("Reply with the single word OK.")], [], 1024))
+            text = resp.message.text.strip() or "(no text, stop reason %s)" % resp.raw_stop_reason
+            ok = True
+        except Exception as exc:
+            text, ok = str(exc), False
+        QtWidgets.QApplication.restoreOverrideCursor()
+        if ok:
+            QtWidgets.QMessageBox.information(self, "Test connection", "Model %s replied:\n%s" % (resp.model or "", text[:500]))
+        else:
+            QtWidgets.QMessageBox.warning(self, "Test connection", "Request failed:\n%s" % text)
+
+    # ------------------------------------------------------------------
+    # general tab
+    # ------------------------------------------------------------------
+    def _build_general_tab(self) -> QtWidgets.QWidget:
+        from ..tools import build_registry
+
+        s = self.settings
+        w = QtWidgets.QWidget()
+        form = QtWidgets.QFormLayout(w)
+        self.g_auto = QtWidgets.QCheckBox("Run Python code from the copilot without asking")
+        self.g_auto.setChecked(s.auto_approve_python)
+        self.g_context = QtWidgets.QCheckBox("Send a summary of the document and selection with each message")
+        self.g_context.setChecked(s.include_context)
+        self.g_thinking = QtWidgets.QCheckBox("Show model reasoning when the provider streams it")
+        self.g_thinking.setChecked(s.show_thinking)
+        self.g_open = QtWidgets.QCheckBox("Open the copilot panel when FreeCAD starts")
+        self.g_open.setChecked(s.open_panel_on_start)
+        self.g_steps = QtWidgets.QSpinBox()
+        self.g_steps.setRange(1, 500)
+        self.g_steps.setValue(int(s.max_steps))
+        self.g_instr = QtWidgets.QPlainTextEdit(s.custom_instructions)
+        self.g_instr.setPlaceholderText("Extra instructions added to the system prompt, e.g. house rules: "
+                                        "'Always use PartDesign. Default wall thickness 2 mm. Inch units for display.'")
+        self.g_tools = QtWidgets.QListWidget()
+        for t in build_registry():
+            item = QtWidgets.QListWidgetItem(t.name)
+            item.setToolTip(t.description)
+            item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+            item.setCheckState(QtCore.Qt.Unchecked if t.name in s.disabled_tools else QtCore.Qt.Checked)
+            self.g_tools.addItem(item)
+        form.addRow(self.g_auto)
+        form.addRow(self.g_context)
+        form.addRow(self.g_thinking)
+        form.addRow(self.g_open)
+        form.addRow("Max model calls per request", self.g_steps)
+        form.addRow("Custom instructions", self.g_instr)
+        form.addRow("Enabled tools", self.g_tools)
+        return w
+
+    # ------------------------------------------------------------------
+    def _accept(self) -> None:
+        if not self._store_current():
+            return
+        s = self.settings
+        s.auto_approve_python = self.g_auto.isChecked()
+        s.include_context = self.g_context.isChecked()
+        s.show_thinking = self.g_thinking.isChecked()
+        s.open_panel_on_start = self.g_open.isChecked()
+        s.max_steps = int(self.g_steps.value())
+        s.custom_instructions = self.g_instr.toPlainText()
+        s.disabled_tools = [
+            self.g_tools.item(i).text()
+            for i in range(self.g_tools.count())
+            if self.g_tools.item(i).checkState() != QtCore.Qt.Checked
+        ]
+        self.accept()
+
+    def result_settings(self) -> Settings:
+        return self.settings

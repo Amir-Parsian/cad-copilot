@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- isometric cube -->
+  <path d="M30 6 L54 18 L54 44 L30 56 L6 44 L6 18 Z" fill="#3d7bd9" stroke="#1f3f73" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M6 18 L30 30 L54 18 L30 6 Z" fill="#7fb0ff" stroke="#1f3f73" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M30 30 L30 56" stroke="#1f3f73" stroke-width="2.5"/>
+  <path d="M6 18 L30 30 L30 56 L6 44 Z" fill="#2f63b3" stroke="#1f3f73" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- spark -->
+  <path d="M50 34 L53 43 L62 46 L53 49 L50 58 L47 49 L38 46 L47 43 Z" fill="#ffc83d" stroke="#8a5a00" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>
