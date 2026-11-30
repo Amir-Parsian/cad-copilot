@@ -226,6 +226,8 @@ class CopilotPanel(QtWidgets.QWidget):
             self._render()
 
     def _ensure_agent(self) -> bool:
+        if self.agent is not None:
+            return True  # a missing key on a later profile switch surfaces as a provider error
         profile = self.settings.active()
         if profile is None:
             self._add_entry("error", text="No provider profile configured. Open Settings to add one.")
@@ -234,10 +236,9 @@ class CopilotPanel(QtWidgets.QWidget):
             self._add_entry("error", text="Profile '%s' has no API key. Open Settings (☰ menu) to add one%s." % (
                 profile.name, " or set %s" % profile.api_key_env if profile.api_key_env else ""))
             return False
-        if self.agent is None:
-            from ..copilot import create_agent
+        from ..copilot import create_agent
 
-            self.agent = create_agent(self.settings, profile, gui=True, executor=self.executor, approver=self._approve)
+        self.agent = create_agent(self.settings, profile, gui=True, executor=self.executor, approver=self._approve)
         return True
 
     def _approve(self, tool: str, args: Dict[str, Any]) -> bool:
