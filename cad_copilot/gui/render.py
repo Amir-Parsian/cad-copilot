@@ -2,13 +2,17 @@
 
 Handles fenced code blocks, headings, bullet / numbered lists, bold, italics,
 inline code and links. Everything is HTML-escaped first.
+
+Preformatted blocks use ``white-space:pre-wrap`` so a long line wraps inside the
+narrow dock instead of widening the whole transcript.
 """
 
 from __future__ import annotations
 
 import html
+import json
 import re
-from typing import List
+from typing import Any, List
 
 _INLINE_CODE = re.compile(r"`([^`]+)`")
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
@@ -68,7 +72,8 @@ def markdown_to_html(md: str, code_bg: str = "#f0f0f0") -> str:
                 i += 1
             i += 1
             out.append(
-                '<pre style="background-color:%s; padding:4px;">%s</pre>' % (code_bg, html.escape("\n".join(code), quote=False))
+                '<pre style="background-color:%s; padding:4px; white-space:pre-wrap;">%s</pre>'
+                % (code_bg, html.escape("\n".join(code), quote=False))
             )
             continue
         if not line.strip():
@@ -101,3 +106,36 @@ def markdown_to_html(md: str, code_bg: str = "#f0f0f0") -> str:
     flush_para()
     close_list()
     return "\n".join(out)
+
+
+def format_tool_text(data: Any, limit: int = 6000) -> str:
+    """Readable text for a tool call's arguments or result in the transcript.
+
+    Tool results arrive as one-line JSON; it is re-indented so each key gets its
+    own short line. Text that is not JSON is kept as is. Anything longer than
+    ``limit`` characters is cut, with a note saying how much was left out.
+    """
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return _clip(data, limit)
+    return _clip(_pretty_json(data), limit)
+
+
+def _pretty_json(value: Any, pad: str = "") -> str:
+    """Indented JSON that keeps lists of plain values (sizes, points, names) on one line."""
+    inner = pad + " "
+    if isinstance(value, dict) and value:
+        rows = ["%s%s: %s" % (inner, json.dumps(str(k), ensure_ascii=False), _pretty_json(v, inner))
+                for k, v in value.items()]
+        return "{\n%s\n%s}" % (",\n".join(rows), pad)
+    if isinstance(value, list) and any(isinstance(v, (dict, list)) and v for v in value):
+        return "[\n%s\n%s]" % (",\n".join(inner + _pretty_json(v, inner) for v in value), pad)
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n… (%d more characters)" % (len(text) - limit)
