@@ -64,8 +64,8 @@ def start():
 
         commands.register()
         commands.install_global_menu()
-        doc = App.newDocument("Smoke")
-        Gui.activateDocument(doc.Name)
+        doc = App.newDocument("Smoke")  # the GUI creates and activates its 3D view
+        App.setActiveDocument(doc.Name)
         show_panel()
         panel = get_dock().widget()
         check("panel_created", panel is not None)

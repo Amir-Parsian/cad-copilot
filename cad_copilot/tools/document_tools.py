@@ -521,12 +521,8 @@ def register(reg: ToolRegistry) -> None:
 
 
 def _activate(ctx: FreeCADContext, name: str) -> None:
+    # Tools act on App.ActiveDocument; the GUI follows the application's active document.
     ctx.App.setActiveDocument(name)
-    if ctx.Gui is not None:
-        try:
-            ctx.Gui.activateDocument(name)
-        except Exception:
-            pass
 
 
 def _selection(ctx: FreeCADContext) -> List[Dict[str, Any]]:
