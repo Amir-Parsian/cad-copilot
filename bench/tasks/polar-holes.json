@@ -1,0 +1,17 @@
+{
+  "id": "polar-holes",
+  "category": "patterns",
+  "start": null,
+  "turns": [
+    "Make a round flange: 80 mm diameter, 8 mm thick, axis along Z. Give it a 20 mm center bore and six 6 mm through holes evenly spaced on a 60 mm diameter bolt circle."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [80, 80, 8]},
+    {"type": "volume", "value": 36341.94},
+    {"type": "cyl_faces", "radius": 3, "count": 6, "through": true},
+    {"type": "cyl_faces", "radius": 10, "count": 1, "through": true},
+    {"type": "cyl_faces", "radius": 40, "count": 1, "hole": false}
+  ]
+}

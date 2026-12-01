@@ -59,12 +59,15 @@ assembly: you can open it, drag parts, edit joints and add your own in the Assem
    lists the sub-assemblies instead). With a `.csv` or `.md` path it writes the table to a file; in
    the web app the file appears in the project's file list.
 
-Material and mass come from FreeCAD's own material (`ShapeMaterial`, FreeCAD 1.0+, unless it's
-FreeCAD's placeholder "Default") or from `CopilotMaterial` / `CopilotDensity` properties (density in
-kg/m³).
+Materials are the ones `set_material` assigns (see [Materials, mass and inertia](materials.md)). A
+material set on a source part applies to all its links; a link can also have its own, and then gets a
+row of its own. `mass_properties` gives the assembly's total mass, centre of mass and inertia, with
+each link counted once per instance.
 
 `measure`, `get_topology` and `check_interference` work on the parts in their assembly positions, so
-the copilot can check how parts meet after a joint has moved them.
+the copilot can check how parts meet after a joint has moved them. In the web app's 3D viewer, an
+assembly is shown part by part, so a picked face names the part (`Bearing_1: Face3`) and "mate this
+face with that one" works.
 
 ## Downloads and exports
 

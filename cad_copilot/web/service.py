@@ -14,7 +14,9 @@ without losing anything.
 
 from __future__ import annotations
 
+import gzip
 import json
+import math
 import os
 import queue
 import re
@@ -29,7 +31,7 @@ from .. import __version__
 from ..agent.agent import Agent, AgentEvent
 from ..agent.context import document_context, freecad_version
 from ..agent.prompts import build_system_prompt
-from ..agent.session import messages_from_json, messages_to_json
+from ..agent.session import agent_to_json, load_agent, messages_from_json
 from ..config import Settings, load_settings
 from ..llm.http import CancelToken
 from ..llm.types import Message, TextBlock, ToolResult
@@ -41,14 +43,19 @@ WEB_DISABLED_TOOLS = ("manage_document",)
 
 ENVIRONMENT_PROMPT = """\
 # Web project
-You are running in the CAD Copilot web app, on a server without a 3D view. The active document is \
-the project's model. It is saved automatically after every turn, and the user downloads it from \
-the web page in the format they choose (STEP, STL, FCStd, ...), so never save, open or switch \
-documents yourself. Files the user uploads are imported into the model and kept in the project \
-folder; they are listed under "Project files" in <freecad_context>. import_file, export_file, \
-add_part and bill_of_materials take paths relative to that folder (for example "bracket.step" or \
-"exports/bracket.stl"), and files you write there appear in the user's file list for download. \
-Keep the user's imported geometry unless they ask you to replace it.
+You are running in the CAD Copilot web app. FreeCAD runs on a server without its GUI; the user \
+sees the model in a 3D viewer on the web page, which updates after your changes. The active \
+document is the project's model. It is saved automatically after every turn, and the user \
+downloads it from the web page in the format they choose (STEP, STL, FCStd, ...), so never save, \
+open or switch documents yourself. Files the user uploads are imported into the model and kept in \
+the project folder; they are listed under "Project files" in <freecad_context>. import_file, \
+export_file, add_part and bill_of_materials take paths relative to that folder (for example \
+"bracket.step" or "exports/bracket.stl"), and files you write there appear in the user's file list \
+for download. Keep the user's imported geometry unless they ask you to replace it.
+The user can pick faces and edges in the viewer. Picked elements arrive as "User selection" in \
+<freecad_context> (get_selection returns them too); "these edges" or "this face" means them. \
+capture_view renders the model on the server (view "current" is the user's camera when they sent \
+the message), and set_view turns the user's viewer. set_appearance colours show in the viewer.
 """
 
 # (id, label, extension) of the formats the model can be downloaded in
@@ -66,6 +73,9 @@ _FORMAT_EXT = {f: ext for f, _, ext in DOWNLOAD_FORMATS}
 _EXT_FORMAT = {".step": "step", ".stp": "step", ".iges": "iges", ".igs": "iges", ".brep": "brep",
                ".brp": "brep", ".stl": "stl", ".obj": "obj", ".3mf": "3mf", ".ply": "ply", ".fcstd": "fcstd"}
 MAX_MESSAGE_CHARS = 20000
+MAX_SELECTED_OBJECTS = 50
+MAX_SELECTED_ELEMENTS = 1000
+_ELEMENT = re.compile(r"^(Face|Edge|Vertex)([1-9][0-9]{0,8})$")
 
 
 # ----------------------------------------------------------------------
@@ -180,7 +190,32 @@ class FreeCADBackend:
 
         ctx = FreeCADContext(gui=False)
         ctx.file_root = file_root
+        ctx.state["browser_view"] = True  # set_view turns the viewer in the user's browser
         return ctx
+
+    def scene(self, ctx: Any):
+        """The model as triangles for the browser's viewer (cached until something shown changes)."""
+        from ..scene.tessellate import get_scene
+
+        return get_scene(ctx)
+
+    def check_selection(self, ctx: Any, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Selected objects and elements as {object, label, elements}; ToolError if one does not exist."""
+        from ..scene.tessellate import element_counts
+
+        doc = ctx.active_doc()
+        out = []
+        for item in items:
+            obj = doc.getObject(item["object"])
+            if obj is None:
+                raise ToolError("%s is not in the model any more" % item["object"])
+            counts = element_counts(obj)
+            for name in item["elements"]:
+                kind, number = _ELEMENT.match(name).groups()  # checked by the service
+                if int(number) > counts[kind]:
+                    raise ToolError("%s has no %s (it has %d %ss)" % (obj.Label, name, counts[kind], kind.lower()))
+            out.append({"object": obj.Name, "label": obj.Label, "elements": list(item["elements"])})
+        return out
 
     def describe(self, ctx: Any) -> str:
         return document_context(ctx)
@@ -226,9 +261,10 @@ class _Approval:
 class Turn:
     """One request to the copilot and everything it produced, as a replayable event log."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, selection: Optional[List[Dict[str, Any]]] = None) -> None:
         self.id = uuid.uuid4().hex[:10]
         self.text = text
+        self.selection = selection or []
         self.started = time.time()
         self.cancel = CancelToken()
         self.events: List[Dict[str, Any]] = []
@@ -261,7 +297,13 @@ def event_json(ev: AgentEvent) -> Optional[Dict[str, Any]]:
     if k in ("text", "thinking"):
         return {"kind": k, "text": d.get("text", "")}
     if k == "status":
-        return {"kind": k, "step": d.get("step", 1)}
+        return {"kind": k, "state": d.get("state", "thinking"), "step": d.get("step", 1)}
+    if k == "compacted":
+        out = {"kind": k, "changed": bool(d.get("changed")), "mode": d.get("mode") or "",
+               "summarized_turns": int(d.get("summarized_turns") or 0), "error": d.get("error")}
+        if d.get("changed"):
+            out.update(before=int(d.get("before") or 0), after=int(d.get("after") or 0))
+        return out
     if k == "tool_call_start":
         return {"kind": k, "name": d.get("name") or "", "id": d.get("id") or ""}
     if k == "tool_start":
@@ -293,9 +335,16 @@ def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
     tools: Dict[str, Dict[str, Any]] = {}
     for m in messages:
         if m.role == "user":
+            selection: List[Dict[str, Any]] = []
             for b in m.content:
-                if isinstance(b, TextBlock) and not b.text.startswith("<freecad_context>"):
-                    out.append({"kind": "user", "text": b.text})
+                if isinstance(b, TextBlock) and b.text.startswith("<freecad_context>"):
+                    selection = parse_selection_line(b.text)
+                elif isinstance(b, TextBlock):
+                    entry = {"kind": "user", "text": b.text}
+                    if selection:
+                        entry["selection"] = selection
+                        selection = []
+                    out.append(entry)
                 elif isinstance(b, ToolResult):
                     entry = tools.get(b.tool_call_id)
                     if entry is not None:
@@ -316,6 +365,22 @@ def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
 # the service
 # ----------------------------------------------------------------------
 
+class MeshData:
+    """The viewer's JSON for one state of the model, and its gzip form (made on first use)."""
+
+    def __init__(self, key: str, body: bytes) -> None:
+        self.etag = '"%s"' % key
+        self.body = body
+        self._gzip: Optional[bytes] = None
+        self._lock = threading.Lock()
+
+    def gzipped(self) -> bytes:
+        with self._lock:
+            if self._gzip is None:
+                self._gzip = gzip.compress(self.body, 5)
+            return self._gzip
+
+
 class _Runtime:
     """In-memory state of a project: its open document, tool context, agent and current turn."""
 
@@ -327,6 +392,8 @@ class _Runtime:
         self.agent: Optional[Agent] = None
         self.turn: Optional[Turn] = None
         self.auto_approve = False  # "always allow" chosen in this chat
+        self.mesh: Optional[MeshData] = None
+        self.mesh_lock = threading.Lock()
 
     @property
     def busy(self) -> bool:
@@ -576,6 +643,23 @@ class ProjectService:
             raise
         return path, download_name(project, fmt), list(omitted)
 
+    def mesh(self, pid: str) -> MeshData:
+        """The model as triangles for the browser's 3D viewer.
+
+        The tessellation runs on the FreeCAD thread and is cached until an object's shape,
+        placement or colour changes, so asking again is cheap; the JSON is cached too.
+        """
+        rt = self._rt(pid)
+        try:
+            scene = self.in_project(rt, lambda: self.backend.scene(rt.ctx))
+        except ToolError as exc:
+            raise StoreError(str(exc), 409)
+        with rt.mesh_lock:
+            if rt.mesh is None or rt.mesh.etag != '"%s"' % scene.key:
+                body = json.dumps(scene.payload(), separators=(",", ":")).encode("utf-8")
+                rt.mesh = MeshData(scene.key, body)
+            return rt.mesh
+
     # ------------------------------------------------------------------
     # chat
     # ------------------------------------------------------------------
@@ -588,23 +672,72 @@ class ProjectService:
         except (ValueError, KeyError, TypeError):
             return [{"kind": "error", "text": "The saved conversation could not be read."}]
 
-    def start_turn(self, pid: str, text: Any) -> str:
+    def start_turn(self, pid: str, text: Any, selection: Any = None, camera: Any = None) -> str:
+        """Start a chat turn. ``selection`` is what the user picked in the viewer
+        (``[{"object": "Pad", "elements": ["Edge3"]}]``) and ``camera`` the viewer's camera
+        (``{"direction", "up", "center", "height"}``); both are optional."""
         text = str(text or "").strip()
         if not text:
             raise StoreError("the message is empty")
         if len(text) > MAX_MESSAGE_CHARS:
             raise StoreError("the message is too long (%d characters; the limit is %d)" % (len(text), MAX_MESSAGE_CHARS))
+        items = clean_selection(selection)
+        view = clean_camera(camera)
         rt = self._rt(pid)
         with rt.lock:
             if rt.busy:
                 raise _busy_error()
             agent = self._prepare_agent(rt, self.store.get(pid))
-            turn = rt.turn = Turn(text)
+
+            def use_view() -> List[Dict[str, Any]]:
+                checked = self.backend.check_selection(rt.ctx, items) if items else []
+                rt.ctx.state["selection"] = checked
+                if view is not None:
+                    rt.ctx.state["camera"] = view
+                return checked
+
+            try:
+                checked = self.in_project(rt, use_view)
+            except ToolError as exc:
+                raise StoreError("The selection does not match the model any more (%s). Pick the faces or "
+                                 "edges again." % exc, 409)
+            turn = rt.turn = Turn(text, checked)
         threading.Thread(target=self._run_turn, args=(rt, agent, turn), name="cad-copilot-turn", daemon=True).start()
         return turn.id
 
+    def start_compact(self, pid: str) -> str:
+        """Compact the project's conversation for the model (in a turn of its own, like a chat turn)."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            agent = self._prepare_agent(rt, self.store.get(pid))
+            turn = rt.turn = Turn("")
+        threading.Thread(target=self._run_compact, args=(rt, agent, turn), name="cad-copilot-compact", daemon=True).start()
+        return turn.id
+
+    def _run_compact(self, rt: _Runtime, agent: Agent, turn: Turn) -> None:
+        status = "done"
+
+        def forward(ev: AgentEvent) -> None:
+            data = event_json(ev)
+            if data is not None:
+                turn.emit(data)
+
+        try:
+            changed = agent.compact(on_event=forward, cancel=turn.cancel)
+            if turn.cancel.cancelled:
+                status = "cancelled"
+            elif changed:
+                self.store.save_conversation(rt.pid, agent_to_json(agent, meta={"project": rt.pid}))
+        except Exception as exc:
+            status = "error"
+            turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
+        turn.emit({"kind": "done", "status": status})
+        turn.finish()
+
     def _prepare_agent(self, rt: _Runtime, project: Project) -> Agent:
-        from ..copilot import agent_settings
+        from ..copilot import agent_settings, summary_provider
 
         settings = self.load_settings()
         profile = (settings.get_profile(project.profile) if project.profile else None) or settings.active()
@@ -619,24 +752,26 @@ class ProjectService:
         provider = self.provider_factory(profile)
         if rt.agent is None:
             ctx = self.in_project(rt, lambda: rt.ctx)
-            agent = Agent(provider, registry, ctx, system, agent_settings(settings),
+            agent = Agent(provider, registry, ctx, system, agent_settings(settings, profile),
                           executor=_ProjectExecutor(self, rt), approver=self._approver(rt),
                           context_builder=lambda: self._context(rt))
             saved = self.store.load_conversation(rt.pid)
             if saved:
                 try:
-                    agent.messages = messages_from_json(saved)
+                    load_agent(agent, saved)
                 except (ValueError, KeyError, TypeError):
                     pass  # unreadable history: start afresh rather than fail every turn
             rt.agent = agent
         else:
             agent = rt.agent
             agent.provider, agent.registry, agent.system_prompt = provider, registry, system
-            agent.settings = agent_settings(settings)
+            agent.settings = agent_settings(settings, profile)
+        agent.summary_provider, agent.summary_window = summary_provider(settings, self.provider_factory)
         return agent
 
     def _context(self, rt: _Runtime) -> str:
-        """The <freecad_context> block plus the project's files. Runs on the FreeCAD thread."""
+        """The <freecad_context> block plus the project's files and the user's selection.
+        Runs on the FreeCAD thread."""
         text = self.backend.describe(rt.ctx)
         names = [f["name"] for f in self.store.list_files(rt.pid)]
         if names:
@@ -645,9 +780,14 @@ class ProjectService:
                 line += ", ... (%d more)" % (len(names) - 80)
         else:
             line = "Project files: none yet"
+        lines = [line]
+        selection = rt.ctx.state.get("selection") if rt.ctx is not None else None
+        if selection:
+            lines.append(SELECTION_PREFIX + format_selection(selection))
+        extra = "\n".join(lines)
         if "</freecad_context>" in text:
-            return text.replace("</freecad_context>", line + "\n</freecad_context>")
-        return text + "\n" + line
+            return text.replace("</freecad_context>", extra + "\n</freecad_context>")
+        return text + "\n" + extra
 
     def _approver(self, rt: _Runtime) -> Callable[[str, Dict[str, Any]], bool]:
         def approve(tool: str, args: Dict[str, Any]) -> bool:
@@ -680,7 +820,10 @@ class ProjectService:
             if data is not None:
                 turn.emit(data)
 
-        turn.emit({"kind": "user", "text": turn.text})
+        user: Dict[str, Any] = {"kind": "user", "text": turn.text}
+        if turn.selection:
+            user["selection"] = turn.selection
+        turn.emit(user)
         try:
             status = agent.run(turn.text, on_event=forward, cancel=turn.cancel).status
         except Exception as exc:  # never let a turn die silently
@@ -700,7 +843,7 @@ class ProjectService:
     def _persist(self, rt: _Runtime) -> None:
         self.in_project(rt, self.backend.save)
         if rt.agent is not None:
-            self.store.save_conversation(rt.pid, messages_to_json(rt.agent.messages, meta={"project": rt.pid}))
+            self.store.save_conversation(rt.pid, agent_to_json(rt.agent, meta={"project": rt.pid}))
         self.store.update(rt.pid, lambda p: None)  # bumps 'updated'
 
     def turn(self, pid: str, turn_id: str) -> Turn:
@@ -779,3 +922,104 @@ def _slug(name: str) -> str:
 
 def _one_line(text: Any) -> str:
     return " ".join(clean_text(text, 200).split())[:120]
+
+
+# ----------------------------------------------------------------------
+# selection and camera from the browser
+# ----------------------------------------------------------------------
+
+SELECTION_PREFIX = "User selection: "
+
+
+def clean_selection(raw: Any) -> List[Dict[str, Any]]:
+    """Check the shape of a selection sent by the browser; merges repeated objects and elements."""
+    if raw is None or raw == []:
+        return []
+    if not isinstance(raw, list):
+        raise StoreError("selection must be a list of {object, elements}")
+    merged: Dict[str, List[str]] = {}
+    total = 0
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("object"), str) or not item["object"].strip():
+            raise StoreError("each selected item needs an object name")
+        name = item["object"].strip()
+        if len(name) > 200:
+            raise StoreError("object name too long")
+        elements = item.get("elements") or []
+        if not isinstance(elements, list) or not all(isinstance(e, str) for e in elements):
+            raise StoreError("elements must be a list of names like Face3 or Edge7")
+        bucket = merged.setdefault(name, [])
+        for e in elements:
+            e = e.strip()
+            if not _ELEMENT.match(e):
+                raise StoreError("%r is not a face, edge or vertex name (use names like Face3, Edge7, Vertex2)" % e)
+            if e not in bucket:
+                bucket.append(e)
+                total += 1
+    if len(merged) > MAX_SELECTED_OBJECTS or total > MAX_SELECTED_ELEMENTS:
+        raise StoreError("the selection is too large (at most %d objects and %d faces or edges)"
+                         % (MAX_SELECTED_OBJECTS, MAX_SELECTED_ELEMENTS))
+    return [{"object": k, "elements": v} for k, v in merged.items()]
+
+
+def _vector(value: Any, what: str) -> List[float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise StoreError("camera %s must be [x, y, z]" % what)
+    out = []
+    for v in value:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise StoreError("camera %s must hold finite numbers" % what)
+        out.append(float(v))
+    return out
+
+
+def clean_camera(raw: Any) -> Optional[Dict[str, Any]]:
+    """The viewer's camera as {direction, up, center, height} (see tools/view_tools.py)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise StoreError("camera must be an object")
+    direction = _vector(raw.get("direction"), "direction")
+    up = _vector(raw.get("up"), "up")
+    if sum(c * c for c in direction) < 1e-12 or sum(c * c for c in up) < 1e-12:
+        raise StoreError("camera direction and up must not be zero")
+    cam: Dict[str, Any] = {"direction": direction, "up": up, "center": None, "height": 0.0}
+    if raw.get("center") is not None:
+        cam["center"] = _vector(raw.get("center"), "center")
+    height = raw.get("height")
+    if height is not None:
+        if isinstance(height, bool) or not isinstance(height, (int, float)) or not math.isfinite(height) or height < 0:
+            raise StoreError("camera height must be a positive number")
+        cam["height"] = float(height)
+    return cam
+
+
+def format_selection(selection: List[Dict[str, Any]]) -> str:
+    """The selection as text, like 'Pad "Bracket": Edge3, Edge5; Box' (name, label if it differs, elements)."""
+    parts = []
+    for item in selection:
+        name = item["object"]
+        label = item.get("label")
+        if label and label != name:
+            name += ' "%s"' % label.replace('"', "'")
+        elements = item.get("elements") or []
+        parts.append(name + (": " + ", ".join(elements) if elements else ""))
+    return "; ".join(parts)
+
+
+_SELECTED = re.compile(r'^(?P<object>[^\s":;]+)(?: "(?P<label>[^"]*)")?(?:: (?P<elements>.*))?$')
+
+
+def parse_selection_line(context: str) -> List[Dict[str, Any]]:
+    """The selection in a saved <freecad_context> block (for showing it in the transcript)."""
+    for line in context.splitlines():
+        if line.startswith(SELECTION_PREFIX):
+            out = []
+            for part in line[len(SELECTION_PREFIX):].split("; "):
+                m = _SELECTED.match(part.strip())
+                if m:
+                    elements = [e for e in (m.group("elements") or "").split(", ") if e]
+                    out.append({"object": m.group("object"), "label": m.group("label") or m.group("object"),
+                                "elements": elements})
+            return out
+    return []

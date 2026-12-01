@@ -127,7 +127,12 @@ h2 { font-size: 1rem; }
 .menu button.danger { color: var(--danger); }
 .menu .hint { color: var(--muted); font-size: 12px; }
 
-.workspace { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 300px; min-height: 0; }
+/* chat | 3D view | files; with the view hidden: chat | slim "3D view" button | files */
+.workspace {
+  flex: 1; display: grid; min-height: 0;
+  grid-template-columns: minmax(300px, 0.85fr) minmax(0, 1.15fr) 270px;
+}
+.workspace.viewer-collapsed { grid-template-columns: minmax(0, 1fr) 34px 300px; }
 
 /* chat ------------------------------------------------------------------ */
 .chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -227,9 +232,20 @@ dialog::backdrop { background: rgba(10, 14, 20, 0.45); }
 .toast.error { border-left-color: var(--danger); }
 .toast.ok { border-left-color: var(--ok); }
 
+@media (max-width: 1280px) {
+  .workspace { grid-template-columns: minmax(280px, 0.8fr) minmax(0, 1.2fr) 220px; }
+  .workspace.viewer-collapsed { grid-template-columns: minmax(0, 1fr) 34px 260px; }
+}
+/* narrow screens: 3D view, chat and files stacked, and the page scrolls */
 @media (max-width: 1000px) {
-  .workspace { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
-  .files { border-left: 0; border-top: 1px solid var(--border); max-height: 34vh; }
+  .project { overflow-y: auto; }
+  .workspace, .workspace.viewer-collapsed { display: flex; flex-direction: column; flex: none; }
+  .viewer-pane { order: -1; height: 46vh; min-height: 260px; flex: none; border-left: 0; border-bottom: 1px solid var(--border); }
+  .viewer-expand { order: -1; height: 34px; flex: none; border-left: 0; border-bottom: 1px solid var(--border); }
+  .viewer-expand span { transform: none; }
+  .viewer-hint { display: none; }
+  .chat { height: 72vh; min-height: 360px; flex: none; }
+  .files { border-left: 0; border-top: 1px solid var(--border); flex: none; }
 }
 @media (max-width: 720px) {
   .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
@@ -242,3 +258,63 @@ dialog::backdrop { background: rgba(10, 14, 20, 0.45); }
 .msg-assistant th { background: var(--sunken); }
 .hint-card a.example { color: var(--accent); text-decoration: none; }
 .hint-card a.example:hover { text-decoration: underline; }
+
+/* 3D view ------------------------------------------------------------------ */
+.viewer-pane {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  border-left: 1px solid var(--border); background: var(--panel);
+}
+.viewer-bar {
+  display: flex; align-items: center; gap: 2px; padding: 6px 6px; border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.view-buttons { display: flex; flex-wrap: wrap; gap: 1px; }
+.vbtn {
+  border: 1px solid transparent; background: transparent; border-radius: 5px; padding: 3px 6px; cursor: pointer;
+  font-size: 12.5px; color: var(--text); white-space: nowrap;
+}
+.vbtn:hover { background: var(--sunken); border-color: var(--border); }
+.vbtn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-soft); }
+.viewer { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--sunken); }
+.viewer-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+.viewer-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.viewer-message {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px;
+  text-align: center; color: var(--muted); pointer-events: none;
+}
+.viewer-message.loading::before {
+  content: ""; width: 14px; height: 14px; margin-right: 8px; border-radius: 50%; flex: none;
+  border: 2px solid var(--border); border-top-color: var(--accent); animation: spin 0.9s linear infinite;
+}
+.viewer-label, .viewer-note {
+  position: absolute; left: 8px; max-width: calc(100% - 16px); padding: 2px 8px; border-radius: 4px; font-size: 12px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--border);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none;
+}
+.viewer-label { bottom: 8px; }
+.viewer-note { top: 8px; color: var(--warn); pointer-events: auto; }
+.viewer-hint { margin: 0; padding: 4px 10px 6px; border-top: 1px solid var(--border); }
+.viewer-expand {
+  border: 0; border-left: 1px solid var(--border); background: var(--panel); cursor: pointer; padding: 0;
+  color: var(--muted); font-size: 12.5px;
+}
+.viewer-expand:hover { background: var(--sunken); color: var(--text); }
+.viewer-expand span { display: inline-block; transform: rotate(-90deg); white-space: nowrap; }
+.objects-menu { min-width: 220px; max-height: 50vh; overflow-y: auto; padding: 6px; }
+.objects-menu label { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 4px; cursor: pointer; }
+.objects-menu label:hover { background: var(--sunken); }
+.objects-menu .swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--border); flex: none; }
+.objects-menu .oname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.objects-menu .empty { padding: 4px 6px; color: var(--muted); }
+
+/* selection chips --------------------------------------------------------- */
+.selection { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.chips { display: contents; list-style: none; margin: 0; padding: 0; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 4px 2px 9px; border-radius: 999px;
+  background: rgba(40, 184, 61, 0.14); border: 1px solid rgba(40, 184, 61, 0.45); font-size: 12.5px;
+}
+.chip .ctext { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button { border: 0; background: transparent; cursor: pointer; color: var(--muted); padding: 0 4px; border-radius: 999px; }
+.chip button:hover { color: var(--text); background: rgba(0, 0, 0, 0.06); }
+.msg-selection { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); }

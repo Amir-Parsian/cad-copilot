@@ -28,9 +28,11 @@
 | `llm` | stdlib | Neutral `Message` model; one adapter per wire protocol |
 | `tools` | `llm.types`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |
+| `scene` | `tools`; FreeCAD imported lazily | The model as named triangles, colours, software renderer, PNG |
 | `gui` | everything; Qt | Panel, settings, commands |
 | `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, browser UI |
-| `cli` | `agent`, `web` | Headless runner, `serve` |
+| `bench` | `agent`, `tools`; FreeCAD imported lazily | Benchmark tasks, checks, measuring, runner, cassettes, reports |
+| `cli` | `agent`, `web`, `bench` | Headless runner, `serve`, `bench` |
 
 Only `gui` imports Qt, and nothing imports FreeCAD at module import time. So everything except the GUI
 can be unit-tested with plain Python.
@@ -55,6 +57,69 @@ keeps:
 
 If you switch to a different provider mid-conversation, adapters rebuild the turn from the neutral
 blocks (text plus tool calls) and drop provider-specific reasoning state.
+
+### Context management: compaction as a view over the full log
+`Agent.messages` stays the complete log: the transcript, saving and loading, and export all use it. What
+a request sends is a *request view* (`agent/compaction.py`), built from the log and a persisted
+`Checkpoint`:
+
+```
+view = build_view(messages, checkpoint, provider.detach)
+checkpoint = {summary, upto, images_upto, context_upto, results_upto, raw_from}
+```
+
+- messages before `upto` are replaced by `summary`, which leads the first kept user message as a
+  `<conversation_summary>` block. `upto` is always a turn boundary, so a tool call is never separated
+  from its result (`is_cut`);
+- images before `images_upto` become `[screenshot removed to save context]`, `<freecad_context>` blocks
+  before `context_upto` are dropped, and tool results before `results_upto` are shortened to a head and
+  tail with `[shortened: ...]`;
+- assistant messages before `raw_from` are *detached* (`Provider.detach`): by default they lose
+  `Message.raw` and are rebuilt from neutral blocks without reasoning. Gemini keeps them unchanged, because
+  thought signatures are not tied to the history before them and Gemini requires them on the current
+  turn's function calls;
+- a final pass (`pair_tool_calls`) answers any unanswered tool call and drops results without a call, so
+  even a damaged log produces a valid request.
+
+**Why a checkpoint instead of recomputing the view per request.** Providers bind state to the exact
+history. Prompt caches match on prefixes, and an Anthropic thinking block is only valid after the
+unchanged history that produced it: replaying it after any edit to earlier messages is rejected. So the
+checkpoint changes only in a *compaction event*, its boundaries only move forward, and between events the
+view grows append-only, exactly like the uncompacted history. Each event detaches every assistant message
+before it, which removes a leading run of thinking blocks; that is allowed, unlike removing blocks from the
+middle. Unchanged messages in the view are the log's own objects, so their raw payloads replay as before.
+
+**When it compacts.**
+
+- *At turn start* (`MODE_AUTO`): the view is computed once per user turn, never between steps of a tool
+  loop, so all steps share one stable prefix. If the estimated request passes `compact_threshold` (default
+  70%) of the budget (the context window minus room for the reply), `compaction.plan` tries candidates
+  cheapest first: screenshots, then document snapshots, then long tool results older than the last
+  `keep_recent_turns` turns (default 6), then a summary of the turns before the last K (K = 6 down to 1).
+  It takes the first candidate under the target (75% of the threshold, so the conversation can grow
+  before the next event), skipping candidates that would not make the request smaller.
+- *Reactive* (`MODE_REACTIVE`): when the provider answers with `ContextLengthError` anyway, the agent
+  learns the real limit from the error (`parse_context_error`, or from the failed request's size),
+  compacts everything before the current turn (and, if needed, the current turn's older results), and
+  retries the step once. Only if that retry fails too does the user see the error.
+- *Manual* (`MODE_MANUAL`): `Agent.compact()` (CLI `/compact`, panel ☰ menu, web project menu)
+  summarizes the whole conversation so far.
+
+Summaries come from one extra provider call without tools, on the current profile or the optional
+`summary_profile`. The older turns are rendered as plain text (tool results and arguments clipped, images
+and document snapshots left out) and summarized into a structured note; very long stretches are summarized
+in chunks, each building on the previous summary. If summarizing fails, the cheaper strategies still apply.
+
+**Estimating size without a tokenizer.** The provider's usage report for the previous request
+(`input + cache read + cache write` tokens) is taken as its exact size; new messages are estimated at about
+4 characters per token and a fixed 1,500 tokens per image. Candidate views are estimated the same way,
+scaled by how far the estimate was off for the last request. The context window comes from the profile
+(`Profile.context_window`, else the model name or preset, else 128k) and shrinks to the limit learned from
+a `ContextLengthError`.
+
+The agent reports compaction with `AgentEvent("status", {"state": "compacting"})` and
+`AgentEvent("compacted", {...})`. Conversations are saved in session format 2 with the checkpoint in
+`meta["checkpoint"]`; format 1 files still load.
 
 ### Portable tool schemas
 Tool schemas use only what every provider accepts: no type unions, no free-form objects (the registry
@@ -113,6 +178,50 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
 - A refusal, an output cut off at `max_tokens`, or a cancelled turn always leaves a valid history.
   Tool calls in a truncated response are answered with an error instead of being run.
 
+### Holes and standard sizes
+- `tools/standards.py` holds the size tables as plain data, with their sources: coarse pitch, tap drills,
+  ISO 273 clearance fits, ISO 4762 counterbores and ISO 10642 countersinks. Tools look sizes up there
+  instead of letting the model guess them. Other fastener features (standard parts, drawing callouts) are
+  meant to share it.
+- `hole` (`tools/hole_tools.py`) follows its target's workflow. Inside a Body it adds a sketch on the face
+  with one fully constrained circle per position, plus a `PartDesign::Hole`. For a Part solid it revolves
+  one tool solid per hole, fuses them into a hidden `HoleTools` feature and cuts that with `Part::Cut`. Both
+  record the design intent as JSON in a `CopilotHoles` string property. `resolve_spec()` turns the
+  arguments into dimensions without FreeCAD, so the rules are unit-tested.
+- PartDesign Hole properties differ between releases: FreeCAD 1.0 says `ThreadSize = "M3"` with fits
+  `Standard/Close/Wide`, later releases `"M3x0.5"` with `Medium/Fine/Coarse`. The tool sets each
+  enumeration to the first matching value from `getEnumerationsOfProperty`, and optional properties
+  through `_set_if`, so one code path covers 0.21, 1.0 and later.
+- Positions must lie on the face, within 0.05 mm of its plane. Face names change after every feature,
+  and projecting points onto whatever face a stale name now means would drill the wrong place silently.
+- Results are checked. A hole that removes no material is an error (rolled back). The tool warns when it
+  finds fewer new cylindrical faces of the drill radius than holes, when a head breaks out of the face,
+  or when holes overlap.
+
+### Materials and mass
+`tools/materials.py` holds the curated material table (with sources), name lookup, unit helpers and
+the code that reads and writes an object's material. `tools/material_tools.py` registers
+`set_material` and `mass_properties`. See [materials.md](materials.md) for the user-facing behaviour.
+
+- **Lookup order:** an exact FreeCAD library name, a generic name (recorded as an assumption), a table
+  name or alias, then a FreeCAD library name without its category or "Generic". Unknown names raise
+  `ToolError` with the closest matches. The FreeCAD library (`Materials.MaterialManager()`, 1.0+) is
+  read once per session and is simply absent on 0.21 and in unit tests.
+- **Storage:** FreeCAD 1.0+ only persists *library* materials in `ShapeMaterial` (by UUID); a custom
+  `Materials.Material` comes back as "Default" after reopening the file. So `ShapeMaterial` is used
+  only for library materials whose density matches the table, and everything else goes into the
+  `CopilotMaterial` / `CopilotDensity` properties, which take precedence when both exist.
+- **Which material applies:** the object's own, else its Body's (PartDesign features), its linked
+  object's (links) or its inputs' when they agree (fillet, cut Base, mirror, fuse, ...).
+- **Counting:** `Walk` turns a requested object into instances (root object + subname path + leaf):
+  containers recurse into visible children via `getSubObjects()`, links follow `LinkedObject` (each
+  element of a link array is a separate path). `Part.getShape(root, subname, transform=True)`
+  yields each instance's shape with link and App::Part placements applied; the root's own parent
+  placements are added on top.
+- **Maths:** per solid, `MatrixOfInertia` (unit density, mm^5, about the solid's centre of mass on the
+  global axes) is scaled by density to kg*mm^2; tensors are combined with the parallel-axis theorem
+  and diagonalised with a Jacobi solver in plain Python, so all of it is unit-tested without FreeCAD.
+
 ## Web app
 
 ```
@@ -138,21 +247,85 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
   `App.ActiveDocument`, so tools see the right model even with several projects busy at once. The
   approval prompt is the exception: it waits for the browser on the turn's own thread, so a pending
   approval never blocks other projects.
-- **Turns are event logs.** `start_turn` returns a turn id at once; the agent's events are recorded in
-  a `Turn` and streamed as Server-Sent Events with sequence ids. A browser that reconnects (or
-  reloads) replays from where it stopped (`Last-Event-ID`). The saved conversation uses the session
-  format from `agent/session.py`, and `transcript_entries` turns it back into the page's rows.
+- **Turns are event logs.** `start_turn` (and `start_compact`) returns a turn id at once; the agent's
+  events are recorded in a `Turn` and streamed as Server-Sent Events with sequence ids. A browser that
+  reconnects (or reloads) replays from where it stopped (`Last-Event-ID`). The saved conversation uses
+  the session format from `agent/session.py`, and `transcript_entries` turns it back into the page's
+  rows.
 - **Downloads** export the visible top-level shapes to a temporary file (`saveCopy` for FCStd).
   Assemblies, App::Part containers and links count as one object each; STEP keeps their structure
   (`Import.export`), and a container that was moved as a whole is wrapped in a temporary App::Part in
   an aborted transaction, because STEP readers ignore a top-level product's placement. The
   file keeps the first uploaded file's name and, if the format matches, its extension spelling. CAD
   formats cannot hold meshes; those are listed in the `X-Omitted-Meshes` response header.
+- **3D view.** `GET /api/projects/<id>/mesh` returns the model as triangles (`scene/model.py`
+  describes the JSON; typed arrays are little-endian base64). It shows the same objects that downloads
+  export, except that assemblies and App::Part containers are shown part by part (in document
+  coordinates), so a pick names a part the tools can use. Each shape is meshed as a whole with `MeshPart.meshFromShape` (much faster than meshing face
+  by face, and neighbouring faces share their edge points), then read face by face, so a triangle range
+  maps to `FaceN`; edges are discretized into polylines for `EdgeN`. The tolerance is 0.1% of each
+  object's bounding-box diagonal; above 2 million triangles the scene is rebuilt 4x coarser per step
+  and says so. Scenes are cached in the tool context and rebuilt only when an object's geometry key
+  changes: `Shape.hashCode()` plus vertex coordinates, element counts, bounding box and area, because
+  FreeCAD can give a recomputed shape the hash of the one it replaced. Unchanged objects keep their
+  triangles. The scene key is the response's `ETag` (`If-None-Match` gets `304`), and the JSON and its
+  gzip form are cached per project.
+- **The viewer** (`static/viewer.js`) is a small WebGL 1 renderer without libraries, so the CSP stays
+  `script-src 'self'`: orthographic camera, smooth shading inside a face (faces don't share vertices,
+  so edges between faces stay sharp), flat shading for meshes, edges as lines, see-through objects
+  last. Picking renders every face and edge in a unique colour into an off-screen framebuffer and reads
+  the pixels around the cursor; an edge within a few pixels wins over the face under it. Camera
+  conventions match the software renderer (`scene/raster.py`) and FreeCAD's standard views. The page
+  refetches the mesh after tool calls (debounced), turns, uploads, imports and undo; objects whose key
+  changed are tinted for a moment and lose their selection.
+- **Selection and camera.** `POST /chat` takes `selection` (`[{"object", "elements"}]`) and `camera`.
+  The service checks the names against the document on the FreeCAD thread (409 when they no longer
+  exist) and stores them in `ctx.state`; `<freecad_context>` gets a `User selection:` line, and
+  `get_selection` falls back to it when there is no GUI. The camera is what `capture_view`'s "current"
+  view uses.
+- **Views without a GUI.** `capture_view` no longer requires the GUI: without one it renders the cached
+  scene with the pure-Python z-buffer renderer in `scene/raster.py` (flat shading, visible edges, about
+  0.3 s for 70,000 triangles at 1024 x 768) and encodes the PNG with `zlib`. `set_view` still needs a
+  view the user looks at: `ToolContext.view_available` is true with the GUI or when the web app marks
+  the context as having a browser viewer, which then follows the tool's result. Without a GUI,
+  `set_appearance` keeps colours in `CopilotColor` / `CopilotTransparency` properties, and FCStd
+  imports copy the desktop app's colours from `GuiDocument.xml` into them.
 - **Security.** Changes need an `X-CAD-Copilot` request header, which other web sites cannot send
   without a CORS preflight that the server never grants. On a loopback address the `Host` header must
   be a loopback name (DNS-rebinding guard). Upload names are reduced to a plain file name, and file
   paths are checked against the project folder (symlinks resolved). Pages get a strict
   Content-Security-Policy, and the UI renders model output through an escaping Markdown subset only.
+
+## Benchmark
+
+```
+ cad-copilot bench ── plan: tasks x profiles x repeats (or one run per cassette)
+        │
+        ├─ per run, in a worker process (sys.executable -c ..., killed after timeout + grace)
+        │    fresh document (+ fixture) ─▶ create_agent() ─▶ Agent.run() per turn ─▶ save model.FCStd
+        │       provider.http: HttpClient | RecordingHttp (record) | ReplayHttp (replay, no keys)
+        │    measure.py (FreeCAD) ─▶ shape description ─▶ checks.py (plain data) ─▶ result.json
+        │
+        └─ report.py: results.json, report.md, report.html
+```
+
+- **Checks read plain data.** `bench/measure.py` turns the result (the visible top-level solids, as
+  `export_file` picks them) into a JSON *description*: solids, validity, exact bounding box, volume, area,
+  cylinders grouped by axis (hole or boss, through or not), PartDesign features, spreadsheet aliases, and the
+  exported files re-read from disk. Checks that need the document do their FreeCAD work up front: an
+  `expression_drives` check changes the alias, recomputes, describes the result and restores the value;
+  a `python` check runs its function from the suite's `checks.py`. `bench/checks.py` then evaluates the
+  description without FreeCAD, so every check type is unit-tested with hand-written descriptions.
+- **Isolation.** Each run is a separate process, so a crash or a tool call that never returns costs one
+  run. The agent's time limit cancels the turn through its `CancelToken`; the parent kills the worker if it
+  does not finish soon after. `--jobs` runs several workers at once.
+- **Same agent as users get.** Runs use `create_agent()` with a short "headless run" note in the system
+  prompt and without `manage_document`; the tool context's `file_root` keeps file tools in the run's folder.
+- **Cassettes** wrap the provider's `HttpClient` (`post_json`, `stream_sse`, `get_json`), so every adapter
+  is recorded and replayed the same way. Replay is sequential and checks only the URL and the number of
+  messages per request, because tool results may differ slightly between FreeCAD versions.
+- **Reference solutions** (`bench/solutions/<id>.py`) run through the same pipeline (`--solutions`) and must
+  pass their task's checks; a FreeCAD test enforces it.
 
 ## Adding a tool
 
@@ -186,13 +359,15 @@ Guidelines:
 - Raise `ToolError("...")` for expected problems, with a message that tells the model how to fix the
   call.
 - Accept object names *or* labels (`ctx.get`), and sub-elements as `Face3` / `Edge7`.
-- Set `risky=True` for anything that can cause harm outside the document; `requires_gui=True` for view
-  operations.
+- Set `risky=True` for anything that can cause harm outside the document; `requires_gui=True` for
+  operations that need a 3D view the user looks at (the FreeCAD GUI, or the web app's browser viewer).
 
 ## Adding a provider
 
 Subclass `llm.base.Provider` and implement `generate(request, on_event, cancel)` and `list_models()`.
 Convert `Message` lists to the wire format (use `Message.raw_for(self.kind)` to replay your own turns
-unchanged) and return a `ChatResponse` whose assistant message stores the raw payload. Register the kind
-in `llm/__init__.py:create_provider` and, optionally, add presets in `llm/presets.py`. Write tests with
-the `FakeHttp` fixture from `tests/conftest.py`.
+unchanged) and return a `ChatResponse` whose assistant message stores the raw payload. If that payload
+must still be replayed after context compaction rewrote earlier history, override `Provider.detach`
+(the default drops it). Register the kind in `llm/__init__.py:create_provider` and, optionally, add
+presets (and context windows) in `llm/presets.py`. Write tests with the `FakeHttp` fixture from
+`tests/conftest.py`; `ScriptedHttp` and `run_long_conversation` there drive a compacted conversation.

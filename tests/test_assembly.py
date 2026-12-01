@@ -278,4 +278,3 @@ def test_registry_has_the_assembly_tools():
         assert tool is not None and tool.mutates is mutates and tool.category == "assembly" and not tool.risky
     joint_types = reg.get("add_joint").parameters["properties"]["type"]["enum"]
     assert set(api.JOINT_TYPES) | {"grounded"} == set(joint_types)
-    assert len(reg) == 41

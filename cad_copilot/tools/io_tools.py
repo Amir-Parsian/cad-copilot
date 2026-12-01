@@ -221,6 +221,14 @@ def import_path(ctx: FreeCADContext, path: str) -> Dict[str, Any]:
         raise ToolError("unsupported file type %r" % ext)
     doc.recompute()
     new = [o for o in doc.Objects if o.Name not in before]
+    if ext == ".fcstd" and ctx.Gui is None:
+        # Without the GUI FreeCAD drops the colours saved in the file; keep them for the web viewer.
+        from ..scene.appearance import apply_fcstd_appearance
+
+        try:
+            apply_fcstd_appearance(path, new)
+        except Exception:  # colours are nice to have
+            pass
     stem = os.path.splitext(os.path.basename(path))[0]
     for o in new:
         # STEP files written by OpenCascade-based tools (FreeCAD itself, CadQuery, ...) carry no part

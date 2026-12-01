@@ -20,6 +20,7 @@ import math
 import warnings
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
+from .materials import object_material
 from .registry import Tool, ToolContext, ToolError
 
 TRANSACTION_PREFIX = "Copilot: "
@@ -95,6 +96,36 @@ def global_shape(obj):
 
     root, sub = root_path(obj)
     return Part.getShape(root, sub) if sub else Part.getShape(obj)
+
+
+def document_placement(obj):
+    """``obj``'s placement in document coordinates, through the App::Part / assembly containers above it."""
+    root, sub = root_path(obj)
+    if sub:
+        try:
+            import FreeCAD  # type: ignore
+
+            return FreeCAD.GeoFeature.getGlobalPlacementOf(obj, root, sub)
+        except Exception:
+            pass
+    return global_placement(obj)
+
+
+def document_shape(obj):
+    """A copy of ``obj``'s shape in document coordinates (links and parts in containers included)."""
+    if is_link(obj) or in_container(obj):
+        try:
+            shape = global_shape(obj)
+            if not shape.isNull():
+                return shape
+        except Exception:
+            pass
+    shape = obj.Shape.copy()
+    try:
+        shape.Placement = global_placement(obj)
+    except Exception:
+        pass
+    return shape
 
 
 def in_container(obj) -> bool:
@@ -331,6 +362,10 @@ class FreeCADContext(ToolContext):
                     d.update(self.shape_summary(shape))
             else:
                 d.update(self.shape_summary(shape))
+                if d.get("solids"):
+                    assigned = object_material(obj)
+                    if assigned is not None:
+                        d["material"] = assigned.name
         if detail and hasattr(obj, "Placement"):
             d["placement"] = self.describe_placement(obj.Placement)
         return d

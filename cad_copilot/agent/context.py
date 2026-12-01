@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from ..tools.materials import object_material
+
 _HELPER_TYPES = {"App::Origin", "App::Line", "App::Plane", "App::Point", "App::LocalCoordinateSystem"}
 
 
@@ -59,6 +61,14 @@ def assembly_summary(asm: Any, max_items: int = 12) -> str:
     return text
 
 
+def _material_name(obj: Any) -> str:
+    try:
+        assigned = object_material(obj)
+    except Exception:
+        return ""
+    return assigned.name if assigned is not None else ""
+
+
 def document_context(ctx: Any, max_objects: int = 40) -> str:
     """Build the <freecad_context> block. Runs on the GUI thread."""
     App = ctx.App
@@ -105,6 +115,9 @@ def document_context(ctx: Any, max_objects: int = 40) -> str:
                     desc += " size %s mm" % _fmt_size([round(bb.XLength, 3), round(bb.YLength, 3), round(bb.ZLength, 3)])
             except Exception:
                 pass
+            material = _material_name(o)
+            if material:
+                desc += " [%s]" % material
             if not getattr(o, "Visibility", True):
                 desc += " (hidden)"
             st = getattr(o, "State", []) or []

@@ -15,13 +15,13 @@ import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import assembly_api as api
+from . import materials as mat
 from .fc import FreeCADContext, geo_parent, global_placement, is_link, r, root_path, rv
 from .io_tools import CAD_FORMATS, MESH_FORMATS, exportable_objects, import_path, resolve_path
 from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, num, string, vec3
 
 PART_FILE_EXTENSIONS = CAD_FORMATS | MESH_FORMATS | {".fcstd"}
 BOM_FORMATS = {".csv": "csv", ".md": "markdown", ".markdown": "markdown"}
-DEFAULT_MATERIAL_UUID = "7f9fd73b-50c9-41d8-b7b2-575a030c1eeb"  # FreeCAD's placeholder "Default" material
 _HELPER_TYPES = ("App::Origin", "App::Line", "App::Plane", "App::Point", "App::LocalCoordinateSystem", "Sketcher::")
 NO_SOLVER = (
     "%s is a plain App::Part container without a solver%s, so it cannot have joints. Position its parts "
@@ -270,64 +270,19 @@ def _center(solids):
 # bill of materials
 # ----------------------------------------------------------------------
 
-def material_of(obj) -> Tuple[Optional[str], Optional[float]]:
-    """(material name, density in kg/m³) assigned to ``obj``, or (None, None).
-
-    Reads the CopilotMaterial / CopilotDensity properties (set by the materials tools) and FreeCAD's
-    own ShapeMaterial (1.0+), ignoring FreeCAD's placeholder "Default" material.
-    """
-    name = getattr(obj, "CopilotMaterial", None) or None
-    density = _float(getattr(obj, "CopilotDensity", None))
-    if name or density:
-        return name, density
-    mat = getattr(obj, "ShapeMaterial", None)
-    if mat is None:
-        return None, None
-    try:
-        if getattr(mat, "UUID", "") == DEFAULT_MATERIAL_UUID or getattr(mat, "Name", "") in ("", "Default"):
-            return None, None
-        return mat.Name, _material_density(mat)
-    except Exception:
-        return None, None
-
-
-def _material_density(mat) -> Optional[float]:
-    import warnings
-
-    import FreeCAD  # type: ignore
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        try:
-            value = mat.getPhysicalValue("Density")
-        except Exception:
-            value = (getattr(mat, "PhysicalProperties", None) or {}).get("Density")
-    if value in (None, ""):
-        return None
-    try:
-        q = value if hasattr(value, "getValueAs") else FreeCAD.Units.Quantity(str(value))
-        return float(q.getValueAs("kg/m^3"))
-    except Exception:
-        return None
-
-
-def _float(value: Any) -> Optional[float]:
-    if value in (None, ""):
-        return None
-    try:
-        return float(getattr(value, "Value", value))
-    except (TypeError, ValueError):
-        return None
-
-
 def bom_rows(container, flatten: bool = True) -> List[Dict[str, Any]]:
-    """One row per distinct part (links to the same object grouped), in assembly order."""
+    """One row per distinct part (links to the same object grouped), in assembly order. Instances of
+    one part that carry different materials (a link can have its own) get a row each."""
     import Part  # type: ignore
 
     rows: Dict[str, Dict[str, Any]] = {}
     for obj, path, qty in walk(container, flatten):
         target = target_of(obj)
-        key = "%s#%s" % (target.Document.Name, target.Name)
+        try:
+            assigned = mat.object_material(obj)
+        except Exception:
+            assigned = None
+        key = "%s#%s#%s" % (target.Document.Name, target.Name, assigned.name if assigned else "")
         row = rows.get(key)
         if row is None:
             row = rows[key] = {"quantity": 0, "label": target.Label, "name": target.Name, "instances": []}
@@ -349,11 +304,10 @@ def bom_rows(container, flatten: bool = True) -> List[Dict[str, Any]]:
                 volume = _volume(shape)
                 if volume:
                     row["volume"] = r(volume, 3)
-            material, density = material_of(target)
-            if material:
-                row["material"] = material
-            if density and volume:
-                row["mass_g"] = r(volume * density * 1e-6, 3)
+            if assigned is not None:
+                row["material"] = assigned.name
+                if volume:
+                    row["mass_g"] = r(mat.mass_g(volume, assigned.density), 3)
         row["quantity"] += qty
         if len(row["instances"]) < 12:
             row["instances"].append(path.rstrip("."))

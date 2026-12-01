@@ -237,11 +237,9 @@ def test_bill_of_materials(App, run, doc, tmp_path):
     import Part
 
     feature(doc, "Plate", Part.makeBox(40, 20, 5))
-    bolt = feature(doc, "Bolt", Part.makeCylinder(2, 10))
-    bolt.addProperty("App::PropertyString", "CopilotMaterial")
-    bolt.addProperty("App::PropertyFloat", "CopilotDensity")
-    bolt.CopilotMaterial, bolt.CopilotDensity = "Steel", 7850.0
+    feature(doc, "Bolt", Part.makeCylinder(2, 10))
     doc.recompute()
+    run("set_material", objects=["Bolt"], density=7850)
     run("create_assembly", label="Bracket")
     run("add_part", source="Plate")
     for x in (5, 15, 25, 35):
@@ -252,15 +250,20 @@ def test_bill_of_materials(App, run, doc, tmp_path):
     assert rows["Plate"]["quantity"] == 1 and rows["Bolt"]["quantity"] == 4
     assert rows["Plate"]["size"] == [40, 20, 5] and "material" not in rows["Plate"]
     bolt_mass = math.pi * 4 * 10 * 7850 * 1e-6
-    assert rows["Bolt"]["material"] == "Steel" and rows["Bolt"]["mass_g"] == pytest.approx(bolt_mass, rel=1e-3)
+    assert rows["Bolt"]["material"].startswith("Custom") and rows["Bolt"]["mass_g"] == pytest.approx(bolt_mass, rel=1e-3)
     assert out["totals"]["parts"] == 5 and out["totals"]["distinct_parts"] == 2 and "mass_g" not in out["totals"]
+    run("set_material", objects=["Plate"], density=2700)
+    assert run("bill_of_materials")["totals"]["mass_g"] == pytest.approx(40 * 20 * 5 * 2700e-6 + 4 * bolt_mass,
+                                                                         rel=1e-3)
+    mass = run("mass_properties", objects=["Bracket"])  # the materials tool counts each link once too
+    assert mass["mass_g"] == pytest.approx(40 * 20 * 5 * 2700e-6 + 4 * bolt_mass, rel=1e-3)
     with open(path) as fh:
         table = list(csv.DictReader(fh))
     assert [(t["Part"], t["Qty"]) for t in table] == [("Plate", "1"), ("Bolt", "4")]
     assert run.raw("bill_of_materials", path=path).is_error  # no silent overwrite
     md = str(tmp_path / "bom.md")
     run("bill_of_materials", path=md)
-    assert "| 2 | 4 | Bolt | Bolt | Steel |" in open(md).read()
+    assert "| 2 | 4 | Bolt | Bolt | %s |" % rows["Bolt"]["material"] in open(md).read()
 
 
 def test_step_export_keeps_structure_and_placements(App, run, doc, solver, bearing_parts, tmp_path):
