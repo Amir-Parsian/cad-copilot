@@ -43,7 +43,7 @@ from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, ob
 
 DIM_TYPES = {"distance": "Distance", "distanceX": "DistanceX", "distanceY": "DistanceY", "radius": "Radius",
              "diameter": "Diameter", "angle": "Angle"}
-DRAWING_FORMATS = (".pdf", ".svg", ".dxf")
+SHEET_EXPORT_FORMATS = (".pdf", ".svg", ".dxf")
 
 
 def register(reg: ToolRegistry) -> None:
@@ -381,7 +381,7 @@ def register(reg: ToolRegistry) -> None:
         page = get_page(ctx, a.get("page"))
         path = resolve_path(ctx, a["path"])
         ext = os.path.splitext(path)[1].lower()
-        if ext not in DRAWING_FORMATS:
+        if ext not in SHEET_EXPORT_FORMATS:
             raise ToolError("unsupported extension %r; use .pdf, .svg or .dxf" % ext)
         if os.path.exists(path) and not a["overwrite"]:
             raise ToolError("%s already exists; set overwrite=true to replace it" % path)

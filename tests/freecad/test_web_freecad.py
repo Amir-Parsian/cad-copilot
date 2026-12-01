@@ -331,6 +331,35 @@ def test_assembly_download_keeps_every_part_in_place(web, plate_step, tmp_path, 
     assert [round(v, 3) for v in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)] == [0, 0, 0, 40, 30, 30]
 
 
+def test_dxf_upload_becomes_a_sketch_to_pad_and_cut(web):
+    from test_2d_freecad import PLATE_AREA, fixture
+
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Laser plate")["id"]
+    res = upload(svc, pid, fixture("plate.dxf"))
+    assert res["import_error"] is None and res["imported"]["objects"] == ["plate"]
+    p = svc.project(pid)
+    assert p["primary_file"] == "" and p["default_format"] == "step"  # a drawing is not the model's file
+    assert {f["name"]: f["kind"] for f in p["files"]} == {"plate.dxf": "2d"}
+    with pytest.raises(StoreError) as exc:
+        svc.export_model(pid, "step")
+    assert exc.value.status == 409 and "only 2D geometry" in str(exc.value)
+
+    provider.script = [
+        [ToolCall("a", "extrude", {"profile": "plate", "length": 3, "label": "Plate"})],
+        [ToolCall("b", "export_2d", {"path": "cut/plate.dxf", "source": "Plate"})],
+        "Padded the outline 3 mm and wrote cut/plate.dxf for the laser.",
+    ]
+    events = chat(svc, worker, pid, "Pad it 3 mm and give me a DXF for laser cutting")
+    ends = [e for e in events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok", "ok"], [e["result"] for e in ends]
+    assert '"CIRCLE": 4' in ends[1]["result"]
+    files = {f["name"]: f for f in events[-1]["files"]}
+    assert files["cut/plate.dxf"]["kind"] == "2d" and files["cut/plate.dxf"]["source"] == "copilot"
+    path, name, _ = svc.export_model(pid, "step")
+    assert name == "Laser-plate.step" and abs(volume_of(path) - 3 * PLATE_AREA) < 1e-3
+
+
 def test_drawings_are_exported_into_the_project(web, plate_step):
     import xml.etree.ElementTree as ET
 
@@ -356,8 +385,9 @@ def test_drawings_are_exported_into_the_project(web, plate_step):
     assert ends["h"]["state"] == "error" and "project folder" in ends["h"]["result"]
     assert "Ø8 THRU" in ends["d"]["result"]
     files = {f["name"]: f for f in events[-1]["files"]}
-    for name in ("drawings/plate.svg", "drawings/plate.dxf", "drawings/plate.pdf"):
-        assert files[name]["kind"] == "drawing" and files[name]["size"] > 1000, name
+    kinds = {"drawings/plate.svg": "2d", "drawings/plate.dxf": "2d", "drawings/plate.pdf": "drawing"}
+    for name, kind in kinds.items():
+        assert files[name]["kind"] == kind and files[name]["size"] > 1000, name
     root = ET.parse(svc.file_path(pid, "drawings/plate.svg")).getroot()
     texts = " ".join(t.text or "" for t in root.iter("{http://www.w3.org/2000/svg}text"))
     assert "Plate" in texts and "S235" in texts and "Ø8 THRU" in texts

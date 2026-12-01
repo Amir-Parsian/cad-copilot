@@ -368,14 +368,16 @@ def test_drawings_in_the_file_list(web):
         with open(os.path.join(folder, name), "wb") as fh:  # as export_drawing writes them
             fh.write(data)
     files = {f["name"]: f for f in c.json("GET", "/api/projects/" + pid)[1]["files"]}
+    # DXF and SVG sheets are 2D files like uploaded ones (they can become sketches); a PDF is only a document
     assert {n: f["kind"] for n, f in files.items()} == {
-        "drawings/plate.svg": "drawing", "drawings/plate.dxf": "drawing", "drawings/plate.pdf": "drawing"}
+        "drawings/plate.svg": "2d", "drawings/plate.dxf": "2d", "drawings/plate.pdf": "drawing"}
     assert all(f["source"] == "copilot" for f in files.values())
     status, headers, body = c.request("GET", "/api/projects/%s/files/drawings/plate.svg" % pid)
     assert status == 200 and headers["Content-Type"] == "image/svg+xml" and body.startswith(b"<svg")
     assert "sandbox" in headers["Content-Security-Policy"] and "attachment" in headers["Content-Disposition"]
     c.json("POST", "/api/projects/%s/import?name=drawings/plate.dxf" % pid)
-    assert c.json("GET", "/api/projects/" + pid)[1]["primary_file"] == ""  # a drawing never names the download
+    p = c.json("GET", "/api/projects/" + pid)[1]
+    assert p["primary_file"] == "" and p["default_format"] == "step"  # a drawing never names the download
 
 
 def test_upload_rejections(web):
@@ -408,6 +410,25 @@ def test_download_model(web):
     status, headers, body = c.request("GET", "/api/projects/%s/model?format=step" % pid)
     assert json.loads(urllib.parse.unquote(headers["X-Omitted-Meshes"])) == ["scan ü.stl"]
     assert c.json("GET", "/api/projects/%s/model?format=dwg" % pid)[0] == 400
+
+
+def test_drawing_uploads_never_become_the_primary_file(web):
+    c = web.client
+    status, info = c.json("GET", "/api/info")
+    assert {".dxf", ".svg"} <= set(info["upload_extensions"])
+    pid = new_project(c, "Laser plate")
+    status, res = c.upload(pid, "outline.dxf", b"0\nSECTION\n")
+    assert status == 201 and res["import_error"] is None and res["imported"]["objects"] == ["outline.dxf"]
+    status, res = c.upload(pid, "logo.SVG", b"<svg/>")
+    files = {f["name"]: f for f in res["files"]}
+    assert files["outline.dxf"]["kind"] == "2d" and files["logo.SVG"]["kind"] == "2d" and files["logo.SVG"]["imported"]
+    p = c.json("GET", "/api/projects/" + pid)[1]
+    assert p["primary_file"] == "" and p["default_format"] == "step"
+    c.upload(pid, "plate.stp", b"STEP")
+    p = c.json("GET", "/api/projects/" + pid)[1]
+    assert p["primary_file"] == "plate.stp"  # the first 3D model is the download default
+    status, headers, _ = c.request("GET", "/api/projects/%s/model?format=step" % pid)
+    assert 'filename="plate.stp"' in headers["Content-Disposition"]
 
 
 def test_download_names():

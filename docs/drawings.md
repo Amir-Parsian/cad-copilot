@@ -4,6 +4,10 @@ The copilot makes dimensioned drawings of your parts with FreeCAD's TechDraw wor
 them as PDF, SVG or DXF. This works in the FreeCAD panel and, without a GUI, in the web app and the
 CLI.
 
+For a bare 1:1 outline to cut on a laser, waterjet or CNC router, or to import a DXF or SVG as a
+sketch, see [2D drawings: DXF and SVG](dxf-svg.md) instead. This page is about drawing sheets with a
+title block, views and dimensions.
+
 Ask for what you need, for example:
 
 - *"Make an A3 drawing of the bracket with front, top, right and iso views, overall dimensions and
@@ -67,7 +71,7 @@ and the dimensions, with symbols such as ⌴ and ↧ drawn as lines so they prin
 PDF uses the standard Helvetica font and needs no font files. DXF files contain the views and the
 dimensions (as DXF `DIMENSION` entities), but not the frame or the title block.
 
-In the web app, exported drawings appear in the project's file list. SVG drawings have a preview
+In the web app, exported drawings appear in the project's file list. SVG files have a preview
 button; PDF and DXF files download.
 
 ## Limits

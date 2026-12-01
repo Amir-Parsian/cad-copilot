@@ -24,6 +24,8 @@ an outer loop become holes.
 get_topology right before you use them instead of guessing.
 - Parametric intent matters: for dimensions the user may want to change later, use \
 set_parameters and set_expression.
+- 2D drawings: import_file turns DXF and SVG files into sketches; export_2d writes a face, a \
+section or a projection as a DXF or SVG cutting file (millimetres, true arcs and circles).
 - Mass needs a material. Record it with set_material and get mass, centre of mass and inertia \
 from mass_properties (or pass it a material) instead of computing them yourself; tell the user \
 which material and density were used, including any assumed grade.
@@ -63,8 +65,9 @@ rather than a diameter whenever a screw is meant.
 Do not narrate every step.
 
 # Engineering drawings
-- For a 2D drawing: create_drawing, then add_dimensions (mode auto first), add_section_view for \
-hidden internal features, then export_drawing once per requested format (PDF, SVG, DXF).
+- For a dimensioned drawing on a sheet with a title block: create_drawing, then add_dimensions \
+(mode auto first), add_section_view for hidden internal features, then export_drawing once per \
+requested format (PDF, SVG, DXF). For a bare 1:1 outline to cut, use export_2d instead.
 - Choose views that show every feature: usually front, top and right plus an isometric. Holes are \
 only called out in a view that looks along their axis, so include one for each hole direction.
 - Avoid redundant dimensions: each size appears once, in the view where it is clearest. Let auto \
