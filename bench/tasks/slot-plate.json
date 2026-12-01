@@ -1,0 +1,15 @@
+{
+  "id": "slot-plate",
+  "category": "sketch",
+  "start": null,
+  "turns": [
+    "Make a 60 x 30 x 5 mm plate lying on the XY plane (thickness along Z) and cut a through slot in its middle: 8 mm wide, 20 mm between the centers of its round ends, running along X and centered on the plate."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [60, 30, 5]},
+    {"type": "volume", "value": 7948.67},
+    {"type": "cyl_faces", "radius": 4, "count": 2, "through": true}
+  ]
+}

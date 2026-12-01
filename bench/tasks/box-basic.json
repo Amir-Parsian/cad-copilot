@@ -1,0 +1,14 @@
+{
+  "id": "box-basic",
+  "category": "primitives",
+  "start": null,
+  "turns": [
+    "Create a box 40 mm long in X, 30 mm wide in Y and 20 mm tall in Z, with one corner at the origin and the box in the positive octant."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [40, 30, 20]},
+    {"type": "volume", "value": 24000}
+  ]
+}

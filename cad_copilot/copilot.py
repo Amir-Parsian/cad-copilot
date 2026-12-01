@@ -52,13 +52,15 @@ def create_agent(
     executor: Any = None,
     approver: Optional[Approver] = None,
     tool_context: Optional[FreeCADContext] = None,
+    environment: str = "",
 ) -> Agent:
+    """``environment`` describes where the copilot runs; it is added to the system prompt."""
     profile = profile or settings.active()
     if profile is None:
         raise ValueError("no provider profile configured")
     ctx = tool_context or FreeCADContext(gui)
     registry = build_registry(settings.disabled_tools)
-    system = build_system_prompt(freecad_version(ctx.App), settings.custom_instructions)
+    system = build_system_prompt(freecad_version(ctx.App), settings.custom_instructions, environment)
     builder: Callable[[], str] = lambda: document_context(ctx)
     agent = Agent(
         make_provider(profile),

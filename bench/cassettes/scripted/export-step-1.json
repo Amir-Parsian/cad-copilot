@@ -1,0 +1,120 @@
+{
+ "format": 1,
+ "task": "export-step",
+ "repeat": 1,
+ "label": "scripted",
+ "profile": {
+  "id": "scripted",
+  "name": "scripted",
+  "kind": "openai",
+  "model": "scripted-model",
+  "base_url": "http://127.0.0.1:45333/v1",
+  "preset": "custom",
+  "api_key_env": "",
+  "max_tokens": 4000,
+  "stream": true,
+  "timeout": 600.0,
+  "options": {
+   "max_tokens_param": "max_tokens"
+  }
+ },
+ "settings": {
+  "python": "allow",
+  "max_steps": 40,
+  "timeout": 600.0
+ },
+ "cad_copilot": "0.1.0",
+ "freecad": "1.0.0",
+ "result": {
+  "status": "done",
+  "steps": 3
+ },
+ "recorded": "2026-12-01T17:31:44",
+ "interactions": [
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 2,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_9203_0\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"box\\\", \\\"length\\\": 30, \\\"width\\\": 30, \\\"height\\\": 30, \\\"label\\\": \\\"Cube\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 9203, \"completion_tokens\": 24}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 4,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_9371_0\", \"type\": \"function\", \"function\": {\"name\": \"export_file\", \"arguments\": \"{\\\"path\\\": \\\"cube.step\\\", \\\"objects\\\": [\\\"Box\\\"]}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 9371, \"completion_tokens\": 15}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 6,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Exported the 30 mm cube \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"to cube.step.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 9485, \"completion_tokens\": 9}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  }
+ ]
+}
