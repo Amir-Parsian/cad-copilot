@@ -1,14 +1,20 @@
-"""Save / load conversations (JSON) and export readable transcripts (Markdown)."""
+"""Save / load conversations (JSON) and export readable transcripts (Markdown).
+
+Format 2 stores the compaction checkpoint (``agent/compaction.py``) in ``meta["checkpoint"]``; the
+messages are always the complete history. Format 1 files (no checkpoint) still load.
+"""
 
 from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from ..llm.types import ImageBlock, Message, TextBlock, ThinkingBlock, ToolCall, ToolResult
+from .compaction import Checkpoint
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+READABLE_FORMATS = (1, 2)
 
 
 def block_to_dict(b: Any) -> Dict[str, Any]:
@@ -43,11 +49,21 @@ def block_from_dict(d: Dict[str, Any]) -> Any:
     raise ValueError("unknown block type %r" % t)
 
 
-def messages_to_json(messages: List[Message], meta: Dict[str, Any] = None) -> str:
+class Session(NamedTuple):
+    messages: List[Message]
+    checkpoint: Checkpoint
+    meta: Dict[str, Any]
+
+
+def messages_to_json(messages: List[Message], meta: Optional[Dict[str, Any]] = None,
+                     checkpoint: Optional[Checkpoint] = None) -> str:
+    meta = dict(meta or {})
+    if checkpoint is not None and not checkpoint.empty:
+        meta["checkpoint"] = checkpoint.to_dict()
     data = {
         "format": FORMAT_VERSION,
         "saved": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "meta": meta or {},
+        "meta": meta,
         "messages": [
             {"role": m.role, "content": [block_to_dict(b) for b in m.content], "raw": m.raw} for m in messages
         ],
@@ -55,11 +71,30 @@ def messages_to_json(messages: List[Message], meta: Dict[str, Any] = None) -> st
     return json.dumps(data, ensure_ascii=False, indent=1)
 
 
-def messages_from_json(text: str) -> List[Message]:
+def read_session(text: str) -> Session:
+    """A saved conversation: its complete messages, compaction checkpoint and meta data."""
     data = json.loads(text)
-    if data.get("format") != FORMAT_VERSION:
-        raise ValueError("unsupported conversation format %r" % data.get("format"))
-    return [Message(m["role"], [block_from_dict(b) for b in m["content"]], m.get("raw")) for m in data["messages"]]
+    if not isinstance(data, dict) or data.get("format") not in READABLE_FORMATS:
+        raise ValueError("unsupported conversation format %r" % (data.get("format") if isinstance(data, dict) else None))
+    messages = [Message(m["role"], [block_from_dict(b) for b in m["content"]], m.get("raw")) for m in data["messages"]]
+    meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+    return Session(messages, Checkpoint.from_dict(meta.get("checkpoint"), messages), meta)
+
+
+def messages_from_json(text: str) -> List[Message]:
+    return read_session(text).messages
+
+
+def agent_to_json(agent: Any, meta: Optional[Dict[str, Any]] = None) -> str:
+    """Save an agent's conversation, with its compaction state."""
+    return messages_to_json(agent.messages, meta, agent.checkpoint)
+
+
+def load_agent(agent: Any, text: str) -> Session:
+    """Continue a saved conversation in ``agent``."""
+    session = read_session(text)
+    agent.restore(session.messages, session.checkpoint)
+    return session
 
 
 def transcript_markdown(messages: List[Message]) -> str:

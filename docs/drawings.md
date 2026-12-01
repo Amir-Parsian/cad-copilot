@@ -41,8 +41,9 @@ Ask for what you need, for example:
 ### Where hole callouts come from
 
 1. `PartDesign::Hole` features: the thread (`M5`, or `M8×1` for fine threads) and the thread depth.
-2. `CopilotHoles` metadata, a JSON list stored on the part by the hole tool, for example
-   `[{"positions": [[10, 10, 8]], "size": "M3", "kind": "tapped"}]`.
+2. The `CopilotHoles` design intent that the [hole tool](holes.md) stores on its feature, for example
+   `{"kind": "tapped", "size": "M5", "depth": 10, "positions": [[20, 20, 20]], ...}`. This is how
+   tapped holes made in the Part workflow get their thread.
 3. The geometry itself: every full cylindrical hole, with its diameter, depth or THRU, and a
    counterbore or countersink at its entry. Holes are grouped when direction, size, depth and head
    are the same.

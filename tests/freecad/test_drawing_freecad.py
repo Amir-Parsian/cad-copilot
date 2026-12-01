@@ -174,3 +174,25 @@ def test_drawing_in_context_and_document_info(run, doc, bracket, ctx):
     info = run("get_document_info")
     names = [o["name"] for o in info["objects"]]
     assert page["page"] in names and not any(n.startswith("Dimension") for n in names)
+
+
+@pytest.mark.parametrize("workflow", ["PartDesign", "Part"])
+def test_callouts_for_holes_from_the_hole_tool(run, doc, workflow):
+    """Thread sizes come from the hole tool's design intent (PartDesign::Hole or CopilotHoles)."""
+    if workflow == "PartDesign":
+        obj = run("create_body", label="Plate")["created"]["name"]
+        sk = run("create_sketch", body=obj, plane="XY",
+                 geometry=[{"type": "rectangle", "corner": [0, 0], "width": 60, "height": 40}])
+        run("extrude", profile=sk["created"], length=20)
+    else:
+        obj = run("create_primitive", kind="box", length=60, width=40, height=20, label="Plate")["created"]["name"]
+    top = run("get_topology", object=obj, kind="faces", aligned="+z", at="max_z")["elements"][0]["name"]
+    corners = [[5, 5, 20], [55, 5, 20], [5, 35, 20], [55, 35, 20]]
+    run("hole", object=obj, face=top, positions=corners, size="M3", head="counterbore", through_all=True)
+    target = obj if workflow == "PartDesign" else "Holes"
+    top = run("get_topology", object=target, kind="faces", aligned="+z", at="max_z")["elements"][0]["name"]
+    run("hole", object=target, face=top, positions=[[20, 20, 20], [40, 20, 20]], size="M5", kind="tapped", depth=10)
+    run("create_drawing", views=["front", "top"])
+    dims = run("add_dimensions")
+    assert sorted(g["callout"] for g in dims["hole_groups"]) == ["2× M5 ↧10", "4× Ø3.4 THRU ⌴ Ø6.5 ↧3.3"]
+    assert all(g["status"] == "dimensioned" for g in dims["hole_groups"])

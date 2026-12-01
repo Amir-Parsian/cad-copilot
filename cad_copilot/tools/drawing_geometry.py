@@ -166,7 +166,10 @@ def thread_label(size: str, thread_type: str = "") -> str:
 
 
 def parse_copilot_holes(text: Any) -> List[Dict[str, Any]]:
-    """``CopilotHoles`` metadata (JSON list written by the hole tool); malformed entries are skipped."""
+    """``CopilotHoles`` design intent: the hole tool's JSON object (a list of them is accepted too).
+
+    Entries without positions are skipped.
+    """
     try:
         data = json.loads(text) if isinstance(text, str) else text
     except ValueError:
