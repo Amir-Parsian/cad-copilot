@@ -30,7 +30,8 @@
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |
 | `gui` | everything; Qt | Panel, settings, commands |
 | `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, browser UI |
-| `cli` | `agent`, `web` | Headless runner, `serve` |
+| `mcp` | `agent` (context, prompt), `tools`; stdlib HTTP | MCP protocol, stdio transport, Streamable HTTP endpoint, `--connect` relay |
+| `cli` | `agent`, `web`, `mcp` | Headless runner, `serve`, `mcp` |
 
 Only `gui` imports Qt, and nothing imports FreeCAD at module import time. So everything except the GUI
 can be unit-tested with plain Python.
@@ -86,6 +87,8 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
   "always allow in this chat".
 - `export_file` refuses to overwrite files unless the model sets `overwrite=true`.
 - `delete_objects` refuses to delete objects that others depend on unless asked explicitly.
+- The MCP server offers `run_python` only when the user turns it on (`--allow-python`, or *Offer
+  run_python* in FreeCAD), because MCP clients approve tool calls in their own UI.
 - A refusal, an output cut off at `max_tokens`, or a cancelled turn always leaves a valid history.
   Tool calls in a truncated response are answered with an error instead of being run.
 
@@ -126,6 +129,63 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
   be a loopback name (DNS-rebinding guard). Upload names are reduced to a plain file name, and file
   paths are checked against the project folder (symlinks resolved). Pages get a strict
   Content-Security-Policy, and the UI renders model output through an escaping Markdown subset only.
+
+## MCP server
+
+```
+ MCP client ── stdio ──▶ cad-copilot mcp ─▶ McpServer ─▶ registry.execute ─▶ FreeCADContext (headless)
+                         (FreeCAD in this process, one thread)
+
+ MCP client ── stdio ──▶ cad-copilot mcp --connect ──┐   relay: no FreeCAD needed
+                                                     ▼
+ MCP client ── Streamable HTTP (127.0.0.1, token) ──▶ McpHandler threads (FreeCAD GUI, mcp/http.py)
+                                                     │ McpServer
+                                                     ▼
+                                    MainThreadExecutor ─▶ registry.execute ─▶ FreeCADContext (GUI)
+```
+
+- **One protocol object, several transports.** `McpServer` (`mcp/server.py`) maps JSON-RPC messages to
+  the tool registry and knows nothing about transports. `serve_stdio` feeds it newline-delimited
+  messages. In the GUI, `mcp/http.py` serves it as Streamable HTTP. Tool calls go through
+  `ToolRegistry.execute`, the same path the agent uses, so MCP clients get the same validation and
+  coercion, undo transactions, rollback and error texts. A `ToolError` or an unexpected exception
+  becomes a result with `isError: true`. An unknown or hidden tool is a JSON-RPC `-32602` error, and its
+  message says why the tool is hidden.
+- **What is offered.** `tools/list` is `registry.specs(gui_available=...)` without `risky` tools, unless
+  `--allow-python` (or the GUI's *Offer run_python*) is set, so the input schemas are the agent's.
+  Annotations come from the tool flags: tools without `mutates` are `readOnlyHint`, except a few that
+  change state outside an undo transaction (`CHANGES_STATE`). The `freecad://context` resource is
+  `document_context()`, because clients don't get it attached to messages. The `cad_copilot` prompt is
+  `build_system_prompt()` with an MCP note.
+- **Dual-era protocol.** Legacy clients (2024-11-05 to 2025-11-25) open with `initialize`, which
+  negotiates the version: the client's if supported, otherwise the newest legacy one. Modern clients
+  (2026-07-28) send no handshake. Each request carries `_meta` with its protocol version and client
+  capabilities, results carry `resultType` and, for lists, `ttlMs`/`cacheScope`, and `server/discover`
+  describes the server. The server keeps no per-connection state, so both eras are served by the same
+  object, and over HTTP no sessions are needed. Modern HTTP requests must mirror the body in the
+  `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers.
+- **Stdout belongs to the protocol.** FreeCAD writes to stdout when it is imported and while it works:
+  `freecadcmd` routes its console there, and OpenCascade prints STEP statistics from C++. Before
+  FreeCAD is imported, `claim_stdout()` duplicates file descriptor 1 for protocol output, then points
+  descriptor 1 (and `sys.stdout`) at stderr. Python prints, the FreeCAD console and C++ output all end
+  up in the client's log instead of corrupting the stream.
+- **Headless lifecycle.** `cad-copilot mcp` handles one message at a time on the main thread, which is
+  also the FreeCAD thread. It exits when stdin closes, or on SIGTERM (raised as a `BaseException`, so a
+  tool in progress is rolled back rather than reported as a tool error), and then saves to `--save`.
+  `--root` sets `FreeCADContext.file_root`, the web app's sandbox: `import_file`, `export_file` and
+  `manage_document` open/save resolve paths inside it.
+- **GUI listener.** `gui/mcp_listener.py` starts a `ThreadingHTTPServer` on 127.0.0.1 in a daemon
+  thread. Request threads run every tool call and context read through `MainThreadExecutor`, so FreeCAD
+  is only touched on the Qt main thread, and calls from several clients (and the chat panel) run one at
+  a time. The listener has its own `FreeCADContext(gui=True)`, so the panel's *Undo turn* is unaffected.
+  Requests need `Authorization: Bearer <token>`. `Host` must be a loopback name, and an `Origin` header,
+  if present, must be a loopback origin. The URL and the token go to
+  `<FreeCAD user data>/cad_copilot/mcp.json`, written with mode 0600. The token is reused across
+  restarts.
+- **Relay.** `cad-copilot mcp --connect` (`mcp/connect.py`) reads that file for every message, so it
+  follows FreeCAD restarts. It posts each message with the token and the mirrored headers, and writes
+  the replies to stdout. When FreeCAD can't be reached, a request gets a JSON-RPC error that tells the
+  user what to do. The relay only sends the token to 127.0.0.1.
 
 ## Adding a tool
 

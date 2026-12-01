@@ -88,6 +88,10 @@ class Settings:
     disabled_tools: List[str] = field(default_factory=list)
     show_thinking: bool = True
     open_panel_on_start: bool = False
+    # MCP server in the FreeCAD GUI (CAD Copilot > MCP server)
+    mcp_on_start: bool = False
+    mcp_port: int = 8766
+    mcp_allow_python: bool = False
 
     # ------------------------------------------------------------------
     def active(self) -> Optional[Profile]:

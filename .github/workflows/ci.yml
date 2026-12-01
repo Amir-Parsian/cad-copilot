@@ -57,6 +57,26 @@ jobs:
         run: freecadcmd --version || true
       - name: Headless integration tests
         run: python -m pytest -v tests/freecad
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "24"
+      - name: MCP Inspector (reference client) against `cad-copilot mcp`
+        if: ${{ !cancelled() }}
+        env:
+          CAD_COPILOT_CONFIG: ${{ runner.temp }}/config.json
+        run: |
+          set -euo pipefail
+          inspect() {
+            npx -y @modelcontextprotocol/inspector@2.17.0 --cli --cwd "$GITHUB_WORKSPACE" \
+              -e "FREECAD_LIB=$CONDA_PREFIX/lib" -e "CAD_COPILOT_CONFIG=$CAD_COPILOT_CONFIG" \
+              "$(which python)" -m cad_copilot mcp "$@"
+          }
+          inspect --method tools/list | python -c "import json, sys; names = [t['name'] for t in json.load(sys.stdin)['tools']]; assert 'create_primitive' in names and 'capture_view' not in names, names; print(len(names), 'tools')"
+          inspect --save "$RUNNER_TEMP/model.FCStd" --method tools/call --tool-name create_primitive \
+            --tool-arg kind=box length=40 width=30 height=10 label=Plate | python -c "import json, sys; r = json.load(sys.stdin); assert not r['isError'], r"
+          inspect --open "$RUNNER_TEMP/model.FCStd" --method tools/call --tool-name measure --tool-arg a=Plate \
+            | python -c "import json, sys; r = json.load(sys.stdin); assert not r['isError'] and json.loads(r['content'][0]['text'])['volume'] == 12000, r; print('measure ok')"
       - name: Install Xvfb
         if: ${{ !cancelled() }}
         run: |

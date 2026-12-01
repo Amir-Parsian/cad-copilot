@@ -5,14 +5,17 @@ Run inside the FreeCAD GUI (CI uses Xvfb):
     CAD_COPILOT_ROOT=$PWD SMOKE_OUT=smoke xvfb-run -a freecad tests/freecad/gui_smoke.py
 
 It exercises the worker thread, the main-thread tool executor, a GUI-only tool
-(capture_view), transcript rendering and the undo-turn action, then writes
-SMOKE_OUT/result.json and a screenshot and exits FreeCAD with status 0/1.
+(capture_view), transcript rendering and the undo-turn action. Then an MCP client
+drives the same FreeCAD window through the MCP listener and the --connect relay.
+It writes SMOKE_OUT/result.json and screenshots and exits FreeCAD with status 0/1.
 """
 
+import base64
 import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import traceback
 
@@ -20,6 +23,7 @@ ROOT = os.environ.get("CAD_COPILOT_ROOT") or os.getcwd()
 OUT = os.path.abspath(os.environ.get("SMOKE_OUT") or "smoke")
 os.makedirs(OUT, exist_ok=True)
 os.environ.setdefault("CAD_COPILOT_CONFIG", os.path.join(tempfile.mkdtemp(), "config.json"))
+os.environ.setdefault("CAD_COPILOT_MCP_CONNECTION", os.path.join(OUT, "mcp.json"))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
@@ -137,9 +141,102 @@ def verify(panel, doc):
         n = panel.agent.ctx.undo_turn()
         doc.recompute()
         check("undo_turn", n == 1 and not doc.getObjectsByLabel("Shaft"), n)
-        finish(True)
+        mcp_start(doc)
     except Exception:
         finish(False, traceback.format_exc())
+
+
+# ----------------------------------------------------------------------
+# MCP: a client drives this FreeCAD window through the listener and the --connect relay
+# ----------------------------------------------------------------------
+
+def mcp_start(doc):
+    state["phase"] = "mcp"
+    from cad_copilot.gui.mcp_listener import McpDialog, listener
+
+    url = listener().start(0)  # any free port
+    check("mcp_listening", listener().running and url.startswith("http://127.0.0.1:"), url)
+    dialog = McpDialog(Gui.getMainWindow())
+    check("mcp_dialog", "Running" in dialog.status.text() and url in dialog.setup.toPlainText(), dialog.status.text())
+    dialog.deleteLater()
+    messages = [
+        ("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1"}}),
+        ("tools/list", {}),
+        ("tools/call", {"name": "create_primitive", "arguments": {"kind": "box", "length": 30, "width": 20, "height": 10,
+                                                                  "label": "McpBox"}}),
+        ("tools/call", {"name": "capture_view", "arguments": {"view": "iso", "width": 480, "height": 360}}),
+    ]
+    run_client(messages, lambda replies: mcp_select(doc, replies))
+
+
+def run_client(messages, then, deadline=None):
+    """Send messages through the relay from a worker thread; the main thread keeps serving FreeCAD."""
+    from cad_copilot.mcp.connect import Relay
+
+    replies = []
+    relay = Relay(os.environ["CAD_COPILOT_MCP_CONNECTION"])
+    for i, (method, params) in enumerate(messages):
+        line = json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": method, "params": params}).encode()
+        replies.append(line)
+
+    def work():
+        out = []
+        for line in list(replies):
+            out.extend(relay.forward_line(line))
+        replies[:] = out
+        done.set()
+
+    done = threading.Event()
+    threading.Thread(target=work, daemon=True).start()
+    deadline = time.time() + 90
+
+    def wait():
+        if done.is_set():
+            try:
+                then(replies)
+            except Exception:
+                finish(False, traceback.format_exc())
+        elif time.time() > deadline:
+            finish(False, "MCP client did not finish in time")
+        else:
+            QtCore.QTimer.singleShot(50, wait)
+
+    wait()
+
+
+def mcp_select(doc, replies):
+    by_id = {r.get("id"): r for r in replies}
+    check("mcp_initialize", by_id[1]["result"]["protocolVersion"] == "2025-06-18", by_id[1])
+    names = [t["name"] for t in by_id[2]["result"]["tools"]]
+    check("mcp_gui_tools", "capture_view" in names and "set_view" in names and "run_python" not in names, names)
+    created = by_id[3]["result"]
+    check("mcp_create", not created["isError"] and doc.getObjectsByLabel("McpBox"), created)
+    capture = by_id[4]["result"]
+    images = [c for c in capture["content"] if c["type"] == "image"]
+    check("mcp_capture_image", not capture["isError"] and images and images[0]["mimeType"] == "image/png", capture)
+    png = base64.b64decode(images[0]["data"])
+    check("mcp_capture_png", png.startswith(b"\x89PNG"), png[:8])
+    with open(os.path.join(OUT, "mcp_capture.png"), "wb") as fh:
+        fh.write(png)
+    box = doc.getObjectsByLabel("McpBox")[0]
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(doc.Name, box.Name)
+    run_client([("resources/read", {"uri": "freecad://context"}),
+                ("tools/call", {"name": "get_selection", "arguments": {}})], lambda r: mcp_verify(doc, box, r))
+
+
+def mcp_verify(doc, box, replies):
+    from cad_copilot.gui.mcp_listener import listener
+
+    by_id = {r.get("id"): r for r in replies}
+    context = by_id[1]["result"]["contents"][0]["text"]
+    check("mcp_context", "McpBox" in context and "GUI available" in context and "User selection: " + box.Name in context,
+          context)
+    selection = by_id[2]["result"]["content"][0]["text"]
+    check("mcp_selection", box.Name in selection, selection)
+    listener().stop()
+    check("mcp_stopped", not listener().running)
+    finish(True)
 
 
 QtCore.QTimer.singleShot(120000, lambda: finish(False, "global timeout in phase %s" % state["phase"]))

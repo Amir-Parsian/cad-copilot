@@ -14,6 +14,11 @@ The web app (projects, CAD uploads and downloads) also needs FreeCAD:
 
     CAD_COPILOT_ARGS='serve --open' freecadcmd -c "import cad_copilot.cli as c; c.main()"
 
+So does the MCP server, which MCP clients (Claude Desktop, Claude Code, ...) start themselves:
+
+    CAD_COPILOT_ARGS='mcp --root ~/cad' freecadcmd -c "import cad_copilot.cli as c; c.main()"
+    FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot mcp --root ~/cad
+
 Commands that do not touch FreeCAD (profiles, tools, models, config-path)
 work in any Python 3.8+.
 """
@@ -290,6 +295,53 @@ def cmd_serve(args) -> int:
                  settings_path=args.config, allow_hosts=args.allow_host or (), max_upload_mb=args.max_upload_mb)
 
 
+def cmd_mcp(args) -> int:
+    """MCP server over stdio. stdout carries only protocol messages: everything else goes to stderr."""
+    from .mcp.server import claim_stdout
+
+    out = claim_stdout()  # before FreeCAD is imported: it prints to stdout
+    instream = sys.stdin.buffer
+    if args.connect is not None:
+        local = [flag for flag, value in (("--open", args.open), ("--save", args.save), ("--root", args.root),
+                                          ("--allow-python", args.allow_python), ("--disable", args.disable))
+                 if value]
+        if local:
+            print("%s cannot be combined with --connect: the running FreeCAD decides those (CAD Copilot > MCP "
+                  "server)." % ", ".join(local), file=sys.stderr)
+            return 2
+        from .mcp.connect import relay
+
+        return relay(instream, out, args.connect or None)
+
+    root = None
+    if args.root:
+        root = os.path.abspath(os.path.expanduser(args.root))
+        if not os.path.isdir(root):
+            print("--root: %s is not a folder" % root, file=sys.stderr)
+            return 2
+    if not find_freecad():
+        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
+        return 2
+    from .mcp.server import run_headless
+    from .tools import build_registry
+
+    disabled = args.disable or []
+    unknown = sorted(set(disabled) - set(build_registry().names()))
+    if unknown:
+        print("--disable: unknown tool(s) %s; see 'cad-copilot tools'" % ", ".join(unknown), file=sys.stderr)
+        return 2
+    return run_headless(
+        instream,
+        out,
+        open_path=os.path.abspath(args.open) if args.open else None,
+        save_path=os.path.abspath(args.save) if args.save else None,
+        root=root,
+        allow_python=args.allow_python,
+        disabled=disabled,
+        custom_instructions=_settings(args).custom_instructions,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="cad-copilot", description="AI copilot for FreeCAD")
     ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
@@ -316,6 +368,21 @@ def build_parser() -> argparse.ArgumentParser:
                        help="extra host name the app may be reached by (repeatable)")
     serve.add_argument("--max-upload-mb", type=int, default=512, help="largest accepted upload (default: 512)")
     serve.set_defaults(func=cmd_serve)
+
+    mcp = sub.add_parser("mcp", help="MCP server over stdio for Claude Desktop, Claude Code, Cursor, ... (needs FreeCAD)",
+                         description="Serve the CAD tools to an MCP client over stdio. FreeCAD runs headless in "
+                                     "this process, unless --connect relays to a running FreeCAD GUI.")
+    mcp.add_argument("--open", metavar="FILE", help="FreeCAD document to open first")
+    mcp.add_argument("--save", metavar="FILE", help="save the document here when the client disconnects")
+    mcp.add_argument("--root", metavar="DIR",
+                     help="keep import_file, export_file and manage_document inside this folder")
+    mcp.add_argument("--allow-python", action="store_true",
+                     help="offer run_python (it runs code in FreeCAD; the client's approval is the only check)")
+    mcp.add_argument("--disable", action="append", metavar="TOOL", help="do not offer this tool (repeatable)")
+    mcp.add_argument("--connect", nargs="?", const="", metavar="FILE",
+                     help="relay to the MCP server of a running FreeCAD (start it there: CAD Copilot > MCP server). "
+                          "FILE is the connection file; by default the newest one in FreeCAD's user data folders")
+    mcp.set_defaults(func=cmd_mcp)
 
     for name, func, help_text in (
         ("profiles", cmd_profiles, "list provider profiles"),
