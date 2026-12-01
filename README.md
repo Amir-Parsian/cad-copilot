@@ -22,7 +22,7 @@ installing anything.
 
 - **Chat panel inside FreeCAD.** It docks beside the 3D view and streams the model's replies. Each tool
   call shows as a line you can click to expand, and Stop cancels mid-reply.
-- **44 CAD tools**:
+- **45 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check, mass properties (mass, centre of mass, inertia)
   - materials: a built-in table of common metals, plastics and woods, plus FreeCAD's own material
@@ -36,6 +36,8 @@ installing anything.
   - assemblies: add parts as links, mate them with joints (FreeCAD's Assembly workbench), check for
     collisions and clearances, bill of materials
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
+  - 2D: DXF and SVG drawings import as sketches; faces, sections and projections export as DXF or SVG
+    for laser, waterjet, plasma and CNC-router cutting (see [2D drawings](docs/dxf-svg.md))
   - view: screenshots for vision models (rendered on the server when FreeCAD runs without its GUI)
   - escape hatch: `run_python` (asks for your approval) and `inspect_api` for FreeCAD API lookup
 - **Works with both FreeCAD workflows.** Tools detect Part (CSG) versus PartDesign (Body and feature
@@ -50,8 +52,8 @@ installing anything.
   trims old screenshots and tool results and then summarizes older turns, for the model only. The
   transcript keeps everything. See [Long conversations](#long-conversations).
 - **Headless CLI** for scripting and batch generation with `freecadcmd`.
-- **Web app with projects.** Create a project, upload STEP, IGES, STL, OBJ or FreeCAD files, ask the
-  copilot to change them, and download the changed model as STEP, STL, FCStd and more. The page shows
+- **Web app with projects.** Create a project, upload STEP, IGES, STL, OBJ, FreeCAD, DXF or SVG files,
+  ask the copilot to change them, and download the changed model as STEP, STL, FCStd and more. The page shows
   the model in a 3D view that follows every change, and you can pick faces and edges there to tell the
   copilot what "these edges" are.
 - **Benchmark.** 33 CAD tasks with geometric checks show which models actually build correct parts, and
@@ -115,6 +117,7 @@ Type a request and press **Enter**. Some examples:
   bearing. Then check for collisions and write a bill of materials to bom.csv."* (see
   [Assemblies](docs/assemblies.md))
 - *"Export the body as STEP and STL to ~/exports."*
+- *"Import outline.dxf, pad it 3 mm and add the holes."* / *"Export the top face as DXF for laser cutting."*
 
 Tips:
 
@@ -183,6 +186,8 @@ to work in:
 2. **Upload CAD files.** Use the button, or drag files onto the page. STEP, IGES, BREP, STL, OBJ, 3MF,
    PLY and FreeCAD `.FCStd` files are added to the project's model straight away, so you can ask about
    them ("what is the wall thickness?") or change them ("add four M5 holes 8 mm from the corners").
+   DXF and SVG drawings become sketches ("pad this outline 3 mm"); they never set the download name or
+   format, which come from the first 3D file.
 3. **Look at it in the 3D view** next to the chat. Drag to orbit, right-drag (or Ctrl+drag) to pan,
    scroll to zoom; **Fit** and the standard views (Iso, Front, Top, Right, Back, Bottom, Left, or the
    keys 0 to 6 and F, as in FreeCAD) are in the view's toolbar. **Edges** shows or hides the edges, and
@@ -196,7 +201,7 @@ to work in:
 5. **Download the changed model** with **Download**. The default is the format you uploaded, saved
    under the uploaded file's name (`bracket.step` comes back as `bracket.step`). The ▾ menu offers STEP,
    IGES, BREP, STL, OBJ, 3MF, PLY and FreeCAD. Files the copilot exports appear in the project's file
-   list for download too.
+   list for download too, including DXF and SVG cutting files ("export the top face as DXF").
 
 Start it with FreeCAD's Python; FreeCAD does the CAD work on the server:
 
@@ -314,6 +319,7 @@ cad_copilot/
   tools/      registry + schema validation, FreeCAD context (transactions/rollback), tool modules,
               standards.py (metric screw and hole size tables)
   agent/      agent loop, context compaction, system prompt, <freecad_context> builder, session save/load
+  drawing2d/  DXF and SVG readers and writers, 2D geometry (standard library, no FreeCAD)
   gui/        Qt dock panel, settings dialog, main-thread executor, FreeCAD commands
   scene/      the model as triangles (tessellation with face/edge names), colours, software renderer + PNG
   web/        web app: project store, FreeCAD worker + chat turns, HTTP/SSE server, browser UI + WebGL viewer

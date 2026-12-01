@@ -26,7 +26,8 @@
 | Layer | Depends on | Notes |
 |---|---|---|
 | `llm` | stdlib | Neutral `Message` model; one adapter per wire protocol |
-| `tools` | `llm.types`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
+| `drawing2d` | stdlib | 2D geometry, DXF and SVG readers and writers (no FreeCAD) |
+| `tools` | `llm.types`, `drawing2d`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |
 | `scene` | `tools`; FreeCAD imported lazily | The model as named triangles, colours, software renderer, PNG |
 | `gui` | everything; Qt | Panel, settings, commands |
@@ -170,10 +171,33 @@ calls. Every FreeCAD interaction (building the context, running tools, approval 
 `MainThreadExecutor.call()`, which posts the job to the Qt main thread and blocks the worker until it
 finishes. UI updates travel the other way through a queued Qt signal (`EventBridge`).
 
+### 2D drawings (DXF, SVG)
+`drawing2d/` reads and writes DXF and SVG with the standard library, into one neutral entity model
+(lines, counter-clockwise arcs, circles, elliptical arcs as conjugate diameters, clamped B-splines) in
+millimetres with y up. `tools/io2d.py` converts between those entities and FreeCAD geometry. We don't use
+FreeCAD's importers because they behave differently between versions: on FreeCAD 1.0 the C++
+`Import.readDXF` fails headless, on newer versions it adds Draft layer objects to the document, and
+Draft's `importSVG` places drawings differently on 1.0 and later. None of them give us layers, units
+and sketch geometry consistently. Our own readers make the import identical in the panel, the CLI and
+the web app, and the whole format layer is unit-tested without FreeCAD.
+
+- **Import** joins end points within 0.01 mm exactly (lines move, arcs are refitted through the joined
+  end points, spline end poles move), adds coincident constraints (up to 1000 curves; the solver is
+  checked and the constraints dropped if it fails), and reports contours, gaps and the unit assumed.
+  SVG parsing accepts only plain text entities (Illustrator declares some), never nested, parameter
+  or external ones, so a hostile upload can't expand entities or read files. Both readers also bound
+  their work: self-referencing blocks and `<use>` elements are skipped, and block and `<use>`
+  expansion stops at a fixed limit, so an upload cannot stall the shared FreeCAD worker.
+- **Export** maps edges into a view frame (z toward the viewer, y up) by projecting points on its
+  axes, so circles stay circles. Projections rotate the shape so that frame is global XY, then use
+  `TechDraw.projectEx` along +Z, whose output frame is fixed for that direction. DXF output is R12
+  (`AC1009`) with `$INSUNITS = 4` because cutting software reads it most reliably; R12 has no ellipses
+  or splines, so those become arcs (default) or polylines.
+
 ### Safety
 - `run_python` is marked `risky`: the user approves each call, unless auto-approve is on or they chose
   "always allow in this chat".
-- `export_file` refuses to overwrite files unless the model sets `overwrite=true`.
+- `export_file` and `export_2d` refuse to overwrite files unless the model sets `overwrite=true`.
 - `delete_objects` refuses to delete objects that others depend on unless asked explicitly.
 - A refusal, an output cut off at `max_tokens`, or a cancelled turn always leaves a valid history.
   Tool calls in a truncated response are answered with an error instead of being run.
@@ -256,8 +280,9 @@ the code that reads and writes an object's material. `tools/material_tools.py` r
   Assemblies, App::Part containers and links count as one object each; STEP keeps their structure
   (`Import.export`), and a container that was moved as a whole is wrapped in a temporary App::Part in
   an aborted transaction, because STEP readers ignore a top-level product's placement. The
-  file keeps the first uploaded file's name and, if the format matches, its extension spelling. CAD
-  formats cannot hold meshes; those are listed in the `X-Omitted-Meshes` response header.
+  file keeps the first uploaded 3D file's name and, if the format matches, its extension spelling
+  (DXF and SVG uploads, file kind `2d`, never become this primary file). CAD formats cannot hold
+  meshes; those are listed in the `X-Omitted-Meshes` response header.
 - **3D view.** `GET /api/projects/<id>/mesh` returns the model as triangles (`scene/model.py`
   describes the JSON; typed arrays are little-endian base64). It shows the same objects that downloads
   export, except that assemblies and App::Part containers are shown part by part (in document
