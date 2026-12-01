@@ -1,0 +1,15 @@
+{
+  "id": "stepped-block",
+  "category": "sketch",
+  "start": null,
+  "turns": [
+    "In PartDesign, make a stepped block as one Body: pad a 60 x 40 mm rectangle 10 mm high, then pad a 30 x 40 mm rectangle another 10 mm on top of it, flush with one of the 40 mm ends."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [60, 40, 20], "any_orientation": true},
+    {"type": "volume", "value": 36000},
+    {"type": "uses_partdesign", "features": ["Pad"]}
+  ]
+}

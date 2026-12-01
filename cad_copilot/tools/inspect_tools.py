@@ -7,6 +7,8 @@ from typing import Any, Dict
 
 from .document_tools import describe_element
 from .fc import FreeCADContext, r, rv
+from .material_tools import sig
+from .materials import mass_g, object_material
 from .registry import ToolError, ToolRegistry, boolean, string
 
 
@@ -20,11 +22,12 @@ def resolve_reference(ctx: FreeCADContext, ref: str):
                 obj_name, sub = head, tail
                 break
     obj = ctx.get_shape_obj(obj_name)
+    shape = ctx.shape_of(obj)
     if sub is None:
-        return obj, obj.Shape, None
+        return obj, shape, None
     norm = sub[0].upper() + sub[1:]
     try:
-        return obj, obj.Shape.getElement(norm), norm
+        return obj, shape.getElement(norm), norm
     except Exception:
         raise ToolError("%s has no element %s" % (obj.Name, sub))
 
@@ -48,7 +51,8 @@ def register(reg: ToolRegistry) -> None:
     @reg.tool(
         "measure",
         """
-        Measure geometry. With one reference: size, volume, area, center of mass, length or radius.
+        Measure geometry. With one reference: size, volume, area, center of mass, length or radius
+        (and mass_g when the object has a material; mass_properties gives full mass and inertia).
         With two references: minimum distance (with the closest points) and, for planar faces or
         straight edges, the angle between them. References are object names or 'Object:Face3' /
         'Object:Edge5' / 'Object:Vertex2' sub-elements.
@@ -76,6 +80,10 @@ def register(reg: ToolRegistry) -> None:
                     out["center_of_mass"] = [r(cx), r(cy), r(cz)]
                 except Exception:
                     pass
+                assigned = object_material(obj_a)
+                if assigned is not None:
+                    out["material"] = assigned.name
+                    out["mass_g"] = sig(mass_g(sum(abs(s.Volume) for s in sh_a.Solids), assigned.density))
             return out
         obj_b, sh_b, sub_b = resolve_reference(ctx, args["b"])
         dist, pairs, _info = sh_a.distToShape(sh_b)

@@ -23,6 +23,8 @@ class Preset:
     options: Dict[str, Any] = field(default_factory=dict)
     note: str = ""
     max_tokens: int = 16000
+    # Context window in tokens when the model name does not tell (see known_context_window); 0 = unknown.
+    context_window: int = 0
 
 
 PRESETS: List[Preset] = [
@@ -64,9 +66,11 @@ PRESETS: List[Preset] = [
         "OPENROUTER_API_KEY",
     ),
     Preset("ollama", "Ollama (local)", "openai", "http://localhost:11434/v1", "qwen3:14b", needs_key=False,
-           options={"stream_usage": False}, note="Pick a model with tool-calling support."),
+           options={"stream_usage": False}, context_window=32768,
+           note="Pick a model with tool-calling support, and set the context window to the server's context "
+                "length (Ollama's num_ctx)."),
     Preset("lmstudio", "LM Studio (local)", "openai", "http://localhost:1234/v1", "local-model", needs_key=False,
-           options={"stream_usage": False}),
+           options={"stream_usage": False}, context_window=32768),
     Preset("groq", "Groq", "openai", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "GROQ_API_KEY",
            options={"vision": False}),
     Preset("deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1", "deepseek-chat", "DEEPSEEK_API_KEY",
@@ -79,3 +83,51 @@ PRESETS: List[Preset] = [
 ]
 
 PRESETS_BY_ID = {p.id: p for p in PRESETS}
+
+
+# Context windows (tokens) by model name prefix; the longest matching prefix wins. Values are the
+# input a request may use. Unknown models get 0, and the agent then assumes a conservative default and
+# learns the real limit from the provider's "too long" error.
+_MODEL_WINDOWS: Dict[str, int] = {
+    # Anthropic: every current model has a 1M window, Claude Haiku 4.5 and older models 200k
+    "claude-": 200000,
+    "claude-fable-5": 1000000,
+    "claude-mythos-5": 1000000,
+    "claude-opus-5": 1000000,
+    "claude-sonnet-5": 1000000,
+    "claude-haiku-5": 1000000,
+    "claude-opus-4-6": 1000000,
+    "claude-opus-4-7": 1000000,
+    "claude-opus-4-8": 1000000,
+    "claude-sonnet-4-6": 1000000,
+    # OpenAI
+    "gpt-5": 272000,
+    "gpt-5-chat": 128000,
+    "gpt-4.1": 1047576,
+    "gpt-4o": 128000,
+    "o1": 200000,
+    "o1-mini": 128000,
+    "o3": 200000,
+    "o4-mini": 200000,
+    "gpt-oss": 131072,
+    # Google
+    "gemini-": 1048576,
+    # others
+    "deepseek-": 128000,
+    "grok-3": 131072,
+    "grok-4": 256000,
+    "mistral-": 128000,
+}
+
+
+def known_context_window(model: str) -> int:
+    """The context window of a model, by name (also with a provider prefix such as "openai/"); 0 if unknown."""
+    name = (model or "").strip().lower()
+    if "claude-" in name:  # anthropic/claude-..., us.anthropic.claude-... (Bedrock)
+        name = name[name.index("claude-"):]
+    name = name.rsplit("/", 1)[-1]
+    best = ""
+    for prefix in _MODEL_WINDOWS:
+        if name.startswith(prefix) and len(prefix) > len(best):
+            best = prefix
+    return _MODEL_WINDOWS[best] if best else 0

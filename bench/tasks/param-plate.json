@@ -1,0 +1,15 @@
+{
+  "id": "param-plate",
+  "category": "parametric",
+  "start": null,
+  "turns": [
+    "Make a 100 x 60 mm plate (thickness along Z) whose thickness comes from a spreadsheet parameter named thickness, set to 8 mm, so it can be changed later."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [100, 60, 8]},
+    {"type": "parameter", "name": "thickness", "value": 8},
+    {"type": "expression_drives", "parameter": "thickness", "value": 12, "checks": [{"type": "bbox", "size": [100, 60, 12]}, {"type": "volume", "value": 72000}]}
+  ]
+}

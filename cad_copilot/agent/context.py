@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, List
+from typing import Any, Dict, List
+
+from ..tools.materials import object_material
 
 _HELPER_TYPES = {"App::Origin", "App::Line", "App::Plane", "App::Point", "App::LocalCoordinateSystem"}
 
@@ -17,6 +19,54 @@ def freecad_version(App: Any) -> str:
 
 def _fmt_size(size: List[float]) -> str:
     return " x ".join("%g" % s for s in size)
+
+
+def assembly_summary(asm: Any, max_items: int = 12) -> str:
+    """' parts: Housing (Housing001, grounded), Bolt x4 (Bolt001, ...); joints: Fixed(Housing001, Plate001)'.
+
+    Parts are grouped by what they link to, so repeated parts appear once with a count.
+    """
+    from ..tools import assembly_api as api
+
+    groups: Dict[str, Dict[str, Any]] = {}
+    for p in api.components(asm):
+        try:
+            target = p.getLinkedObject(True) if p.TypeId in ("App::Link", "App::LinkElement") else p
+        except Exception:
+            target = p
+        g = groups.setdefault(target.Name, {"label": target.Label, "names": [], "count": 0})
+        g["names"].append(p.Name)
+        g["count"] += max(1, int(getattr(p, "ElementCount", 0) or 0))
+    fixed = {o.Name for o in api.grounded(asm)}
+    parts = []
+    for g in list(groups.values())[:max_items]:
+        names = g["names"][:4] + (["..."] if len(g["names"]) > 4 else [])
+        names += ["grounded"] if fixed.intersection(g["names"]) else []
+        parts.append("%s%s (%s)" % (g["label"], " x%d" % g["count"] if g["count"] > 1 else "", ", ".join(names)))
+    if len(groups) > max_items:
+        parts.append("... %d more" % (len(groups) - max_items))
+    text = "; parts: " + (", ".join(parts) if parts else "none yet")
+    joints = api.joints(asm)
+    if joints:
+        items = []
+        for j in joints[:max_items]:
+            a, b = api.joint_parts(asm, j)
+            items.append("%s %s(%s, %s)%s" % (j.Name, api.joint_type(j), a.Name if a else "?", b.Name if b else "?",
+                                              "" if api.is_active(j) else " suppressed"))
+        if len(joints) > max_items:
+            items.append("... %d more" % (len(joints) - max_items))
+        text += "; joints: " + ", ".join(items)
+    elif api.has_solver(asm):
+        text += "; no joints yet"
+    return text
+
+
+def _material_name(obj: Any) -> str:
+    try:
+        assigned = object_material(obj)
+    except Exception:
+        return ""
+    return assigned.name if assigned is not None else ""
 
 
 def document_context(ctx: Any, max_objects: int = 40) -> str:
@@ -65,6 +115,9 @@ def document_context(ctx: Any, max_objects: int = 40) -> str:
                     desc += " size %s mm" % _fmt_size([round(bb.XLength, 3), round(bb.YLength, 3), round(bb.ZLength, 3)])
             except Exception:
                 pass
+            material = _material_name(o)
+            if material:
+                desc += " [%s]" % material
             if not getattr(o, "Visibility", True):
                 desc += " (hidden)"
             st = getattr(o, "State", []) or []
@@ -74,6 +127,11 @@ def document_context(ctx: Any, max_objects: int = 40) -> str:
                 feats = [f.Name for f in getattr(o, "Group", []) if f.TypeId not in _HELPER_TYPES]
                 if feats:
                     desc += " features: " + ", ".join(feats[:25]) + (" ..." if len(feats) > 25 else "")
+            elif o.TypeId in ("Assembly::AssemblyObject", "App::Part"):
+                try:
+                    desc += assembly_summary(o)
+                except Exception:
+                    pass
             lines.append(desc)
         if len(top) > max_objects:
             lines.append("- ... %d more (use get_document_info)" % (len(top) - max_objects))

@@ -1,0 +1,16 @@
+{
+  "id": "loft-square-circle",
+  "category": "revolve-loft-sweep",
+  "start": null,
+  "turns": [
+    "Make a solid loft from a 40 x 40 mm square on the XY plane to a 30 mm diameter circle 50 mm above it, both centered on the Z axis, with the square's sides parallel to X and Y."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [-20, -20, 0], "max": [20, 20, 50], "tol": 0.05},
+    {"type": "volume", "value": 56453.97, "rel": 0.005},
+    {"type": "python", "label": "circular top face", "function": "planar_face", "args": {"normal": "+z", "area": 706.8583470577034, "center": [0, 0, 50]}},
+    {"type": "python", "label": "square bottom face", "function": "planar_face", "args": {"normal": "-z", "area": 1600, "center": [0, 0, 0]}}
+  ]
+}

@@ -57,6 +57,15 @@ jobs:
         run: freecadcmd --version || true
       - name: Headless integration tests
         run: python -m pytest -v tests/freecad
+      - name: Benchmark replay (recorded cassettes, no API keys)
+        if: ${{ !cancelled() }}
+        run: python -m cad_copilot bench --replay bench/cassettes --out bench-replay --jobs 2 --min-pass-rate 1
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: bench-replay-${{ matrix.label }}
+          path: bench-replay/
+          if-no-files-found: ignore
       - name: Install Xvfb
         if: ${{ !cancelled() }}
         run: |

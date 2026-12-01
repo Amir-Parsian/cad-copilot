@@ -1,0 +1,190 @@
+{
+ "format": 1,
+ "task": "followup-taller",
+ "repeat": 1,
+ "label": "scripted",
+ "profile": {
+  "id": "scripted",
+  "name": "scripted",
+  "kind": "openai",
+  "model": "scripted-model",
+  "base_url": "http://127.0.0.1:45333/v1",
+  "preset": "custom",
+  "api_key_env": "",
+  "max_tokens": 4000,
+  "stream": true,
+  "timeout": 600.0,
+  "options": {
+   "max_tokens_param": "max_tokens"
+  }
+ },
+ "settings": {
+  "python": "allow",
+  "max_steps": 40,
+  "timeout": 600.0
+ },
+ "cad_copilot": "0.1.0",
+ "freecad": "1.0.0",
+ "result": {
+  "status": "done",
+  "steps": 5
+ },
+ "recorded": "2026-12-01T17:31:44",
+ "interactions": [
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 2,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_9214_0\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"box\\\", \\\"length\\\": 40, \\\"width\\\": 40, \\\"height\\\": 10, \\\"label\\\": \\\"Block\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_9214_1\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"cylinder\\\", \\\"radius\\\": 5, \\\"height\\\": 10, \\\"position\\\": [20, 20, 0], \\\"label\\\": \\\"Bore\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 9214, \"completion_tokens\": 52}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 5,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_9544_0\", \"type\": \"function\", \"function\": {\"name\": \"boolean\", \"arguments\": \"{\\\"operation\\\": \\\"cut\\\", \\\"base\\\": \\\"Box\\\", \\\"tools\\\": [\\\"Cylinder\\\"], \\\"label\\\": \\\"Block\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 9544, \"completion_tokens\": 22}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 7,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Made the block with a 10\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" mm through hole.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 9713, \"completion_tokens\": 10}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 9,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_9842_0\", \"type\": \"function\", \"function\": {\"name\": \"set_property\", \"arguments\": \"{\\\"object\\\": \\\"Box\\\", \\\"property\\\": \\\"Height\\\", \\\"value\\\": \\\"20\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_9842_1\", \"type\": \"function\", \"function\": {\"name\": \"set_property\", \"arguments\": \"{\\\"object\\\": \\\"Cylinder\\\", \\\"property\\\": \\\"Height\\\", \\\"value\\\": \\\"20\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 9842, \"completion_tokens\": 38}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 12,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"The block is now 20 mm t\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"all and the hole still g\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"oes through.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 10148, \"completion_tokens\": 15}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  }
+ ]
+}

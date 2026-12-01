@@ -1,0 +1,77 @@
+name: Benchmark
+
+# Runs the CAD benchmark against real models. Started by hand (Actions -> Benchmark -> Run workflow);
+# it calls the model APIs with the repository's secrets, so every run costs tokens.
+#
+# Secrets: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY (whichever the profiles need).
+# Optional secret CAD_COPILOT_BENCH_CONFIG: a whole settings file (config.json) with your own profiles,
+# for example with price_in_per_mtok / price_out_per_mtok options for cost estimates. Without it the
+# default profiles are used: anthropic, openai, gemini (preset ids work as profile names).
+
+on:
+  workflow_dispatch:
+    inputs:
+      profiles:
+        description: "Profiles, space-separated: NAME or NAME=MODEL (e.g. anthropic openai=gpt-5-mini)"
+        default: "anthropic openai"
+        required: true
+      tasks:
+        description: "Task ids or patterns, space-separated (empty: all tasks)"
+        default: ""
+      repeat:
+        description: "Runs per task and profile"
+        default: "1"
+      record:
+        description: "Also record cassettes (included in the artifact)"
+        type: boolean
+        default: false
+      freecad:
+        description: "FreeCAD package spec for conda-forge"
+        default: "freecad"
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: fc
+          create-args: >-
+            -c conda-forge
+            ${{ inputs.freecad }}
+          init-shell: bash
+      - name: Run the benchmark
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BENCH_CONFIG: ${{ secrets.CAD_COPILOT_BENCH_CONFIG }}
+          PROFILES: ${{ inputs.profiles }}
+          TASKS: ${{ inputs.tasks }}
+          REPEAT: ${{ inputs.repeat }}
+          RECORD: ${{ inputs.record }}
+        run: |
+          args=()
+          if [ -n "$BENCH_CONFIG" ]; then
+            printf '%s' "$BENCH_CONFIG" > "$RUNNER_TEMP/config.json"
+            args+=(--config "$RUNNER_TEMP/config.json")
+          fi
+          args+=(bench --out bench-results --repeat "$REPEAT" --jobs 2)
+          for p in $PROFILES; do args+=(--profile "$p"); done
+          for t in $TASKS; do args+=(--task "$t"); done
+          if [ "$RECORD" = "true" ]; then args+=(--record bench-results/cassettes); fi
+          python -m cad_copilot "${args[@]}"
+      - name: Report
+        if: ${{ !cancelled() }}
+        run: cat bench-results/report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: bench-results
+          path: bench-results/
+          if-no-files-found: ignore

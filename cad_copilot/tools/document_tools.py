@@ -6,7 +6,7 @@ import json
 import math
 from typing import Any, Dict, List
 
-from .fc import FreeCADContext, center_of, global_placement, r, rv
+from .fc import PREPARE_SUFFIX, FreeCADContext, center_of, global_placement, r, rv
 from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, string, vec3
 
 _HELPER_TYPES = {"App::Origin", "App::Line", "App::Plane", "App::Point", "App::LocalCoordinateSystem"}
@@ -48,6 +48,8 @@ def _fmt(ctx: FreeCADContext, value: Any, depth: int = 0) -> Any:
         return items
     if tname in ("Shape", "TopoShape"):
         return "<shape>"
+    if tname == "Material" and hasattr(value, "UUID"):  # FreeCAD 1.0+ ShapeMaterial
+        return getattr(value, "Name", "") or "<material>"
     text = str(value)
     return text if len(text) < 300 else text[:300] + "..."
 
@@ -171,7 +173,7 @@ def register(reg: ToolRegistry) -> None:
     )
     def get_topology(ctx: FreeCADContext, a: Dict[str, Any]):
         obj = ctx.get_shape_obj(a["object"])
-        shape = obj.Shape
+        shape = ctx.shape_of(obj)
         kind = a["kind"]
         elems = {"faces": shape.Faces, "edges": shape.Edges, "vertices": shape.Vertexes}[kind]
         prefix = {"faces": "Face", "edges": "Edge", "vertices": "Vertex"}[kind]
@@ -454,7 +456,7 @@ def register(reg: ToolRegistry) -> None:
     # ------------------------------------------------------------------
     @reg.tool(
         "set_appearance",
-        "Change visibility, color or transparency of objects (color/transparency need the GUI).",
+        "Change visibility, color or transparency of objects.",
         {
             "objects": array({"type": "string"}, "Object names or labels."),
             "visible": boolean("Show or hide."),
@@ -465,6 +467,8 @@ def register(reg: ToolRegistry) -> None:
         category="view",
     )
     def set_appearance(ctx: FreeCADContext, a: Dict[str, Any]):
+        from ..scene.appearance import store_appearance
+
         changed = []
         for n in a["objects"]:
             obj = ctx.get(n)
@@ -476,7 +480,15 @@ def register(reg: ToolRegistry) -> None:
                     vo.ShapeColor = tuple(float(c) for c in a["color"])
                 if a.get("transparency") is not None and hasattr(vo, "Transparency"):
                     vo.Transparency = int(a["transparency"])
-            changed.append(obj.Name)
+            elif a.get("color") is not None or a.get("transparency") is not None:
+                # No GUI: keep the colour on the object (the web viewer and capture_view use it). A Body is
+                # drawn as one solid, so a feature's colour goes to its Body.
+                body = ctx.body_of(obj)
+                target = body if body is not None else obj
+                store_appearance(target, a.get("color"), a.get("transparency"))
+                obj = target
+            if obj.Name not in changed:
+                changed.append(obj.Name)
         return {"updated": changed}
 
     # ------------------------------------------------------------------
@@ -491,13 +503,21 @@ def register(reg: ToolRegistry) -> None:
     )
     def undo(ctx: FreeCADContext, a: Dict[str, Any]):
         doc = ctx.active_doc()
-        names = list(getattr(doc, "RedoNames" if a["redo"] else "UndoNames", []) or [])
+        stack = "RedoNames" if a["redo"] else "UndoNames"
+        step = doc.redo if a["redo"] else doc.undo
         done = []
-        for i in range(a["steps"]):
-            if i >= len(names):
+        for _ in range(a["steps"]):
+            names = list(getattr(doc, stack, []) or [])
+            if not names:
                 break
-            (doc.redo if a["redo"] else doc.undo)()
-            done.append(names[i])
+            step()
+            done.append(names[0])
+            # A tool that ran as a "(prepare)" step plus its main step is undone / redone as one.
+            follow = list(getattr(doc, stack, []) or [])
+            if follow and (follow[0] == names[0] + PREPARE_SUFFIX if not a["redo"]
+                           else names[0].endswith(PREPARE_SUFFIX) and follow[0] == names[0][:-len(PREPARE_SUFFIX)]):
+                step()
+                done.append(follow[0])
         doc.recompute()
         return {"redone" if a["redo"] else "undone": done, "remaining_undo": list(getattr(doc, "UndoNames", []) or [])[:10]}
 
@@ -527,7 +547,8 @@ def _activate(ctx: FreeCADContext, name: str) -> None:
 
 def _selection(ctx: FreeCADContext) -> List[Dict[str, Any]]:
     if ctx.Gui is None:
-        return []
+        # The web app stores what the user picked in its viewer with each message.
+        return [dict(item) for item in ctx.state.get("selection") or []]
     out = []
     try:
         for s in ctx.Gui.Selection.getSelectionEx():
