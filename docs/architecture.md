@@ -28,6 +28,7 @@
 | `llm` | stdlib | Neutral `Message` model; one adapter per wire protocol |
 | `tools` | `llm.types`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |
+| `scene` | `tools`; FreeCAD imported lazily | The model as named triangles, colours, software renderer, PNG |
 | `gui` | everything; Qt | Panel, settings, commands |
 | `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, browser UI |
 | `cli` | `agent`, `web` | Headless runner, `serve` |
@@ -152,6 +153,26 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
 - A refusal, an output cut off at `max_tokens`, or a cancelled turn always leaves a valid history.
   Tool calls in a truncated response are answered with an error instead of being run.
 
+### Holes and standard sizes
+- `tools/standards.py` holds the size tables as plain data, with their sources: coarse pitch, tap drills,
+  ISO 273 clearance fits, ISO 4762 counterbores and ISO 10642 countersinks. Tools look sizes up there
+  instead of letting the model guess them. Other fastener features (standard parts, drawing callouts) are
+  meant to share it.
+- `hole` (`tools/hole_tools.py`) follows its target's workflow. Inside a Body it adds a sketch on the face
+  with one fully constrained circle per position, plus a `PartDesign::Hole`. For a Part solid it revolves
+  one tool solid per hole, fuses them into a hidden `HoleTools` feature and cuts that with `Part::Cut`. Both
+  record the design intent as JSON in a `CopilotHoles` string property. `resolve_spec()` turns the
+  arguments into dimensions without FreeCAD, so the rules are unit-tested.
+- PartDesign Hole properties differ between releases: FreeCAD 1.0 says `ThreadSize = "M3"` with fits
+  `Standard/Close/Wide`, later releases `"M3x0.5"` with `Medium/Fine/Coarse`. The tool sets each
+  enumeration to the first matching value from `getEnumerationsOfProperty`, and optional properties
+  through `_set_if`, so one code path covers 0.21, 1.0 and later.
+- Positions must lie on the face, within 0.05 mm of its plane. Face names change after every feature,
+  and projecting points onto whatever face a stale name now means would drill the wrong place silently.
+- Results are checked. A hole that removes no material is an error (rolled back). The tool warns when it
+  finds fewer new cylindrical faces of the drill radius than holes, when a head breaks out of the face,
+  or when holes overlap.
+
 ## Web app
 
 ```
@@ -185,6 +206,37 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
 - **Downloads** export the visible top-level shapes to a temporary file (`saveCopy` for FCStd). The
   file keeps the first uploaded file's name and, if the format matches, its extension spelling. CAD
   formats cannot hold meshes; those are listed in the `X-Omitted-Meshes` response header.
+- **3D view.** `GET /api/projects/<id>/mesh` returns the model as triangles (`scene/model.py`
+  describes the JSON; typed arrays are little-endian base64). It shows the same objects that downloads
+  export. Each shape is meshed as a whole with `MeshPart.meshFromShape` (much faster than meshing face
+  by face, and neighbouring faces share their edge points), then read face by face, so a triangle range
+  maps to `FaceN`; edges are discretized into polylines for `EdgeN`. The tolerance is 0.1% of each
+  object's bounding-box diagonal; above 2 million triangles the scene is rebuilt 4x coarser per step
+  and says so. Scenes are cached in the tool context and rebuilt only when an object's geometry key
+  changes: `Shape.hashCode()` plus vertex coordinates, element counts, bounding box and area, because
+  FreeCAD can give a recomputed shape the hash of the one it replaced. Unchanged objects keep their
+  triangles. The scene key is the response's `ETag` (`If-None-Match` gets `304`), and the JSON and its
+  gzip form are cached per project.
+- **The viewer** (`static/viewer.js`) is a small WebGL 1 renderer without libraries, so the CSP stays
+  `script-src 'self'`: orthographic camera, smooth shading inside a face (faces don't share vertices,
+  so edges between faces stay sharp), flat shading for meshes, edges as lines, see-through objects
+  last. Picking renders every face and edge in a unique colour into an off-screen framebuffer and reads
+  the pixels around the cursor; an edge within a few pixels wins over the face under it. Camera
+  conventions match the software renderer (`scene/raster.py`) and FreeCAD's standard views. The page
+  refetches the mesh after tool calls (debounced), turns, uploads, imports and undo; objects whose key
+  changed are tinted for a moment and lose their selection.
+- **Selection and camera.** `POST /chat` takes `selection` (`[{"object", "elements"}]`) and `camera`.
+  The service checks the names against the document on the FreeCAD thread (409 when they no longer
+  exist) and stores them in `ctx.state`; `<freecad_context>` gets a `User selection:` line, and
+  `get_selection` falls back to it when there is no GUI. The camera is what `capture_view`'s "current"
+  view uses.
+- **Views without a GUI.** `capture_view` no longer requires the GUI: without one it renders the cached
+  scene with the pure-Python z-buffer renderer in `scene/raster.py` (flat shading, visible edges, about
+  0.3 s for 70,000 triangles at 1024 x 768) and encodes the PNG with `zlib`. `set_view` still needs a
+  view the user looks at: `ToolContext.view_available` is true with the GUI or when the web app marks
+  the context as having a browser viewer, which then follows the tool's result. Without a GUI,
+  `set_appearance` keeps colours in `CopilotColor` / `CopilotTransparency` properties, and FCStd
+  imports copy the desktop app's colours from `GuiDocument.xml` into them.
 - **Security.** Changes need an `X-CAD-Copilot` request header, which other web sites cannot send
   without a CORS preflight that the server never grants. On a loopback address the `Host` header must
   be a loopback name (DNS-rebinding guard). Upload names are reduced to a plain file name, and file
@@ -223,8 +275,8 @@ Guidelines:
 - Raise `ToolError("...")` for expected problems, with a message that tells the model how to fix the
   call.
 - Accept object names *or* labels (`ctx.get`), and sub-elements as `Face3` / `Edge7`.
-- Set `risky=True` for anything that can cause harm outside the document; `requires_gui=True` for view
-  operations.
+- Set `risky=True` for anything that can cause harm outside the document; `requires_gui=True` for
+  operations that need a 3D view the user looks at (the FreeCAD GUI, or the web app's browser viewer).
 
 ## Adding a provider
 

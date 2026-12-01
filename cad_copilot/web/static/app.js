@@ -1,4 +1,4 @@
-/* CAD Copilot web app: projects, CAD uploads, chat with the copilot and model downloads. */
+/* CAD Copilot web app: projects, CAD uploads, chat with the copilot, the 3D view and model downloads. */
 "use strict";
 
 (() => {
@@ -28,6 +28,8 @@
     dirty: new Set(),
     uploads: [],
     usageText: "",
+    viewer: null,
+    mesh: { pid: null, etag: null, loading: false, again: null, timer: 0 },
   };
 
   const els = {
@@ -55,6 +57,17 @@
     dialog: $("#project-dialog"),
     form: $("#project-form"),
     toasts: $("#toasts"),
+    workspace: $(".workspace"),
+    viewerPane: $("#viewer-pane"),
+    viewer: $("#viewer"),
+    viewerExpand: $("#viewer-expand"),
+    viewerCollapse: $("#viewer-collapse"),
+    edgesBtn: $("#edges-btn"),
+    objectsBtn: $("#objects-btn"),
+    objectsMenu: $("#objects-menu"),
+    selection: $("#selection"),
+    selectionChips: $("#selection-chips"),
+    selectionClear: $("#selection-clear"),
   };
 
   // ------------------------------------------------------------------
@@ -296,6 +309,9 @@
     if (e.kind === "user") {
       node.className = "msg-user";
       node.textContent = e.text;
+      if (e.selection && e.selection.length) {
+        node.append(h("span", { class: "msg-selection", text: `Selected: ${describeSelection(e.selection)}` }));
+      }
     } else if (e.kind === "assistant") {
       node.className = "msg-assistant";
       node.textContent = "";
@@ -406,7 +422,7 @@
   function handleEvent(ev) {
     switch (ev.kind) {
       case "user":
-        addEntry({ kind: "user", text: ev.text });
+        addEntry({ kind: "user", text: ev.text, selection: ev.selection });
         break;
       case "status":
         setStatus(ev.state === "compacting" ? "Compacting the conversation…" : `Thinking… (step ${ev.step})`);
@@ -440,6 +456,7 @@
         if (!t) t = addEntry({ kind: "tool", id: ev.id, name: ev.name, args: {} });
         Object.assign(t, { state: ev.state, result: ev.result, duration: ev.duration });
         markDirty(t);
+        if (ev.state === "ok") afterTool(ev.name, t.args || {});
         break;
       }
       case "assistant_message": {
@@ -484,6 +501,7 @@
         setStatus(state.usageText);
         if (ev.files) renderFiles(ev.files);
         loadProjects();
+        refreshMesh("turn");
         break;
       default:
         break;
@@ -506,9 +524,16 @@
     const text = els.input.value.trim();
     if (!text || state.busy || !state.project) return;
     const pid = state.project.id;
+    const body = { message: text };
+    if (state.viewer) {
+      const picked = state.viewer.selection();
+      if (picked.length) body.selection = picked.map(({ object, elements }) => ({ object, elements }));
+      const camera = state.viewer.cameraState();
+      if (camera) body.camera = camera;
+    }
     setBusy(true);
     try {
-      const { turn } = await api("POST", projectUrl(pid, "/chat"), { message: text });
+      const { turn } = await api("POST", projectUrl(pid, "/chat"), body);
       els.input.value = "";
       listen(pid, turn);
     } catch (err) {
@@ -528,6 +553,7 @@
     try {
       const { undone } = await api("POST", projectUrl(state.project.id, "/undo"));
       addEntry({ kind: "notice", text: undone ? `Undid ${undone} change(s) from the last turn.` : "Nothing to undo." });
+      if (undone) refreshMesh("undo");
     } catch (err) {
       toast(err.message, "error");
     }
@@ -614,6 +640,7 @@
         if (res.import_error) {
           toast(`${res.file} was uploaded but could not be added to the model: ${res.import_error}`, "error", 10000);
         } else if (res.imported) {
+          if (state.project && state.project.id === pid) refreshMesh("upload");
           const n = res.imported.count;
           toast(`Added ${res.file} to the model (${n} object${n === 1 ? "" : "s"}).`, "ok");
         } else {
@@ -634,7 +661,10 @@
     try {
       const res = await api("POST", projectUrl(pid, `/import?name=${encodeURIComponent(name)}`));
       if (res.import_error) toast(`Could not add ${name} to the model: ${res.import_error}`, "error", 10000);
-      else toast(`Added ${name} to the model (${res.imported.count} object${res.imported.count === 1 ? "" : "s"}).`, "ok");
+      else {
+        toast(`Added ${name} to the model (${res.imported.count} object${res.imported.count === 1 ? "" : "s"}).`, "ok");
+        refreshMesh("upload");
+      }
       renderFiles(res.files);
       refreshMeta(pid);
     } catch (err) {
@@ -768,6 +798,7 @@
 
   function showEmpty() {
     closeStream();
+    resetViewer();
     state.project = null;
     els.project.hidden = true;
     els.empty.hidden = false;
@@ -787,7 +818,9 @@
       else showEmpty();
       return;
     }
+    const switched = !state.project || state.project.id !== pid;
     state.project = p;
+    if (switched) resetViewer(true);
     if (location.hash !== `#/p/${pid}`) history.replaceState(null, "", `#/p/${pid}`);
     els.empty.hidden = true;
     els.project.hidden = false;
@@ -806,7 +839,8 @@
     setBusy(false);
     renderProjects();
     if (p.turn) listen(pid, p.turn.id);
-    els.input.focus();
+    refreshMesh(switched ? "open" : "reload");
+    els.input.focus({ preventScroll: true });
   }
 
   function openDialog(mode) {
@@ -879,6 +913,7 @@
         clearTranscript();
         showHints();
         setStatus("");
+        refreshMesh("reset");
       } catch (err) { toast(err.message, "error"); }
     } else if (action === "delete") {
       if (!confirm(`Delete the project "${p.name}" with its model, files and conversation? This cannot be undone.`)) return;
@@ -907,10 +942,146 @@
   }
 
   function closeMenus() {
-    for (const [b, m] of [[els.downloadMore, els.downloadMenu], [els.projectMore, els.projectMenu]]) {
+    let closed = false;
+    for (const [b, m] of [[els.downloadMore, els.downloadMenu], [els.projectMore, els.projectMenu],
+      [els.objectsBtn, els.objectsMenu]]) {
+      if (!m.hidden) closed = true;
       m.hidden = true;
       b.setAttribute("aria-expanded", "false");
     }
+    return closed;
+  }
+
+  // ------------------------------------------------------------------
+  // 3D view
+  // ------------------------------------------------------------------
+  function createViewer() {
+    if (!window.CopilotViewer) return;
+    try {
+      state.viewer = new window.CopilotViewer(els.viewer, { onSelectionChange: renderSelection });
+    } catch (err) {
+      els.viewer.append(h("div", { class: "viewer-message", text: `The 3D view could not start: ${err.message}` }));
+    }
+  }
+
+  function resetViewer(loading = false) {
+    const m = state.mesh;
+    clearTimeout(m.timer);
+    Object.assign(m, { pid: null, etag: null, again: null });
+    if (!state.viewer) return;
+    state.viewer.clear();
+    renderSelection([]);
+    if (loading) state.viewer.showMessage("Loading the model…", true);
+  }
+
+  /** Fetch the model's triangles when they changed (the server answers 304 otherwise). */
+  async function refreshMesh(reason) {
+    const v = state.viewer;
+    const m = state.mesh;
+    if (!v || !state.project) return;
+    const pid = state.project.id;
+    if (m.loading) { m.again = reason; return; }
+    m.loading = true;
+    try {
+      const headers = {};
+      if (m.etag && m.pid === pid) headers["If-None-Match"] = m.etag;
+      const res = await fetch(projectUrl(pid, "/mesh"), { headers, cache: "no-store" });
+      if (!state.project || state.project.id !== pid) return;
+      if (res.status === 304) return;
+      let data = null;
+      if ((res.headers.get("Content-Type") || "").includes("json")) data = await res.json();
+      if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
+      if (!state.project || state.project.id !== pid) return;
+      const same = m.pid === pid;
+      m.pid = pid;
+      m.etag = res.headers.get("ETag");
+      v.load(data, { highlightChanges: same && reason !== "open" && reason !== "reload" });
+      renderObjectsMenu();
+    } catch (err) {
+      if (state.project && state.project.id === pid && !m.etag) v.showMessage(`The model could not be shown: ${err.message}`);
+      else toast(`The 3D view could not be updated: ${err.message}`, "error");
+    } finally {
+      m.loading = false;
+      if (m.again) { const again = m.again; m.again = null; refreshMesh(again); }
+    }
+  }
+
+  // While the copilot works, show its changes as they happen (at most a few times a second).
+  function afterTool(name, args) {
+    const v = state.viewer;
+    if (v && name === "set_view") v.setView(args.view || "fit", args.fit !== false);
+    if (v && name === "capture_view" && args.keep_view && args.view && args.view !== "current") v.setView(args.view);
+    clearTimeout(state.mesh.timer);
+    state.mesh.timer = setTimeout(() => refreshMesh("live"), 300);
+  }
+
+  function describeSelection(items) {
+    return items.map((s) => {
+      const els_ = s.elements || [];
+      const shown = els_.length > 6 ? `${els_.slice(0, 6).join(", ")} +${els_.length - 6}` : els_.join(", ");
+      return `${s.label || s.object}${shown ? `: ${shown}` : ""}`;
+    }).join("; ");
+  }
+
+  function renderSelection(items) {
+    els.selectionChips.textContent = "";
+    for (const s of items) {
+      els.selectionChips.append(h("li", { class: "chip", title: `${s.label} (${s.object})` },
+        h("span", { class: "ctext", text: describeSelection([s]) }),
+        h("button", { type: "button", "aria-label": `Remove ${s.label} from the selection`, text: "✕",
+          onclick: () => state.viewer.deselectObject(s.object) })));
+    }
+    els.selection.hidden = !items.length;
+  }
+
+  function renderObjectsMenu() {
+    const menu = els.objectsMenu;
+    menu.textContent = "";
+    const list = state.viewer ? state.viewer.list() : [];
+    if (!list.length) {
+      menu.append(h("div", { class: "empty", text: "No objects to show." }));
+      return;
+    }
+    for (const o of list) {
+      const box = h("input", { type: "checkbox" });
+      box.checked = o.visible;
+      box.addEventListener("change", () => state.viewer.setVisible(o.name, box.checked));
+      const swatch = h("span", { class: "swatch" });
+      swatch.style.background = `rgb(${o.color.map((c) => Math.round(c * 255)).join(",")})`;
+      menu.append(h("label", { title: o.name }, box, swatch, h("span", { class: "oname", text: o.label })));
+    }
+  }
+
+  function setViewerCollapsed(collapsed) {
+    els.workspace.classList.toggle("viewer-collapsed", collapsed);
+    els.viewerPane.hidden = collapsed;
+    els.viewerExpand.hidden = !collapsed;
+    try { localStorage.setItem("cad-copilot.viewer-collapsed", collapsed ? "1" : ""); } catch (_) { /* private mode */ }
+  }
+
+  function wireViewer() {
+    let collapsed = false;
+    try { collapsed = localStorage.getItem("cad-copilot.viewer-collapsed") === "1"; } catch (_) { /* ignore */ }
+    setViewerCollapsed(collapsed);
+    els.viewerCollapse.addEventListener("click", () => setViewerCollapsed(true));
+    els.viewerExpand.addEventListener("click", () => setViewerCollapsed(false));
+    for (const b of document.querySelectorAll(".view-buttons [data-view]")) {
+      b.addEventListener("click", () => { if (state.viewer) state.viewer.setView(b.dataset.view); });
+    }
+    els.edgesBtn.addEventListener("click", () => {
+      const on = els.edgesBtn.getAttribute("aria-pressed") !== "true";
+      els.edgesBtn.setAttribute("aria-pressed", String(on));
+      if (state.viewer) state.viewer.setEdges(on);
+    });
+    els.objectsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      renderObjectsMenu();
+      const open = els.objectsMenu.hidden;
+      closeMenus();
+      if (open) { els.objectsMenu.hidden = false; els.objectsBtn.setAttribute("aria-expanded", "true"); }
+    });
+    els.objectsMenu.addEventListener("click", (e) => e.stopPropagation());
+    els.selectionClear.addEventListener("click", () => { if (state.viewer) state.viewer.clearSelection(); });
   }
 
   function wire() {
@@ -934,7 +1105,11 @@
       if (b) projectAction(b.dataset.action);
     });
     document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented || els.dialog.open) return;
+      // Esc closes an open menu first, then clears the 3D selection
+      if (!closeMenus() && state.viewer) state.viewer.clearSelection();
+    });
 
     els.profile.addEventListener("change", async () => {
       const pid = state.project.id;
@@ -985,6 +1160,8 @@
 
   async function init() {
     wire();
+    wireViewer();
+    createViewer();
     try {
       const [info, profiles] = await Promise.all([api("GET", "/api/info"), api("GET", "/api/profiles")]);
       state.info = info;
