@@ -67,7 +67,7 @@ installing anything.
 
 ### Option 1: Addon Manager (custom repository)
 
-1. In FreeCAD, open **Edit → Preferences → Addon Manager**.
+1. In FreeCAD, open **Preferences → Addon Manager**.
 2. Under *Custom repositories*, add `https://github.com/Amir-Parsian/cad-copilot` with branch `main`.
 3. Open **Tools → Addon manager**, install **CAD Copilot**, and restart FreeCAD.
 
