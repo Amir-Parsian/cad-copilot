@@ -36,6 +36,7 @@ from .geometry import (
     ellipse_point,
     end_point,
     fit_arcs,
+    is_finite,
     make_ellipse,
     sample,
     start_point,
@@ -273,7 +274,7 @@ def svg_arc(p1: Tuple[float, float], p2: Tuple[float, float], rx: float, ry: flo
     if p1 == p2:
         return None
     rx, ry = abs(rx), abs(ry)
-    if rx == 0 or ry == 0:
+    if rx * rx == 0 or ry * ry == 0:  # zero (or so small that the formulas underflow): a straight line
         return Line(p1, p2)
     phi = math.radians(phi_deg % 360.0)
     cp, sp = math.cos(phi), math.sin(phi)
@@ -512,7 +513,7 @@ def read_svg(data: bytes) -> Drawing:
     _defuse(data)
     try:
         root = ET.fromstring(data)
-    except ET.ParseError as exc:
+    except (ET.ParseError, LookupError, ValueError) as exc:  # LookupError: unknown encoding
         raise SvgError("not a valid SVG file: %s" % exc)
     if _local(root.tag) != "svg":
         raise SvgError("not an SVG file: the root element is <%s>" % _local(root.tag))
@@ -571,9 +572,13 @@ def read_svg(data: bytes) -> Drawing:
         reader.walk(child, Affine(), "0", 1, top=True)
     for e, m, layer in reader.raw:
         t = transform(e, page @ m)
-        if t is not None:
-            t.layer = layer
-            drawing.entities.append(t)
+        if t is None:
+            continue
+        if not is_finite(t):
+            drawing.skip("curve with invalid numbers")
+            continue
+        t.layer = layer
+        drawing.entities.append(t)
     if not (len(view) == 4 or h_mm):
         box = bbox(drawing.entities)
         if box is not None:  # no page height: put the drawing's bottom edge on the x axis

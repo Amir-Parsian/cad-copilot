@@ -447,3 +447,24 @@ def test_svg_rejects_unsafe_or_invalid_files():
         read_svg(b"<svg")
     with pytest.raises(SvgError, match="root element"):
         read_svg(b"<html></html>")
+
+
+def test_damaged_files_are_read_safely():
+    import time
+
+    d = read_dxf(b"0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n8\n0\n10\ninf\n20\n0\n40\n1\n"
+                 b"0\nLINE\n8\n0\n10\n0\n20\n1e300\n11\n1\n21\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n"
+                 b"0\nINSERT\n8\n0\n2\nNONE\n70\ninf\n0\nENDSEC\n0\nEOF\n")
+    assert len(d.entities) == 1 and d.skipped["curve with invalid numbers"] == 2
+    blocks = (b"0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n"
+              b"0\nENDBLK\n0\nENDSEC\n")
+    start = time.time()  # a billion x billion array stops at the entity limit
+    d = read_dxf(blocks + b"0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n2\nB\n70\n1000000000\n71\n1000000000\n"
+                 b"44\n2\n45\n2\n0\nENDSEC\n0\nEOF\n")
+    assert len(d.entities) == 200000 and "more than 200000" in d.notes[0] and time.time() - start < 30
+    assert len(sample(Circle((0, 0), 1e14), 1e-3)) <= 100001
+    with pytest.raises(SvgError):
+        read_svg(b'<?xml version="1.0" encoding="UTF-0"?><svg xmlns="http://www.w3.org/2000/svg"/>')
+    d = read_svg(b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0 A 1e-200 1e-200 0 0 1 5 5"/>'
+                 b'<circle cx="1e400" cy="0" r="1"/></svg>')
+    assert [type(e).__name__ for e in d.entities] == ["Line"] and d.skipped == {"curve with invalid numbers": 1}

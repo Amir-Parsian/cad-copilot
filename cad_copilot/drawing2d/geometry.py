@@ -535,6 +535,24 @@ def is_closed(e: Entity, tol: float = 1e-9) -> bool:
     return False
 
 
+_HUGE = 1e15  # mm: larger coordinates (a million km) only come from damaged files
+
+
+def is_finite(e: Entity) -> bool:
+    """False if any coordinate or parameter is infinite, not a number or absurdly large (damaged files)."""
+    if isinstance(e, Line):
+        vals = [*e.start, *e.end]
+    elif isinstance(e, Arc):
+        vals = [*e.center, e.radius, e.start_angle, e.end_angle]
+    elif isinstance(e, Circle):
+        vals = [*e.center, e.radius]
+    elif isinstance(e, Ellipse):
+        vals = [*e.center, *e.u, *e.v, e.t0, e.t1]
+    else:
+        vals = [c for p in e.poles for c in p] + list(e.knots) + list(e.weights or [])
+    return all(math.isfinite(v) and abs(v) < _HUGE for v in vals)
+
+
 def kind(e: Entity) -> str:
     return {Line: "line", Arc: "arc", Circle: "circle", Ellipse: "ellipse", Spline: "spline"}[type(e)]
 
@@ -551,10 +569,15 @@ def counts(entities: Sequence[Entity]) -> Dict[str, int]:
 # sampling and bounding boxes
 # ----------------------------------------------------------------------
 
-def _angle_step(radius: float, tol: float) -> float:
+MAX_SAMPLES = 100000  # points per arc or ellipse, whatever the tolerance
+
+
+def _angle_step(radius: float, tol: float, sweep: float) -> float:
     if radius <= tol:
         return math.pi / 2.0
-    return min(math.pi / 4.0, 2.0 * math.acos(1.0 - tol / radius))
+    x = tol / radius
+    step = 2.0 * math.acos(1.0 - x) if x > 1e-8 else 2.0 * math.sqrt(2.0 * x)
+    return min(math.pi / 4.0, max(step, sweep / MAX_SAMPLES))
 
 
 def _adaptive(f: Callable[[float], Point], t0: float, t1: float, tol: float, out: List[Point], depth: int = 0) -> None:
@@ -577,14 +600,15 @@ def sample(e: Entity, tol: float) -> List[Point]:
         return [e.start, e.end]
     if isinstance(e, (Arc, Circle)):
         a0, a1 = (e.start_angle, e.end_angle) if isinstance(e, Arc) else (0.0, TAU)
-        n = max(2 if isinstance(e, Arc) else 8, int(math.ceil((a1 - a0) / _angle_step(e.radius, tol))))
+        n = max(2 if isinstance(e, Arc) else 8,
+                min(MAX_SAMPLES, int(math.ceil((a1 - a0) / _angle_step(e.radius, tol, a1 - a0)))))
         pts = [_polar(e.center, e.radius, a0 + (a1 - a0) * i / n) for i in range(n + 1)]
         if isinstance(e, Circle):
             pts[-1] = pts[0]
         return pts
     if isinstance(e, Ellipse):
         r = max(_norm(e.u), _norm(e.v))
-        n = max(8, int(math.ceil((e.t1 - e.t0) / _angle_step(r, tol * 0.5))))
+        n = max(8, min(MAX_SAMPLES, int(math.ceil((e.t1 - e.t0) / _angle_step(r, tol * 0.5, e.t1 - e.t0)))))
         pts = [ellipse_point(e, e.t0 + (e.t1 - e.t0) * i / n) for i in range(n + 1)]
         if is_closed(e):
             pts[-1] = pts[0]
@@ -719,8 +743,12 @@ class Clusters:
         self.points: List[Point] = []
         self._grid: Dict[Tuple[int, int], List[int]] = {}
 
+    def _cell(self, v: float) -> int:
+        q = v / self.tol
+        return int(math.floor(q)) if abs(q) < 1e18 else int(math.copysign(1e18, q))
+
     def add(self, p: Point) -> int:
-        cx, cy = int(math.floor(p[0] / self.tol)), int(math.floor(p[1] / self.tol))
+        cx, cy = self._cell(p[0]), self._cell(p[1])
         best, best_d = -1, self.tol
         for gx in (cx - 1, cx, cx + 1):
             for gy in (cy - 1, cy, cy + 1):

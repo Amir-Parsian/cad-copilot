@@ -28,6 +28,7 @@ from .geometry import (
     bezier,
     clamp_spline,
     is_closed,
+    is_finite,
     make_arc,
     make_ellipse,
     sample,
@@ -284,7 +285,10 @@ def _f(tags: Tags, code: int, default: float = 0.0) -> float:
 
 
 def _i(tags: Tags, code: int, default: int = 0) -> int:
-    return int(_f(tags, code, float(default)))
+    try:
+        return int(_f(tags, code, float(default)))
+    except (OverflowError, ValueError):  # inf or nan
+        return default
 
 
 def _all(tags: Tags, code: int) -> List[float]:
@@ -350,9 +354,13 @@ class _Reader:
             return
         e.layer = layer
         t = e if m.is_identity() else transform(e, m)
-        if t is not None:
-            self.d.entities.append(t)
-            self.count += 1
+        if t is None:
+            return
+        if not is_finite(t):
+            self.d.skip("curve with invalid numbers")
+            return
+        self.d.entities.append(t)
+        self.count += 1
 
     def run(self, records: List[Tuple[str, Tags]], m: Affine, parent_layer: Optional[str], depth: int) -> None:
         i, n = 0, len(records)
@@ -521,6 +529,8 @@ class _Reader:
             return
         for r in range(rows):
             for c in range(cols):
+                if self.truncated:
+                    return
                 bm = (Affine.translate(*ins) @ Affine.rotate(rot) @ Affine.translate(c * dx, r * dy)
                       @ Affine.scale(sx, sy) @ Affine.translate(-base[0], -base[1]))
                 self.run(records, m @ bm, layer, depth + 1)
@@ -595,7 +605,7 @@ def read_dxf(data: bytes) -> Drawing:
         drawing.notes.append("the drawing has more than %d curves; the rest were left out" % MAX_ENTITIES)
     if drawing.scale != 1.0:
         s = Affine.scale(drawing.scale)
-        drawing.entities = [t for t in (transform(e, s) for e in drawing.entities) if t is not None]
+        drawing.entities = [t for t in (transform(e, s) for e in drawing.entities) if t is not None and is_finite(t)]
     for e in drawing.entities:
         drawing.layers[e.layer] = drawing.layers.get(e.layer, 0) + 1
     return drawing
