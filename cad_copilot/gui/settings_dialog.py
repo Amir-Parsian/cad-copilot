@@ -87,6 +87,14 @@ class SettingsDialog(QtWidgets.QDialog):
         self.f_max = QtWidgets.QSpinBox()
         self.f_max.setRange(256, 1000000)
         self.f_max.setSingleStep(1024)
+        self.f_window = QtWidgets.QSpinBox()
+        self.f_window.setRange(0, 10000000)
+        self.f_window.setSingleStep(8192)
+        self.f_window.setSpecialValueText("Automatic")
+        self.f_window.setToolTip(
+            "The model's context window in tokens. Automatic uses the known size for the model name or the "
+            "preset, else 128k, and learns the real limit when the provider reports it. A smaller value "
+            "makes the copilot compact long conversations earlier, which keeps each request cheaper.")
         self.f_stream = QtWidgets.QCheckBox("Stream responses")
         self.f_options = QtWidgets.QPlainTextEdit()
         self.f_options.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
@@ -105,6 +113,7 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("API key", self.f_key)
         form.addRow("Key env var", self.f_key_env)
         form.addRow("Max output tokens", self.f_max)
+        form.addRow("Context window", self.f_window)
         form.addRow("", self.f_stream)
         form.addRow("Options (JSON)", self.f_options)
         form.addRow("Extra headers", self.f_headers)
@@ -149,6 +158,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.f_key.setText(p.api_key)
         self.f_key_env.setText(p.api_key_env)
         self.f_max.setValue(int(p.max_tokens))
+        self.f_window.setValue(int(p.context_window or 0))
         self.f_stream.setChecked(bool(p.stream))
         self.f_options.setPlainText(json.dumps(p.options, indent=1))
         self.f_headers.setText(json.dumps(p.extra_headers) if p.extra_headers else "")
@@ -175,6 +185,7 @@ class SettingsDialog(QtWidgets.QDialog):
         p.api_key = self.f_key.text().strip()
         p.api_key_env = self.f_key_env.text().strip()
         p.max_tokens = int(self.f_max.value())
+        p.context_window = int(self.f_window.value())
         p.stream = self.f_stream.isChecked()
         p.options = options
         p.extra_headers = headers
@@ -281,6 +292,27 @@ class SettingsDialog(QtWidgets.QDialog):
         self.g_steps = QtWidgets.QSpinBox()
         self.g_steps.setRange(1, 500)
         self.g_steps.setValue(int(s.max_steps))
+        self.g_compact = QtWidgets.QCheckBox("Compact long conversations to stay within the model's context window")
+        self.g_compact.setToolTip("Older screenshots, document snapshots and tool results are trimmed, then older "
+                                  "turns summarized, for the model only. The transcript keeps everything.")
+        self.g_compact.setChecked(bool(s.context_management))
+        self.g_keep = QtWidgets.QSpinBox()
+        self.g_keep.setRange(1, 50)
+        self.g_keep.setValue(max(1, int(s.keep_recent_turns)))
+        self.g_keep.setToolTip("Recent requests and their replies that are never trimmed or summarized")
+        self.g_threshold = QtWidgets.QSpinBox()
+        self.g_threshold.setRange(20, 95)
+        self.g_threshold.setSuffix(" %")
+        threshold = float(s.compact_threshold or 0.7)
+        self.g_threshold.setValue(int(round(threshold if threshold > 1 else threshold * 100)))
+        self.g_threshold.setToolTip("Compact when a request would use this share of the model's context window")
+        self.g_summary = QtWidgets.QComboBox()
+        self.g_summary.addItem("The model in use", "")
+        for p in s.profiles:
+            self.g_summary.addItem("%s - %s" % (p.name, p.model), p.id)
+            if s.summary_profile in (p.id, p.name):
+                self.g_summary.setCurrentIndex(self.g_summary.count() - 1)
+        self.g_summary.setToolTip("Model that writes summaries of older turns; a cheaper one works well")
         self.g_instr = QtWidgets.QPlainTextEdit(s.custom_instructions)
         self.g_instr.setPlaceholderText("Extra instructions added to the system prompt, e.g. house rules: "
                                         "'Always use PartDesign. Default wall thickness 2 mm. Inch units for display.'")
@@ -296,6 +328,10 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow(self.g_thinking)
         form.addRow(self.g_open)
         form.addRow("Max model calls per request", self.g_steps)
+        form.addRow(self.g_compact)
+        form.addRow("Recent turns kept verbatim", self.g_keep)
+        form.addRow("Compact at", self.g_threshold)
+        form.addRow("Summarize with", self.g_summary)
         form.addRow("Custom instructions", self.g_instr)
         form.addRow("Enabled tools", self.g_tools)
         return w
@@ -310,6 +346,10 @@ class SettingsDialog(QtWidgets.QDialog):
         s.show_thinking = self.g_thinking.isChecked()
         s.open_panel_on_start = self.g_open.isChecked()
         s.max_steps = int(self.g_steps.value())
+        s.context_management = self.g_compact.isChecked()
+        s.keep_recent_turns = int(self.g_keep.value())
+        s.compact_threshold = self.g_threshold.value() / 100.0
+        s.summary_profile = self.g_summary.currentData() or ""
         s.custom_instructions = self.g_instr.toPlainText()
         s.disabled_tools = [
             self.g_tools.item(i).text()

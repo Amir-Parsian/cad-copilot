@@ -232,9 +232,9 @@ class Recorder:
 
     def save(self) -> None:
         if self.transcript_path and self.agent is not None:
-            from ..agent.session import messages_to_json
+            from ..agent.session import agent_to_json
 
-            _write_text(self.transcript_path, messages_to_json(self.agent.messages))
+            _write_text(self.transcript_path, agent_to_json(self.agent))
 
 
 def _write_text(path: str, text: str) -> None:

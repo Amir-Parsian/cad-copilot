@@ -149,6 +149,7 @@ class CopilotPanel(QtWidgets.QWidget):
         menu = QtWidgets.QMenu(self.menu_btn)
         menu.addAction("Settings...", self.open_settings)
         menu.addAction("Undo last AI turn", self.undo_turn)
+        menu.addAction("Compact conversation", self.compact_conversation)
         menu.addSeparator()
         menu.addAction("Export transcript (Markdown)...", lambda: self.export("md"))
         menu.addAction("Save conversation (JSON)...", lambda: self.export("json"))
@@ -308,6 +309,28 @@ class CopilotPanel(QtWidgets.QWidget):
         self.status.setText("")
         self._render()
 
+    def compact_conversation(self) -> None:
+        """Summarize the conversation so far for the model (the transcript keeps everything)."""
+        if self.busy:
+            return
+        if self.agent is None or not self.agent.messages:
+            self._add_entry("info", text="Nothing to compact yet.")
+            return
+        self.cancel = CancelToken()
+        self._set_busy(True)
+        self.status.setText("Compacting the conversation...")
+        agent, cancel = self.agent, self.cancel
+
+        def work():
+            try:
+                agent.compact(on_event=self.bridge.event.emit, cancel=cancel)
+            except Exception as exc:  # never let the worker die silently
+                self.bridge.event.emit(AgentEvent("error", {"message": "%s: %s" % (type(exc).__name__, exc)}))
+            self.bridge.event.emit(AgentEvent("turn_end", {}))
+
+        self.worker = threading.Thread(target=work, name="cad-copilot-compact", daemon=True)
+        self.worker.start()
+
     def undo_turn(self) -> None:
         if self.busy or self.agent is None:
             return
@@ -317,25 +340,25 @@ class CopilotPanel(QtWidgets.QWidget):
     def export(self, fmt: str) -> None:
         if self.agent is None or not self.agent.messages:
             return
-        from ..agent.session import messages_to_json, transcript_markdown
+        from ..agent.session import agent_to_json, transcript_markdown
 
         filt = "Markdown (*.md)" if fmt == "md" else "JSON (*.json)"
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export conversation", "copilot." + fmt, filt)
         if not path:
             return
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write(transcript_markdown(self.agent.messages) if fmt == "md" else messages_to_json(self.agent.messages))
+            fh.write(transcript_markdown(self.agent.messages) if fmt == "md" else agent_to_json(self.agent))
 
     def load_conversation(self) -> None:
         if self.busy or not self._ensure_agent():
             return
-        from ..agent.session import messages_from_json
+        from ..agent.session import load_agent
 
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load conversation", "", "JSON (*.json)")
         if not path:
             return
         with open(path, "r", encoding="utf-8") as fh:
-            self.agent.messages = messages_from_json(fh.read())
+            load_agent(self.agent, fh.read())
         self.entries = []
         for m in self.agent.messages:
             if m.role == "assistant" and m.text:
@@ -371,7 +394,15 @@ class CopilotPanel(QtWidgets.QWidget):
             if self.settings.show_thinking:
                 self._current_assistant()["thinking"] += d["text"]
         elif k == "status":
-            self.status.setText("Thinking... (step %d)" % d.get("step", 1))
+            if d.get("state") == "compacting":
+                self.status.setText("Compacting the conversation...")
+            else:
+                self.status.setText("Thinking... (step %d)" % d.get("step", 1))
+        elif k == "compacted":
+            from ..agent.compaction import describe
+
+            self._close_assistant()
+            self._add_entry("error" if d.get("error") and not d.get("changed") else "info", text=describe(d))
         elif k == "tool_call_start":
             self.status.setText("Preparing %s..." % (d.get("name") or "tool"))
         elif k == "tool_start":

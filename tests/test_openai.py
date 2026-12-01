@@ -99,3 +99,57 @@ def test_non_streaming_with_reasoning(fake_http):
     assert resp.stop_reason == "end_turn"
     assert resp.message.text == "done"
     assert resp.message.content[0].type == "thinking"
+
+
+# ----------------------------------------------------------------------
+# compacted conversations
+# ----------------------------------------------------------------------
+
+def check_pairing(body):
+    """Every assistant tool call answered by tool messages right after it, every tool message by a call."""
+    msgs = body["messages"]
+    assert msgs[0]["role"] == "system" and msgs[1]["role"] == "user"
+    for i, m in enumerate(msgs):
+        if i:
+            assert not (m["role"] == "assistant" == msgs[i - 1]["role"])
+        if m["role"] == "assistant" and m.get("tool_calls"):
+            answered, j = [], i + 1
+            while j < len(msgs) and msgs[j]["role"] == "tool":
+                answered.append(msgs[j]["tool_call_id"])
+                j += 1
+            assert answered == [c["id"] for c in m["tool_calls"]]
+        if m["role"] == "tool":
+            j = i - 1
+            while msgs[j]["role"] == "tool":
+                j -= 1
+            assert msgs[j]["role"] == "assistant"
+            assert m["tool_call_id"] in [c["id"] for c in msgs[j].get("tool_calls") or []]
+
+
+class FakeOpenAI:
+    def __init__(self):
+        self.count = self.summaries = 0
+
+    def respond(self, body, tokens):
+        check_pairing(body)
+        self.count += 1
+        usage = {"model": "gpt-test", "choices": [], "usage": {"prompt_tokens": tokens, "completion_tokens": 20}}
+        msgs = body["messages"]
+        if not body.get("tools"):
+            self.summaries += 1
+            return [chunk(content="## Goal\nInspect the bracket."), chunk(finish="stop"), usage, "[DONE]"]
+        images_follow = isinstance(msgs[-1]["content"], list) and msgs[-2]["role"] == "tool"
+        if msgs[-1]["role"] == "tool" or images_follow:
+            return [chunk(content="Checked."), chunk(finish="stop"), usage, "[DONE]"]
+        call = {"index": 0, "id": "call_%d" % self.count, "type": "function",
+                "function": {"name": "inspect", "arguments": json.dumps({"n": self.count})}}
+        return [chunk(content="Inspecting."), chunk(tool_calls=[call]), chunk(finish="tool_calls"), usage, "[DONE]"]
+
+
+def test_compacted_conversation_requests_are_well_formed(scripted_http, long_conversation):
+    fake = FakeOpenAI()
+    http = scripted_http(fake.respond, window=24000)
+    agent = long_conversation(provider(http), turns=30, window=24000, compact_every=11)
+    assert fake.summaries >= 2 and not agent.checkpoint.empty
+    assert max(r["tokens"] for r in http.requests) <= 24000
+    assert len(agent.messages) == 120  # the full history

@@ -31,7 +31,7 @@ FORMAT = 1
 _SECRET_PARAMS = ("key", "token", "secret", "sig", "signature", "password", "auth")
 _KEEP_HEADERS = ("retry-after", "x-should-retry", "content-type")
 PROFILE_FIELDS = ("id", "name", "kind", "model", "base_url", "preset", "api_key_env", "max_tokens", "stream",
-                  "timeout", "options")
+                  "timeout", "options", "context_window")
 
 
 class CassetteError(ProviderError):

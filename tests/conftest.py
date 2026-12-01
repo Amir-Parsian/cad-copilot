@@ -42,3 +42,78 @@ class FakeHttp:
 @pytest.fixture
 def fake_http():
     return FakeHttp
+
+
+IMAGE_DATA = "IMGDATA"  # base64 of the fake screenshots; wire_tokens counts each like a real image
+IMAGE_WIRE_TOKENS = 1100
+
+
+def wire_tokens(body):
+    """A stand-in tokenizer for request bodies: ~3.5 characters per token (not the agent's estimate)."""
+    text = json.dumps(body)
+    images = text.count(IMAGE_DATA)
+    return int((len(text) - images * len(IMAGE_DATA)) / 3.5) + images * IMAGE_WIRE_TOKENS
+
+
+class ScriptedHttp:
+    """Stands in for HttpClient: ``respond(body)`` returns the SSE events for each request.
+
+    With ``window`` set, requests larger than it (by :func:`wire_tokens`) fail like a real provider:
+    HTTP 400 "prompt is too long".
+    """
+
+    def __init__(self, respond, window=None):
+        self.respond = respond
+        self.window = window
+        self.requests = []
+
+    def stream_sse(self, url, headers, body, cancel=None):
+        from cad_copilot.llm.http import HTTPStatusError
+
+        body = json.loads(json.dumps(body))
+        tokens = wire_tokens(body)
+        self.requests.append({"url": url, "headers": headers, "body": body, "tokens": tokens})
+        if self.window is not None and tokens > self.window:
+            error = {"type": "error", "error": {"type": "invalid_request_error",
+                                                "message": "prompt is too long: %d tokens > %d maximum" % (tokens, self.window)}}
+            raise HTTPStatusError(400, json.dumps(error))
+        for ev in self.respond(body, tokens):
+            yield ev if isinstance(ev, tuple) else (None, ev if isinstance(ev, str) else json.dumps(ev))
+
+
+@pytest.fixture
+def scripted_http():
+    return ScriptedHttp
+
+
+def run_long_conversation(provider, turns, window, keep=3, compact_every=None):
+    """Drive an agent through many turns whose tool returns a long result and a screenshot.
+
+    The window is small, so the conversation is compacted many times. ``compact_every`` adds a manual
+    compaction every that many turns. Returns the agent.
+    """
+    from cad_copilot.agent import Agent, AgentSettings
+    from cad_copilot.llm.types import ImageBlock
+    from cad_copilot.tools import ToolContext, ToolOutput, ToolRegistry
+    from cad_copilot.tools.registry import integer
+
+    reg = ToolRegistry()
+
+    @reg.tool("inspect", "Inspect the model.", {"n": integer("Turn number.")}, required=["n"])
+    def inspect(ctx, a):
+        return ToolOutput("details of turn %d: " % a["n"] + "x" * 5000, [ImageBlock(IMAGE_DATA)])
+
+    agent = Agent(provider, reg, ToolContext(), "You model things.",
+                  AgentSettings(context_window=window, keep_recent_turns=keep),
+                  context_builder=lambda: "<freecad_context>\n" + "object list " * 60 + "\n</freecad_context>")
+    for i in range(turns):
+        res = agent.run("turn %d: inspect the model" % i)
+        assert res.status == "done", (i, res)
+        if compact_every and i % compact_every == compact_every - 1:
+            agent.compact()
+    return agent
+
+
+@pytest.fixture
+def long_conversation():
+    return run_long_conversation

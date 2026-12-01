@@ -6,6 +6,7 @@
   <title>CAD Copilot</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/viewer.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -47,6 +48,8 @@
                     aria-label="Project actions">⋯</button>
             <ul id="project-menu" class="menu" role="menu" hidden>
               <li role="none"><button type="button" role="menuitem" data-action="edit">Rename / edit…</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="compact"
+                      title="Summarize older turns for the model; the conversation here stays complete">Compact conversation</button></li>
               <li role="none"><button type="button" role="menuitem" data-action="reset">New conversation</button></li>
               <li role="none"><button type="button" role="menuitem" data-action="delete" class="danger">Delete project…</button></li>
             </ul>
@@ -59,6 +62,11 @@
           <div id="transcript" class="transcript" aria-live="polite"></div>
           <div id="status" class="status muted small"></div>
           <form id="composer" class="composer">
+            <div id="selection" class="selection" hidden>
+              <span class="muted small">Selected:</span>
+              <ul id="selection-chips" class="chips" aria-label="Selected faces and edges"></ul>
+              <button type="button" id="selection-clear" class="icon-btn" title="Clear the selection (Esc)">Clear</button>
+            </div>
             <label class="visually-hidden" for="input">Message</label>
             <textarea id="input" rows="3"
                       placeholder="Describe what to model or change…  (Enter to send, Shift+Enter for a new line)"></textarea>
@@ -70,6 +78,34 @@
             </div>
           </form>
         </section>
+
+        <section id="viewer-pane" class="viewer-pane" aria-label="3D view">
+          <div class="viewer-bar" role="toolbar" aria-label="3D view">
+            <div class="view-buttons">
+              <button type="button" class="vbtn" data-view="fit" title="Fit the model in the view (F)">Fit</button>
+              <button type="button" class="vbtn" data-view="iso" title="Isometric (0)">Iso</button>
+              <button type="button" class="vbtn" data-view="front" title="Front (1)">Front</button>
+              <button type="button" class="vbtn" data-view="top" title="Top (2)">Top</button>
+              <button type="button" class="vbtn" data-view="right" title="Right (3)">Right</button>
+              <button type="button" class="vbtn" data-view="back" title="Back (4)">Back</button>
+              <button type="button" class="vbtn" data-view="bottom" title="Bottom (5)">Bottom</button>
+              <button type="button" class="vbtn" data-view="left" title="Left (6)">Left</button>
+            </div>
+            <span class="spacer"></span>
+            <button type="button" id="edges-btn" class="vbtn" aria-pressed="true" title="Show or hide edges">Edges</button>
+            <div class="split">
+              <button type="button" id="objects-btn" class="vbtn" aria-haspopup="true" aria-expanded="false"
+                      title="Show or hide objects in this view (the model does not change)">Objects ▾</button>
+              <div id="objects-menu" class="menu objects-menu" hidden></div>
+            </div>
+            <button type="button" id="viewer-collapse" class="vbtn" title="Hide the 3D view" aria-label="Hide the 3D view">⟩</button>
+          </div>
+          <div id="viewer" class="viewer"></div>
+          <p class="viewer-hint muted small">Drag: orbit · Right-drag: pan · Scroll: zoom · Click: select a face or edge
+            (Shift adds, Esc clears)</p>
+        </section>
+        <button type="button" id="viewer-expand" class="viewer-expand" title="Show the 3D view" hidden>
+          <span>3D view</span></button>
 
         <aside class="files" aria-label="Files">
           <div class="files-head">
