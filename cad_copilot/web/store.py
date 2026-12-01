@@ -32,6 +32,7 @@ CONVERSATION_FILE = "conversation.json"
 FILES_DIR = "files"
 
 FREECAD_FORMATS = {".fcstd"}
+DRAWING_FORMATS = {".pdf", ".svg", ".dxf"}  # 2D drawings the copilot exports (not uploads)
 UPLOAD_EXTENSIONS = sorted(CAD_FORMATS | MESH_FORMATS | FREECAD_FORMATS)
 
 _ID = re.compile(r"^[0-9a-f]{12}$")
@@ -84,6 +85,8 @@ def file_kind(name: str) -> str:
         return "cad"
     if ext in MESH_FORMATS:
         return "mesh"
+    if ext in DRAWING_FORMATS:
+        return "drawing"
     return "other"
 
 

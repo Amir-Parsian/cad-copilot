@@ -199,3 +199,37 @@ def test_mesh_and_freecad_uploads(web, tmp_path, App):
         fh.write("this is not STEP")
     res = upload(svc, pid, bad)
     assert res["file"] == "broken.step" and (res["import_error"] or res["imported"]["count"] == 0)
+
+
+def test_drawings_are_exported_into_the_project(web, plate_step):
+    import xml.etree.ElementTree as ET
+
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Plate")["id"]
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    provider.script = [
+        [ToolCall("a", "create_primitive",
+                  {"kind": "cylinder", "radius": 4, "height": 10, "position": [20, 15, 0], "label": "Hole"})],
+        [ToolCall("b", "boolean", {"operation": "cut", "base": base, "tools": ["Hole"], "label": "Plate"})],
+        [ToolCall("c", "create_drawing", {"sheet": "A4", "views": ["front", "top", "iso"],
+                                          "title_block": {"title": "Plate", "material": "S235"}})],
+        [ToolCall("d", "add_dimensions", {})],
+        [ToolCall("e", "export_drawing", {"path": "drawings/plate.svg"}),
+         ToolCall("f", "export_drawing", {"path": "drawings/plate.dxf"}),
+         ToolCall("g", "export_drawing", {"path": "drawings/plate.pdf"}),
+         ToolCall("h", "export_drawing", {"path": "/tmp/escape.pdf"})],
+        "Here is the drawing.",
+    ]
+    events = chat(svc, worker, pid, "Make an A4 drawing of the plate as SVG, DXF and PDF")
+    ends = {e["id"]: e for e in events if e["kind"] == "tool_end"}
+    assert [ends[k]["state"] for k in "abcdefg"] == ["ok"] * 7, [ends[k]["result"][:300] for k in "abcdefg"]
+    assert ends["h"]["state"] == "error" and "project folder" in ends["h"]["result"]
+    assert "Ø8 THRU" in ends["d"]["result"]
+    files = {f["name"]: f for f in events[-1]["files"]}
+    for name in ("drawings/plate.svg", "drawings/plate.dxf", "drawings/plate.pdf"):
+        assert files[name]["kind"] == "drawing" and files[name]["size"] > 1000, name
+    root = ET.parse(svc.file_path(pid, "drawings/plate.svg")).getroot()
+    texts = " ".join(t.text or "" for t in root.iter("{http://www.w3.org/2000/svg}text"))
+    assert "Plate" in texts and "S235" in texts and "Ø8 THRU" in texts
+    # the drawing is saved with the project and the model still downloads as STEP
+    assert svc.export_model(pid, "step")[1] == "plate.step"

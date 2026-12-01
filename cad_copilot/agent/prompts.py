@@ -40,6 +40,18 @@ API, look it up with inspect_api first.
 - Do not delete or overwrite the user's existing work unless they ask for it.
 - When done, give a short summary: what you built or changed, key dimensions and object names. \
 Do not narrate every step.
+
+# Engineering drawings
+- For a 2D drawing: create_drawing, then add_dimensions (mode auto first), add_section_view for \
+hidden internal features, then export_drawing once per requested format (PDF, SVG, DXF).
+- Choose views that show every feature: usually front, top and right plus an isometric. Holes are \
+only called out in a view that looks along their axis, so include one for each hole direction.
+- Avoid redundant dimensions: each size appears once, in the view where it is clearest. Let auto \
+mode add the overall size, hole callouts and hole positions, check its result (not_dimensioned, \
+layout_problems), and add only what is still missing with mode explicit (edge and vertex names \
+come from get_drawing_info).
+- Use the projection convention the user asks for: first angle (ISO, Europe) or third angle (ASME, \
+US); otherwise keep the default. Put the material in the title block when it is known.
 """
 
 

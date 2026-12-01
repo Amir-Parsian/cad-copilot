@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, List
 
+from ..tools.drawing_pages import drawing_summary
+
 _HELPER_TYPES = {"App::Origin", "App::Line", "App::Plane", "App::Point", "App::LocalCoordinateSystem"}
 
 
@@ -45,9 +47,12 @@ def document_context(ctx: Any, max_objects: int = 40) -> str:
         tip = getattr(body, "Tip", None)
         lines.append("Active body: %s (tip: %s)" % (body.Name, tip.Name if tip is not None else "none"))
 
-    # Top-level objects only: children of Bodies are summarised by their Body.
+    # Top-level objects only: children of Bodies are summarised by their Body, and drawing views,
+    # dimensions and templates by their drawing page.
     top = []
     for o in objs:
+        if o.TypeId.startswith("TechDraw::") and o.TypeId != "TechDraw::DrawPage":
+            continue
         try:
             parent = o.getParentGeoFeatureGroup()
         except Exception:
@@ -70,6 +75,8 @@ def document_context(ctx: Any, max_objects: int = 40) -> str:
             st = getattr(o, "State", []) or []
             if "Invalid" in st or "Error" in st:
                 desc += " (ERROR)"
+            if o.TypeId == "TechDraw::DrawPage":
+                desc += " drawing: %s" % drawing_summary(o)
             if o.TypeId == "PartDesign::Body":
                 feats = [f.Name for f in getattr(o, "Group", []) if f.TypeId not in _HELPER_TYPES]
                 if feats:

@@ -53,6 +53,7 @@
     fileList: $("#file-list"),
     dropzone: $("#dropzone"),
     dialog: $("#project-dialog"),
+    preview: $("#preview-dialog"),
     form: $("#project-form"),
     toasts: $("#toasts"),
   };
@@ -243,7 +244,8 @@
       ? ["What is this part? Give me its overall size and volume.",
         "Add four M5 through holes, 8 mm from each corner of the top face.",
         "Fillet all vertical outside edges with 2 mm.",
-        "Make the part 10 mm longer, keeping the holes where they are."]
+        "Make the part 10 mm longer, keeping the holes where they are.",
+        "Make an A3 drawing with front, top, right and iso views, dimensions and hole callouts, as PDF and SVG."]
       : ["Make a 60 × 40 × 20 mm enclosure with 2 mm walls, open at the top.",
         "Model a 30 mm cube with a 10 mm hole through the top.",
         "Create an L-bracket, 50 mm legs, 5 mm thick, with two 6 mm holes in each leg."];
@@ -556,20 +558,37 @@
       const meta = [fmtSize(f.size), f.source === "upload" ? "uploaded" : "made by copilot"];
       if (f.imported) meta.push("in model");
       const href = projectUrl(pid, `/files/${encodePath(f.name)}`);
+      const canImport = !f.imported && ["cad", "mesh", "freecad"].includes(f.kind);
       list.append(h("li", { class: "file" },
         h("span", { class: `badge ${f.kind}`, text: extOf(f.name).slice(1) || "?" }),
         h("div", {}, h("div", { class: "fname", text: f.name, title: f.name }),
           h("div", { class: "meta", text: meta.join(" · ") })),
         h("div", { class: "actions" },
+          extOf(f.name) === ".svg"
+            ? h("button", { type: "button", class: "icon-btn", title: "Preview", "aria-label": `Preview ${f.name}`,
+              text: "👁", onclick: () => previewFile(f, href) })
+            : null,
           h("a", { class: "icon-btn", href, download: f.name.split("/").pop(), title: `Download ${f.name}`,
             "aria-label": `Download ${f.name}`, text: "⤓" }),
-          !f.imported && f.kind !== "other"
+          canImport
             ? h("button", { type: "button", class: "icon-btn", title: "Add to the model", "aria-label": `Add ${f.name} to the model`,
               text: "＋", onclick: () => importFile(f.name) })
             : null,
           h("button", { type: "button", class: "icon-btn", title: "Delete file", "aria-label": `Delete ${f.name}`,
             text: "✕", onclick: () => deleteFile(f.name) }))));
     }
+  }
+
+  // SVG drawings open in a dialog; the image is loaded through <img>, so it cannot run scripts.
+  function previewFile(f, href) {
+    $("#preview-title").textContent = f.name;
+    const img = $("#preview-img");
+    img.alt = `Drawing ${f.name}`;
+    img.src = `${href}?v=${Math.round(f.modified * 1000)}`;
+    const dl = $("#preview-download");
+    dl.href = href;
+    dl.setAttribute("download", f.name.split("/").pop());
+    els.preview.showModal();
   }
 
   async function uploadFiles(fileList) {
@@ -891,6 +910,8 @@
     $("#new-project").addEventListener("click", () => openDialog("create"));
     $("#empty-new").addEventListener("click", () => openDialog("create"));
     $("#pd-cancel").addEventListener("click", () => els.dialog.close());
+    $("#preview-close").addEventListener("click", () => els.preview.close());
+    els.preview.addEventListener("click", (e) => { if (e.target === els.preview) els.preview.close(); });
     els.form.addEventListener("submit", submitDialog);
 
     els.composer.addEventListener("submit", send);

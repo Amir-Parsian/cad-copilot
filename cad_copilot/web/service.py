@@ -48,7 +48,9 @@ documents yourself. Files the user uploads are imported into the model and kept 
 folder; they are listed under "Project files" in <freecad_context>. import_file and export_file \
 take paths relative to that folder (for example "bracket.step" or "exports/bracket.stl"), and \
 files you export there appear in the user's file list for download. Keep the user's imported \
-geometry unless they ask you to replace it.
+geometry unless they ask you to replace it. Drawings work here too: export_drawing writes PDF, SVG or \
+DXF into the project folder (for example "drawings/bracket.pdf"), and the user can preview SVG \
+drawings in the file list, so export an SVG as well when they want to look at the drawing.
 """
 
 # (id, label, extension) of the formats the model can be downloaded in
@@ -540,7 +542,7 @@ class ProjectService:
         def mark(p: Project) -> None:
             meta = p.files.setdefault(rel, {"source": "copilot", "added": time.time()})
             meta["imported"] = True
-            if not p.primary_file and file_kind(rel) != "other":
+            if not p.primary_file and file_kind(rel) in ("cad", "mesh", "freecad"):
                 p.primary_file = rel
 
         self.store.update(pid, mark)
