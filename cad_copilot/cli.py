@@ -10,9 +10,10 @@ at FreeCAD's lib directory:
 
     FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat
 
-The web app (projects, CAD uploads and downloads) also needs FreeCAD:
+The web app (projects, CAD uploads and downloads) and the benchmark also need FreeCAD:
 
     CAD_COPILOT_ARGS='serve --open' freecadcmd -c "import cad_copilot.cli as c; c.main()"
+    CAD_COPILOT_ARGS='bench --profile anthropic --profile openai' freecadcmd -c "..."
 
 Commands that do not touch FreeCAD (profiles, tools, models, config-path)
 work in any Python 3.8+.
@@ -50,6 +51,10 @@ def find_freecad() -> bool:
     except ImportError:
         pass
     candidates = [os.environ.get("FREECAD_LIB", ""), os.environ.get("FREECAD_PATH", "")] + _COMMON_LIB_DIRS
+    # conda / conda-forge installs keep FreeCAD.so next to the interpreter's own libraries
+    for prefix in (os.environ.get("CONDA_PREFIX", ""), sys.prefix):
+        if prefix:
+            candidates += [os.path.join(prefix, "lib"), os.path.join(prefix, "Library", "bin")]
     candidates += glob.glob("/usr/lib/freecad*/lib") + glob.glob(os.path.expanduser("~/squashfs-root/usr/lib"))
     for d in candidates:
         if d and os.path.isdir(d) and d not in sys.path:
@@ -290,6 +295,74 @@ def cmd_serve(args) -> int:
                  settings_path=args.config, allow_hosts=args.allow_host or (), max_upload_mb=args.max_upload_mb)
 
 
+def cmd_bench(args) -> int:
+    from .bench.runner import BenchOptions, ProfileRef, run_bench
+    from .bench.tasks import TaskError, load_suite
+
+    try:
+        suite = load_suite(args.tasks)
+    except TaskError as exc:
+        print("Invalid tasks:\n%s" % exc, file=sys.stderr)
+        return 2
+    tasks = suite.select(args.task or (), args.category or ())
+    if not tasks:
+        print("No tasks match the filters.", file=sys.stderr)
+        return 2
+    if args.list:
+        for t in tasks:
+            first = t.turns[0].replace("\n", " ")
+            print("%-28s %-14s %s" % (t.id, t.category, first if len(first) < 90 else first[:87] + "..."))
+        print("%d task(s) in %s" % (len(tasks), suite.tasks_dir))
+        return 0
+
+    mode = "replay" if args.replay else "record" if args.record else "solutions" if args.solutions else "live"
+    profiles = [ProfileRef.parse(p) for p in args.profile or ()]
+    if mode in ("live", "record"):
+        settings = _settings(args)
+        if not profiles:
+            active = settings.active()
+            if active is None:
+                print("No model profile is configured; see 'cad-copilot profiles'.", file=sys.stderr)
+                return 2
+            profiles = [ProfileRef(label=active.name, ref=active.name)]
+        for ref in profiles:
+            profile = settings.get_profile(ref.ref)
+            if profile is None:
+                print("unknown profile %r; see 'cad-copilot profiles'" % ref.ref, file=sys.stderr)
+                return 2
+            if profile.needs_key and not profile.has_key:
+                print("The profile %r has no API key%s." % (profile.name, " (set %s)" % profile.api_key_env
+                                                             if profile.api_key_env else ""), file=sys.stderr)
+                return 2
+    if len({p.slug for p in profiles}) < len(profiles):
+        print("Two profiles would share a results folder; give them different names.", file=sys.stderr)
+        return 2
+    if args.replay and not os.path.isdir(args.replay):
+        print("No cassette folder at %s" % args.replay, file=sys.stderr)
+        return 2
+    if not find_freecad():
+        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
+        return 2
+
+    options = BenchOptions(
+        out_dir=args.out, repeat=max(1, args.repeat), timeout=args.timeout, max_steps=args.max_steps,
+        python=args.python, mode=mode, cassette_dir=args.replay or args.record, isolate=not args.in_process,
+        jobs=max(1, args.jobs), config=args.config,
+    )
+    results = run_bench(suite, tasks, profiles, options)
+    if results.get("interrupted"):
+        return 130
+    overall = results["summary"]["overall"]
+    rate = overall["pass_rate"]
+    print("Pass rate %s (%d of %d runs). Report: %s" % (
+        "-" if rate is None else "%d%%" % round(rate * 100), overall["passed"], overall["runs"],
+        os.path.join(os.path.abspath(args.out), "report.md")))
+    if args.min_pass_rate is not None and (rate is None or rate < args.min_pass_rate):
+        print("Pass rate is below %g." % args.min_pass_rate, file=sys.stderr)
+        return 1
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="cad-copilot", description="AI copilot for FreeCAD")
     ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
@@ -316,6 +389,30 @@ def build_parser() -> argparse.ArgumentParser:
                        help="extra host name the app may be reached by (repeatable)")
     serve.add_argument("--max-upload-mb", type=int, default=512, help="largest accepted upload (default: 512)")
     serve.set_defaults(func=cmd_serve)
+
+    bench = sub.add_parser("bench", help="benchmark model profiles on CAD tasks with geometric checks (needs FreeCAD)")
+    bench.add_argument("--profile", action="append", metavar="NAME[=MODEL]",
+                       help="profile to benchmark, optionally with another model (repeatable; default: the active one)")
+    bench.add_argument("--tasks", help="tasks folder or task file (default: bench/tasks)")
+    bench.add_argument("--task", action="append", metavar="ID", help="only these tasks; wildcards allowed (repeatable)")
+    bench.add_argument("--category", action="append", help="only tasks in this category (repeatable)")
+    bench.add_argument("--repeat", type=int, default=1, help="runs per task and profile (default: 1)")
+    bench.add_argument("--out", default="bench-results", help="results folder (default: bench-results)")
+    bench.add_argument("--timeout", type=float, help="seconds per run (default: the task's, else 600)")
+    bench.add_argument("--max-steps", type=int, help="model calls per turn (default: the task's, else 40)")
+    bench.add_argument("--python", choices=("allow", "deny", "off"), default="allow",
+                       help="run_python: auto-approve (default), decline every call, or don't offer the tool")
+    mode = bench.add_mutually_exclusive_group()
+    mode.add_argument("--record", metavar="DIR", help="also store every provider exchange as a cassette in DIR")
+    mode.add_argument("--replay", metavar="DIR", help="replay the cassettes in DIR instead of calling a model (no keys)")
+    mode.add_argument("--solutions", action="store_true", help="run the reference solutions instead of a model")
+    bench.add_argument("--jobs", type=int, default=1, help="runs in parallel (default: 1)")
+    bench.add_argument("--in-process", action="store_true",
+                       help="run everything in this process (no crash isolation, time limit between steps only)")
+    bench.add_argument("--min-pass-rate", type=float, metavar="RATE",
+                       help="exit with status 1 if the overall pass rate (0 to 1) is lower")
+    bench.add_argument("--list", action="store_true", help="validate and list the tasks, then exit")
+    bench.set_defaults(func=cmd_bench)
 
     for name, func, help_text in (
         ("profiles", cmd_profiles, "list provider profiles"),

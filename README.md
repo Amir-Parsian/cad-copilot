@@ -43,6 +43,8 @@ installing anything.
 - **Headless CLI** for scripting and batch generation with `freecadcmd`.
 - **Web app with projects.** Create a project, upload STEP, IGES, STL, OBJ or FreeCAD files, ask the
   copilot to change them, and download the changed model as STEP, STL, FCStd and more.
+- **Benchmark.** 33 CAD tasks with geometric checks show which models actually build correct parts, and
+  catch regressions after prompt or tool changes.
 
 ## Install
 
@@ -189,6 +191,42 @@ Interactive commands: `/new`, `/undo`, `/usage`, `/save file.FCStd`, `/export fi
 `--yes` auto-approves `run_python`. `--resume conversation.json` continues a saved chat.
 `serve` starts the [web app](#web-app-projects-uploads-and-downloads).
 
+## Benchmark
+
+`cad-copilot bench` runs CAD tasks against model profiles and checks the geometry each model builds:
+solids, validity, bounding box, volume, holes, PartDesign use, parameters that really drive the model,
+exported files and numeric answers. It needs FreeCAD, like `chat`:
+
+```bash
+python -m cad_copilot bench --profile anthropic --profile openai --repeat 3 --out bench-results
+python -m cad_copilot bench --profile anthropic=claude-haiku-5-5 --category holes   # another model, some tasks
+python -m cad_copilot bench --list                                                   # the tasks (no FreeCAD needed)
+```
+
+Each run gets a fresh document and agent, in its own process with a time limit, so one failing or hanging
+run doesn't stop the others. The results folder has `report.md` and `report.html` (pass rate per profile and
+per category, steps, tool calls and errors, `run_python` use, tokens, time, and cost when the profile's
+`options` set `price_in_per_mtok` and `price_out_per_mtok`), `results.json`, and per run the transcript, the
+final `.FCStd`, the exported files and what the checks measured. `--python deny` or `--python off` tests
+the models without `run_python`.
+
+The 33 tasks in `bench/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets and
+chamfers on specific edges, shells, revolve, loft and sweep, spreadsheet parameters, edits to an imported
+STEP file, measurement questions, export and a follow-up turn. To add one:
+
+1. Write `bench/tasks/<id>.json`: the request in `turns`, and `checks` such as
+   `{"type": "volume", "value": 23528.76}` or `{"type": "cyl_faces", "radius": 2.5, "count": 4, "through": true}`.
+   For edits, put the start model in `bench/fixtures/` and name it in `start`.
+2. Write the reference solution `bench/solutions/<id>.py` in plain FreeCAD Python and check that it passes:
+   `python -m cad_copilot bench --solutions --task <id>`. CI runs every solution, so a broken check can't
+   fail a model.
+
+`--record DIR` saves every provider exchange as a cassette, and `--replay DIR` runs those tasks again without
+network or API keys (the tools and checks still run in FreeCAD); CI replays `bench/cassettes` on every push.
+To compare real models in GitHub, run the **Benchmark** workflow (Actions tab) with your API keys as
+repository secrets; the job summary shows the report and the results folder is uploaded. See
+[docs/benchmark.md](docs/benchmark.md) for every option and check type.
+
 ## Architecture
 
 ```
@@ -198,8 +236,10 @@ cad_copilot/
   agent/      agent loop, system prompt, <freecad_context> builder, session save/load
   gui/        Qt dock panel, settings dialog, main-thread executor, FreeCAD commands
   web/        web app: project store, FreeCAD worker + chat turns, HTTP/SSE server, browser UI
-  cli.py      headless runner and `serve`
+  bench/      benchmark: tasks, checks, FreeCAD measuring, runner, cassettes, reports
+  cli.py      headless runner, `serve` and `bench`
 InitGui.py    FreeCAD add-on entry point
+bench/        benchmark tasks, fixtures, reference solutions, custom checks, cassettes
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the design (threading, history replay,
@@ -213,8 +253,10 @@ python -m pytest tests/freecad                      # integration tests, run wit
 ```
 
 CI (`.github/workflows/ci.yml`) runs the unit tests on Python 3.8 to 3.13. It also installs FreeCAD from
-conda-forge to run the headless integration suite and a GUI smoke test. The smoke test drives the real
-chat panel under Xvfb and uploads screenshots as artifacts.
+conda-forge to run the headless integration suite (including every benchmark reference solution), a replay
+of the recorded benchmark cassettes, and a GUI smoke test. The smoke test drives the real chat panel under
+Xvfb and uploads screenshots as artifacts. `.github/workflows/bench.yml` runs the benchmark against real
+models when started by hand.
 
 ## License
 
