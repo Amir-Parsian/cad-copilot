@@ -51,6 +51,9 @@ UNSUPPORTED_PROTOCOL_VERSION = -32022
 CONTEXT_URI = "freecad://context"
 PROMPT_NAME = "cad_copilot"
 LIST_TTL_MS = 5 * 60 * 1000  # tool, resource and prompt lists never change while the server runs
+# Results that carry ttlMs and cacheScope (CacheableResult) for modern requests, and their ttlMs
+CACHEABLE = {"server/discover": LIST_TTL_MS, "tools/list": LIST_TTL_MS, "resources/list": LIST_TTL_MS,
+             "resources/templates/list": LIST_TTL_MS, "prompts/list": LIST_TTL_MS, "resources/read": 0}
 WEBSITE = "https://github.com/Amir-Parsian/cad-copilot"
 
 # Tools without ``mutates`` (no undo transaction) that still change the document, the view or files.
@@ -138,7 +141,7 @@ class McpServer:
             "tools/list": self._tools_list,
             "tools/call": self._tools_call,
             "resources/list": self._resources_list,
-            "resources/templates/list": lambda params, modern: self._cacheable({"resourceTemplates": []}),
+            "resources/templates/list": lambda params, modern: {"resourceTemplates": []},
             "resources/read": self._resources_read,
             "prompts/list": self._prompts_list,
             "prompts/get": self._prompts_get,
@@ -237,8 +240,13 @@ class McpServer:
         except Exception as exc:  # a bug, not a tool failure (those become isError results)
             self.log("error in %s: %s" % (method, traceback.format_exc()))
             return error_response(rid, INTERNAL_ERROR, "Internal error: %s: %s" % (type(exc).__name__, exc))
-        result["resultType"] = "complete"
-        if modern:
+        if modern or method == "server/discover":
+            # Fields of the 2026-07-28 result shapes. Legacy clients get the shapes they know: the official
+            # SDK validates some results strictly (an empty ping result must be exactly {}).
+            result["resultType"] = "complete"
+            if method in CACHEABLE:
+                result["ttlMs"] = CACHEABLE[method]
+                result["cacheScope"] = "private"
             result["_meta"] = {META_SERVER_INFO: self.server_info}
         return {"jsonrpc": "2.0", "id": rid, "result": result}
 
@@ -281,21 +289,13 @@ class McpServer:
         result: Dict[str, Any] = {"supportedVersions": list(MODERN_VERSIONS), "capabilities": self.capabilities()}
         if self.instructions:
             result["instructions"] = self.instructions
-        result = self._cacheable(result)
-        result["_meta"] = {META_SERVER_INFO: self.server_info}
-        return result
-
-    @staticmethod
-    def _cacheable(result: Dict[str, Any], ttl_ms: int = LIST_TTL_MS) -> Dict[str, Any]:
-        result["ttlMs"] = ttl_ms
-        result["cacheScope"] = "private"
         return result
 
     # ------------------------------------------------------------------
     # tools
     # ------------------------------------------------------------------
     def _tools_list(self, params: Dict[str, Any], modern: bool) -> Dict[str, Any]:
-        return self._cacheable({"tools": [self.tool_entry(t) for t in self.tools()]})
+        return {"tools": [self.tool_entry(t) for t in self.tools()]}
 
     def _tools_call(self, params: Dict[str, Any], modern: bool) -> Dict[str, Any]:
         name = params.get("name")
@@ -335,14 +335,14 @@ class McpServer:
                                "the active body and the user's selection. Read it before changing the model.",
                 "mimeType": "text/plain",
             })
-        return self._cacheable({"resources": resources})
+        return {"resources": resources}
 
     def _resources_read(self, params: Dict[str, Any], modern: bool) -> Dict[str, Any]:
         uri = params.get("uri")
         if uri != CONTEXT_URI or self.context_builder is None:
             raise RpcError(INVALID_PARAMS if modern else LEGACY_RESOURCE_NOT_FOUND, "Resource not found", {"uri": uri})
         text = self.executor.call(self.context_builder)
-        return self._cacheable({"contents": [{"uri": CONTEXT_URI, "mimeType": "text/plain", "text": text}]}, 0)
+        return {"contents": [{"uri": CONTEXT_URI, "mimeType": "text/plain", "text": text}]}
 
     def _prompts_list(self, params: Dict[str, Any], modern: bool) -> Dict[str, Any]:
         prompts = []
@@ -353,7 +353,7 @@ class McpServer:
                 "description": "CAD Copilot's guidance for modelling in FreeCAD: conventions, Part vs PartDesign, "
                                "and how to work in small verified steps.",
             })
-        return self._cacheable({"prompts": prompts})
+        return {"prompts": prompts}
 
     def _prompts_get(self, params: Dict[str, Any], modern: bool) -> Dict[str, Any]:
         if params.get("name") != PROMPT_NAME or self.prompt_builder is None:

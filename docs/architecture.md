@@ -161,7 +161,8 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
   negotiates the version: the client's if supported, otherwise the newest legacy one. Modern clients
   (2026-07-28) send no handshake. Each request carries `_meta` with its protocol version and client
   capabilities, results carry `resultType` and, for lists, `ttlMs`/`cacheScope`, and `server/discover`
-  describes the server. The server keeps no per-connection state, so both eras are served by the same
+  describes the server. Legacy clients get exactly the legacy result shapes, because the official SDK
+  validates some of them strictly (a legacy `ping` result must be `{}`). The server keeps no per-connection state, so both eras are served by the same
   object, and over HTTP no sessions are needed. Modern HTTP requests must mirror the body in the
   `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers.
 - **Stdout belongs to the protocol.** FreeCAD writes to stdout when it is imported and while it works:

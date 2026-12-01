@@ -137,7 +137,7 @@ def test_handshake_and_version_negotiation():
     assert init["capabilities"] == {"tools": {}, "resources": {}, "prompts": {}}
     assert init["serverInfo"]["name"] == "cad-copilot" and init["serverInfo"]["version"]
     assert init["instructions"] == "Use the tools."
-    assert out[1]["result"] == {"resultType": "complete"}
+    assert out[1]["result"] == {}  # the official SDK requires exactly {} for a legacy ping
     assert out[2]["result"]["protocolVersion"] == LEGACY_VERSIONS[0]  # unsupported: the newest we implement
 
 
@@ -227,7 +227,8 @@ def test_resources_and_prompts():
     contents = by_id[2]["result"]["contents"]
     assert contents == [{"uri": CONTEXT_URI, "mimeType": "text/plain",
                          "text": "<freecad_context>\nobjects: Box\n</freecad_context>"}]
-    assert by_id[2]["result"]["ttlMs"] == 0
+    # legacy clients get only the fields of their protocol version (no resultType, ttlMs, cacheScope, _meta)
+    assert all(set(m["result"]) & {"resultType", "ttlMs", "cacheScope", "_meta"} == set() for m in out if "result" in m)
     assert by_id[3]["error"]["code"] == -32002  # legacy client: the code before 2026-07-28
     assert by_id[4]["result"]["resourceTemplates"] == []
     assert [p["name"] for p in by_id[5]["result"]["prompts"]] == ["cad_copilot"]
@@ -272,6 +273,7 @@ def test_modern_stateless_requests():
                                                                                  META_CLIENT_CAPABILITIES: {}}}},
         {"jsonrpc": "2.0", "id": 6, "method": "tools/list", "params": {"_meta": {META_VERSION: MODERN}}},
         req(7, "subscriptions/listen", modern=True),
+        req(8, "resources/read", {"uri": CONTEXT_URI}, modern=True),
     )
     by_id = {m["id"]: m for m in out}
     discover = by_id[1]["result"]
@@ -282,11 +284,13 @@ def test_modern_stateless_requests():
     listed = by_id[2]["result"]
     assert listed["resultType"] == "complete" and listed["ttlMs"] > 0 and listed["_meta"][META_SERVER_INFO]
     assert by_id[3]["result"]["isError"] is False and by_id[3]["result"]["resultType"] == "complete"
+    assert "ttlMs" not in by_id[3]["result"]  # tool results are not cacheable
     assert by_id[4]["error"]["code"] == -32602  # resource not found since 2026-07-28
     assert by_id[5]["error"]["code"] == -32022
     assert by_id[5]["error"]["data"] == {"supported": [MODERN] + list(LEGACY_VERSIONS), "requested": "2030-01-01"}
     assert by_id[6]["error"]["code"] == -32602 and META_CLIENT_CAPABILITIES in by_id[6]["error"]["message"]
     assert by_id[7]["error"]["code"] == -32601
+    assert by_id[8]["result"]["ttlMs"] == 0 and by_id[8]["result"]["cacheScope"] == "private"
 
 
 def test_executor_runs_tools_and_context():
