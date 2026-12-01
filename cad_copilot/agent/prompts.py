@@ -24,6 +24,9 @@ an outer loop become holes.
 get_topology right before you use them instead of guessing.
 - Parametric intent matters: for dimensions the user may want to change later, use \
 set_parameters and set_expression.
+- Mass needs a material. Record it with set_material and get mass, centre of mass and inertia \
+from mass_properties (or pass it a material) instead of computing them yourself; tell the user \
+which material and density were used, including any assumed grade.
 
 # How to work
 - Understand the current state first (the <freecad_context> block in the user's message, \

@@ -174,6 +174,30 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
   finds fewer new cylindrical faces of the drill radius than holes, when a head breaks out of the face,
   or when holes overlap.
 
+### Materials and mass
+`tools/materials.py` holds the curated material table (with sources), name lookup, unit helpers and
+the code that reads and writes an object's material. `tools/material_tools.py` registers
+`set_material` and `mass_properties`. See [materials.md](materials.md) for the user-facing behaviour.
+
+- **Lookup order:** an exact FreeCAD library name, a generic name (recorded as an assumption), a table
+  name or alias, then a FreeCAD library name without its category or "Generic". Unknown names raise
+  `ToolError` with the closest matches. The FreeCAD library (`Materials.MaterialManager()`, 1.0+) is
+  read once per session and is simply absent on 0.21 and in unit tests.
+- **Storage:** FreeCAD 1.0+ only persists *library* materials in `ShapeMaterial` (by UUID); a custom
+  `Materials.Material` comes back as "Default" after reopening the file. So `ShapeMaterial` is used
+  only for library materials whose density matches the table, and everything else goes into the
+  `CopilotMaterial` / `CopilotDensity` properties, which take precedence when both exist.
+- **Which material applies:** the object's own, else its Body's (PartDesign features), its linked
+  object's (links) or its inputs' when they agree (fillet, cut Base, mirror, fuse, ...).
+- **Counting:** `Walk` turns a requested object into instances (root object + subname path + leaf):
+  containers recurse into visible children via `getSubObjects()`, links follow `LinkedObject` (each
+  element of a link array is a separate path). `Part.getShape(root, subname, transform=True)`
+  yields each instance's shape with link and App::Part placements applied; the root's own parent
+  placements are added on top.
+- **Maths:** per solid, `MatrixOfInertia` (unit density, mm^5, about the solid's centre of mass on the
+  global axes) is scaled by density to kg*mm^2; tensors are combined with the parallel-axis theorem
+  and diagonalised with a Jacobi solver in plain Python, so all of it is unit-tested without FreeCAD.
+
 ## Web app
 
 ```

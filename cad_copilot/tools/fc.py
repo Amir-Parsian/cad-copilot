@@ -19,6 +19,7 @@ import math
 import warnings
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .materials import object_material
 from .registry import Tool, ToolContext, ToolError
 
 TRANSACTION_PREFIX = "Copilot: "
@@ -249,6 +250,10 @@ class FreeCADContext(ToolContext):
                     d.update(self.shape_summary(shape))
             else:
                 d.update(self.shape_summary(shape))
+                if d.get("solids"):
+                    assigned = object_material(obj)
+                    if assigned is not None:
+                        d["material"] = assigned.name
         if detail and hasattr(obj, "Placement"):
             d["placement"] = self.describe_placement(obj.Placement)
         return d

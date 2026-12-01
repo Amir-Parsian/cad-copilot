@@ -48,6 +48,8 @@ def _fmt(ctx: FreeCADContext, value: Any, depth: int = 0) -> Any:
         return items
     if tname in ("Shape", "TopoShape"):
         return "<shape>"
+    if tname == "Material" and hasattr(value, "UUID"):  # FreeCAD 1.0+ ShapeMaterial
+        return getattr(value, "Name", "") or "<material>"
     text = str(value)
     return text if len(text) < 300 else text[:300] + "..."
 

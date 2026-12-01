@@ -2,8 +2,8 @@
 
 An AI copilot harness for [FreeCAD](https://www.freecad.org). Describe a part in plain language, and the
 copilot builds or changes it in your open document through FreeCAD tools. It sketches, extrudes,
-pockets, fillets, applies booleans, measures and exports. Every step is one undo step, and it can check
-its own work by measuring the geometry and looking at the 3D view.
+pockets, fillets, applies booleans, assigns materials, measures mass and exports. Every step is one
+undo step, and it can check its own work by measuring the geometry and looking at the 3D view.
 
 You choose the model. Any of these work through their HTTP APIs:
 
@@ -22,9 +22,11 @@ installing anything.
 
 - **Chat panel inside FreeCAD.** It docks beside the 3D view and streams the model's replies. Each tool
   call shows as a line you can click to expand, and Stop cancels mid-reply.
-- **37 CAD tools**:
+- **39 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
-    edges"), selection, measure, geometry check
+    edges"), selection, measure, geometry check, mass properties (mass, centre of mass, inertia)
+  - materials: a built-in table of common metals, plastics and woods, plus FreeCAD's own material
+    library on FreeCAD 1.0+, saved in the document
   - create: primitives, sketches with constraints, extrude/pad, pocket, revolve/groove, loft, sweep,
     PartDesign bodies
   - modify: booleans, fillet, chamfer, shell, linear/polar/mirror patterns, move/rotate, copy, delete
@@ -105,6 +107,8 @@ Type a request and press **Enter**. Some examples:
 - *"Fillet the selected edges with 1.5 mm."* (select edges in the 3D view first)
 - *"Make the wall thickness a parameter so I can change it later."*
 - *"What is the volume and mass of this part in aluminium?"*
+- *"Make the bracket 6082 aluminium and the bolts stainless, then give me the assembly's mass, centre
+  of mass and inertia."*
 - *"Export the body as STEP and STL to ~/exports."*
 
 Tips:
@@ -148,12 +152,22 @@ profile's `context_window`.
 
 ### What is sent to the model provider
 
-Your messages, a short summary of the active document (object names, types and sizes) and your
-selection, plus tool results (geometry data and, if used, screenshots). Your FCStd files are not
+Your messages, a short summary of the active document (object names, types, sizes and materials) and
+your selection, plus tool results (geometry data and, if used, screenshots). Your FCStd files are not
 uploaded. When a long conversation is summarized, its text goes to the model chosen under *Summarize with*
 (by default the one you are using). Switch off the document summary under **Behaviour** if you prefer. In the web app, uploaded
 files stay on the server running the app; the model provider sees the same kind of summaries plus the
 names of the project's files, the faces and edges you picked, and the images `capture_view` renders.
+
+## Materials and mass
+
+Ask the copilot to set a material ("make it 6061 aluminium", "PETG", "7850 kg/m³") and it is saved in
+the FCStd file. `mass_properties` then reports volume, mass, centre of mass, the inertia tensor about
+the centre of mass, principal moments and axes, and radii of gyration, with units in every key. It
+applies global placements and counts every link instance in an assembly. Generic names such as
+"aluminium" or "stainless steel" pick a typical grade, and the copilot says which. See
+[docs/materials.md](docs/materials.md) for the material table, its sources, name matching and how
+materials are stored on FreeCAD 0.21 and 1.0+.
 
 ## Web app: projects, uploads, 3D view and downloads
 
