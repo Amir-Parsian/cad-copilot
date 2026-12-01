@@ -22,7 +22,7 @@ installing anything.
 
 - **Chat panel inside FreeCAD.** It docks beside the 3D view and streams the model's replies. Each tool
   call shows as a line you can click to expand, and Stop cancels mid-reply.
-- **38 CAD tools**:
+- **39 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check, mass properties (mass, centre of mass, inertia)
   - materials: a built-in table of common metals, plastics and woods, plus FreeCAD's own material
@@ -30,9 +30,11 @@ installing anything.
   - create: primitives, sketches with constraints, extrude/pad, pocket, revolve/groove, loft, sweep,
     PartDesign bodies
   - modify: booleans, fillet, chamfer, shell, linear/polar/mirror patterns, move/rotate, copy, delete
+  - holes: clearance, tapped, counterbored and countersunk holes for metric screws (M1.6 to M24), with
+    sizes from ISO tables. See [docs/holes.md](docs/holes.md).
   - parametric: parameter spreadsheets and expressions
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
-  - view: screenshots for vision models
+  - view: screenshots for vision models (rendered on the server when FreeCAD runs without its GUI)
   - escape hatch: `run_python` (asks for your approval) and `inspect_api` for FreeCAD API lookup
 - **Works with both FreeCAD workflows.** Tools detect Part (CSG) versus PartDesign (Body and feature
   chain) and create the right feature type.
@@ -42,9 +44,14 @@ installing anything.
 - **Context-aware.** Each message carries a compact summary of the document and your current selection,
   so "fillet the selected edges by 2 mm" works.
 - **Multiple model profiles.** Switch models mid-conversation; the history converts between providers.
+- **Long conversations keep working.** When a conversation nears the model's context window, the copilot
+  trims old screenshots and tool results and then summarizes older turns, for the model only. The
+  transcript keeps everything. See [Long conversations](#long-conversations).
 - **Headless CLI** for scripting and batch generation with `freecadcmd`.
 - **Web app with projects.** Create a project, upload STEP, IGES, STL, OBJ or FreeCAD files, ask the
-  copilot to change them, and download the changed model as STEP, STL, FCStd and more.
+  copilot to change them, and download the changed model as STEP, STL, FCStd and more. The page shows
+  the model in a 3D view that follows every change, and you can pick faces and edges there to tell the
+  copilot what "these edges" are.
 
 ## Install
 
@@ -93,7 +100,8 @@ Type a request and press **Enter**. Some examples:
 
 - *"Make a 60 × 40 × 20 mm enclosure with 2 mm walls, open at the top, and 3 mm fillets on the outside
   vertical edges."*
-- *"Add four M3 mounting holes 5 mm from each corner of the base."*
+- *"Add four M3 mounting holes 5 mm from each corner of the base, counterbored for socket head screws."*
+- *"Add an M5 tapped hole, 10 mm deep, in the middle of the top face."*
 - *"Fillet the selected edges with 1.5 mm."* (select edges in the 3D view first)
 - *"Make the wall thickness a parameter so I can change it later."*
 - *"What is the volume and mass of this part in aluminium?"*
@@ -111,14 +119,43 @@ Tips:
 - **Behaviour → Custom instructions** adds house rules to the system prompt, for example *"Always use
   PartDesign. Default fillet 0.5 mm."*
 - From the **☰** menu you can export a transcript to Markdown, or save and load conversations as JSON.
+  **☰ → Compact conversation** summarizes the conversation so far for the model; see
+  [Long conversations](#long-conversations).
+
+### Long conversations
+
+Every request sends the conversation to the model, and models have a limit on how much they can read at
+once (the *context window*). When a request would use more than 70% of it (after leaving room for the
+reply), the copilot compacts the conversation, cheapest step first:
+
+1. it replaces screenshots in tool results older than the last 6 turns with a short note;
+2. it drops the document summaries (`<freecad_context>`) from all but your latest message;
+3. it shortens long tool results older than the last 6 turns to their start and end;
+4. if that is not enough, it asks the model (one extra request without tools) to summarize the older turns
+   into a note: goal, objects and their roles, decisions and parameters, your preferences and open issues.
+
+Only what is sent to the model changes. The panel, the web page, exported transcripts and saved
+conversations keep the whole history, and a saved conversation remembers its compaction. Compaction
+happens in steps, not on every request, so prompt caching keeps working between them. If the provider
+still answers that the conversation is too long, the copilot compacts harder and retries once.
+
+Settings (**☰ → Settings… → Behaviour**): turn automatic compaction off, change how many recent turns stay
+verbatim and the share of the context window that triggers it, and pick a cheaper model for the summaries
+(*Summarize with*). Each profile has a **Context window** field: *Automatic* uses the known size for the
+model (or 128k tokens, adjusted when a provider reports its real limit). Set a smaller value to compact
+earlier and keep each request cheaper; for local models, set it to the server's context length (for
+example Ollama's `num_ctx`). The web app reads the same settings from `config.json`: `context_management`,
+`keep_recent_turns`, `compact_threshold` (0.7 = 70%), `summary_profile` (a profile name or id) and each
+profile's `context_window`.
 
 ### What is sent to the model provider
 
 Your messages, a short summary of the active document (object names, types, sizes and materials) and
 your selection, plus tool results (geometry data and, if used, screenshots). Your FCStd files are not
-uploaded. Switch off the document summary under **Behaviour** if you prefer. In the web app, uploaded
+uploaded. When a long conversation is summarized, its text goes to the model chosen under *Summarize with*
+(by default the one you are using). Switch off the document summary under **Behaviour** if you prefer. In the web app, uploaded
 files stay on the server running the app; the model provider sees the same kind of summaries plus the
-names of the project's files.
+names of the project's files, the faces and edges you picked, and the images `capture_view` renders.
 
 ## Materials and mass
 
@@ -130,7 +167,7 @@ applies global placements and counts every link instance in an assembly. Generic
 [docs/materials.md](docs/materials.md) for the material table, its sources, name matching and how
 materials are stored on FreeCAD 0.21 and 1.0+.
 
-## Web app: projects, uploads and downloads
+## Web app: projects, uploads, 3D view and downloads
 
 The web app runs the copilot on a server (your own computer by default) and gives you a browser page
 to work in:
@@ -139,7 +176,17 @@ to work in:
 2. **Upload CAD files.** Use the button, or drag files onto the page. STEP, IGES, BREP, STL, OBJ, 3MF,
    PLY and FreeCAD `.FCStd` files are added to the project's model straight away, so you can ask about
    them ("what is the wall thickness?") or change them ("add four M5 holes 8 mm from the corners").
-3. **Download the changed model** with **Download**. The default is the format you uploaded, saved
+3. **Look at it in the 3D view** next to the chat. Drag to orbit, right-drag (or Ctrl+drag) to pan,
+   scroll to zoom; **Fit** and the standard views (Iso, Front, Top, Right, Back, Bottom, Left, or the
+   keys 0 to 6 and F, as in FreeCAD) are in the view's toolbar. **Edges** shows or hides the edges, and
+   **Objects** hides objects in the view only (the model and downloads don't change). The view updates
+   while the copilot works and after uploads and **Undo turn**; what changed is tinted for a moment.
+   **⟩** hides the view; the slim **3D view** bar brings it back.
+4. **Pick faces and edges.** Click a face or edge to select it, Shift+click to add more, Esc to clear.
+   The selection shows above the message box (for example `bracket: Face6, Edge3`) and is sent with
+   your next message, so *"fillet these edges by 1 mm"* or *"what is the area of this face?"* works.
+   After the copilot changes an object, its face and edge names can change, so its selection is cleared.
+5. **Download the changed model** with **Download**. The default is the format you uploaded, saved
    under the uploaded file's name (`bracket.step` comes back as `bracket.step`). The ▾ menu offers STEP,
    IGES, BREP, STL, OBJ, 3MF, PLY and FreeCAD. Files the copilot exports appear in the project's file
    list for download too.
@@ -169,8 +216,17 @@ How it behaves:
   project folder, and a restarted server continues where you left off. You can reload the page or close
   it mid-turn; the copilot keeps working and the page picks the turn up again.
 - **Undo turn** reverts the copilot's last request. **Stop** cancels the current one.
+- Long conversations are compacted for the model automatically (see
+  [Long conversations](#long-conversations)); **⋯ → Compact conversation** does it on request.
 - When the copilot wants to run Python, the page asks you first (**Run**, **Always allow in this chat**,
   **Don't run**).
+- With a vision model, the copilot checks its work with `capture_view`: FreeCAD has no 3D view on the
+  server, so the picture is rendered there from the model's triangles (shaded faces and edges, like
+  FreeCAD). The "current" view is the camera of your 3D view when you sent the message. `set_view`
+  turns your 3D view, and colours from `set_appearance` show in it.
+- Very large models (over 2 million triangles at normal quality) are shown with a coarser
+  tessellation; the view says so. Colours saved by FreeCAD's desktop app come along when you upload an
+  FCStd file; STEP colours are not read, so those parts get colours from a palette.
 - The copilot's file tools only reach the project's folder, and it cannot switch to other documents.
 - STEP, IGES and BREP can't hold meshes. If the model has meshes (from STL uploads, for example), those
   downloads leave them out and the page says so. Download STL, OBJ or 3MF to include them, or ask the
@@ -199,25 +255,29 @@ CAD_COPILOT_ARGS='chat --prompt "a 30 mm cube with a 10 mm through hole on top" 
 FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat --profile Ollama
 ```
 
-Interactive commands: `/new`, `/undo`, `/usage`, `/save file.FCStd`, `/export file.md|file.json`, `/quit`.
+Interactive commands: `/new`, `/undo`, `/compact` (summarize the conversation so far for the model), `/usage`
+(tokens used and the size of the conversation), `/save file.FCStd`, `/export file.md|file.json`, `/quit`.
 `--yes` auto-approves `run_python`. `--resume conversation.json` continues a saved chat.
-`serve` starts the [web app](#web-app-projects-uploads-and-downloads).
+Without the GUI, `capture_view` renders the model in software, so vision models can check their work
+here too. `serve` starts the [web app](#web-app-projects-uploads-3d-view-and-downloads).
 
 ## Architecture
 
 ```
 cad_copilot/
   llm/        provider-neutral messages + adapters (anthropic, openai_compat, gemini), stdlib HTTP/SSE
-  tools/      registry + schema validation, FreeCAD context (transactions/rollback), tool modules
-  agent/      agent loop, system prompt, <freecad_context> builder, session save/load
+  tools/      registry + schema validation, FreeCAD context (transactions/rollback), tool modules,
+              standards.py (metric screw and hole size tables)
+  agent/      agent loop, context compaction, system prompt, <freecad_context> builder, session save/load
   gui/        Qt dock panel, settings dialog, main-thread executor, FreeCAD commands
-  web/        web app: project store, FreeCAD worker + chat turns, HTTP/SSE server, browser UI
+  scene/      the model as triangles (tessellation with face/edge names), colours, software renderer + PNG
+  web/        web app: project store, FreeCAD worker + chat turns, HTTP/SSE server, browser UI + WebGL viewer
   cli.py      headless runner and `serve`
 InitGui.py    FreeCAD add-on entry point
 ```
 
-See [docs/architecture.md](docs/architecture.md) for the design (threading, history replay,
-transactions) and how to add tools or providers.
+See [docs/architecture.md](docs/architecture.md) for the design (threading, history replay, context
+compaction, transactions) and how to add tools or providers.
 
 ## Development
 

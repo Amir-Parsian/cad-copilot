@@ -28,8 +28,10 @@ class Scripted(Provider):
     def __init__(self):
         super().__init__(ProviderConfig(kind="fake", model="fake"))
         self.script = []
+        self.requests = []
 
     def generate(self, request, on_event=None, cancel=None):
+        self.requests.append(list(request.messages))
         step = self.script.pop(0)
         if isinstance(step, str):
             return ChatResponse(Message("assistant", [TextBlock(step)]), STOP_END)
@@ -226,3 +228,44 @@ def test_materials_survive_a_server_restart(web, plate_step):
     assert abs(result["mass_g"] - plate_g) < 1e-6
     rt = fresh._runtimes[pid]
     assert "[Aluminium 6061-T6]" in fresh.in_project(rt, lambda: fresh.backend.describe(rt.ctx))
+
+
+def test_mesh_selection_and_fillet_of_picked_edges(web, plate_step):
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Plate")["id"]
+    empty = svc.mesh(pid)
+    assert json.loads(empty.body)["objects"] == []
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    mesh = svc.mesh(pid)
+    data = json.loads(mesh.body)
+    (obj,) = data["objects"]
+    assert obj["label"] == "plate" and obj["faces"] == 6 and obj["edges"] == 12 and obj["kind"] == "shape"
+    assert svc.mesh(pid) is mesh and mesh.gzipped()  # cached until the model changes
+    name = obj["name"]
+
+    # picked elements are checked against the model
+    for bad in ([{"object": name, "elements": ["Edge13"]}], [{"object": "Nope", "elements": []}]):
+        try:
+            svc.start_turn(pid, "fillet", bad)
+            raise AssertionError("accepted %r" % bad)
+        except StoreError as exc:
+            assert exc.status == 409
+
+    provider.script = [[ToolCall("f", "get_selection", {}),
+                        ToolCall("g", "fillet", {"object": name, "radius": 1, "edges": ["Edge1", "Edge3"]})], "Done."]
+    turn = svc.turn(pid, svc.start_turn(pid, "fillet these edges by 1 mm",
+                                         [{"object": name, "elements": ["Edge1", "Edge3"]}],
+                                         {"direction": [1, -1, 1], "up": [0, 0, 1]}))
+    worker.run(until=lambda: turn.done)
+    context = provider.requests[0][-1].content[0].text
+    assert 'User selection: %s "plate": Edge1, Edge3' % name in context
+    ends = [e for e in turn.events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok", "ok"], ends
+    assert json.loads(ends[0]["result"])["selection"][0]["elements"] == ["Edge1", "Edge3"]
+    changed = svc.mesh(pid)
+    assert changed.etag != mesh.etag
+    names = [o["name"] for o in json.loads(changed.body)["objects"]]
+    assert name not in names and len(names) == 1  # the fillet replaced the plate in the view
+    assert volume_of(svc.export_model(pid, "brep")[0]) < BOX_VOLUME - 1
+    assert svc.undo_turn(pid) == 1
+    assert svc.mesh(pid).etag != changed.etag
