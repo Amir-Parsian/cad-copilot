@@ -20,11 +20,12 @@ def _resolve(ctx: FreeCADContext, ref: str):
                 obj_name, sub = head, tail
                 break
     obj = ctx.get_shape_obj(obj_name)
+    shape = ctx.shape_of(obj)
     if sub is None:
-        return obj, obj.Shape, None
+        return obj, shape, None
     norm = sub[0].upper() + sub[1:]
     try:
-        return obj, obj.Shape.getElement(norm), norm
+        return obj, shape.getElement(norm), norm
     except Exception:
         raise ToolError("%s has no element %s" % (obj.Name, sub))
 

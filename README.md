@@ -22,13 +22,15 @@ installing anything.
 
 - **Chat panel inside FreeCAD.** It docks beside the 3D view and streams the model's replies. Each tool
   call shows as a line you can click to expand, and Stop cancels mid-reply.
-- **36 CAD tools**:
+- **41 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check
   - create: primitives, sketches with constraints, extrude/pad, pocket, revolve/groove, loft, sweep,
     PartDesign bodies
   - modify: booleans, fillet, chamfer, shell, linear/polar/mirror patterns, move/rotate, copy, delete
   - parametric: parameter spreadsheets and expressions
+  - assemblies: add parts as links, mate them with joints (FreeCAD's Assembly workbench), check for
+    collisions and clearances, bill of materials
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
   - view: screenshots for vision models
   - escape hatch: `run_python` (asks for your approval) and `inspect_api` for FreeCAD API lookup
@@ -65,7 +67,7 @@ git clone https://github.com/Amir-Parsian/cad-copilot ~/.local/share/FreeCAD/Mod
 | Windows | `%APPDATA%\FreeCAD\Mod\` |
 
 If you're unsure, run `App.getUserAppDataDir()` in FreeCAD's Python console to see the base folder. Requires
-FreeCAD 0.21 or newer (1.0+ recommended).
+FreeCAD 0.21 or newer (1.0+ recommended; assembly joints need 1.0+).
 
 ## Set up a model
 
@@ -95,6 +97,9 @@ Type a request and press **Enter**. Some examples:
 - *"Fillet the selected edges with 1.5 mm."* (select edges in the 3D view first)
 - *"Make the wall thickness a parameter so I can change it later."*
 - *"What is the volume and mass of this part in aluminium?"*
+- *"Assemble the housing, bearing and shaft: bearing flush in the housing bore, shaft through the
+  bearing. Then check for collisions and write a bill of materials to bom.csv."* (see
+  [Assemblies](docs/assemblies.md))
 - *"Export the body as STEP and STL to ~/exports."*
 
 Tips:
@@ -158,6 +163,8 @@ How it behaves:
 - When the copilot wants to run Python, the page asks you first (**Run**, **Always allow in this chat**,
   **Don't run**).
 - The copilot's file tools only reach the project's folder, and it cannot switch to other documents.
+- Assemblies download with their structure: in STEP each part is a component, and repeated parts are
+  instances of one shape. Bills of materials the copilot writes appear in the file list.
 - STEP, IGES and BREP can't hold meshes. If the model has meshes (from STL uploads, for example), those
   downloads leave them out and the page says so. Download STL, OBJ or 3MF to include them, or ask the
   copilot to convert them to solids.

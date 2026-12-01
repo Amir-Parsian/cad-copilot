@@ -6,12 +6,14 @@ import math
 import os
 from typing import Any, Dict, List
 
-from .fc import FreeCADContext, global_placement
+from .fc import FreeCADContext, global_placement, in_container
 from .registry import ToolError, ToolRegistry, array, boolean, num, string
 
 MESH_FORMATS = {".stl", ".obj", ".ply", ".off", ".amf", ".3mf", ".smf"}
 CAD_FORMATS = {".step", ".stp", ".iges", ".igs", ".brep", ".brp"}
 GENERIC_STEP_LABEL = "Open CASCADE STEP translator"
+# Containers and links: exported with their structure (STEP) or as one placed compound (other formats).
+GROUP_TYPES = ("App::Part", "Assembly::AssemblyObject", "App::Link", "App::LinkGroup")
 
 
 def resolve_path(ctx: FreeCADContext, path: str) -> str:
@@ -59,17 +61,23 @@ def exportable_objects(ctx: FreeCADContext, mesh_format: bool = False) -> List[A
     """The visible top-level objects that make up the model.
 
     Solids first; if there are none, visible shapes with faces (surface models).
-    Mesh objects are included when exporting to a mesh format.
+    Mesh objects are included when exporting to a mesh format. Assemblies, App::Part
+    containers and links count as one object each; the parts inside them are not listed.
     """
     doc = ctx.active_doc()
     top = [
         o for o in doc.Objects
-        if getattr(o, "Visibility", True) and not o.TypeId.startswith(("Sketcher::", "App::"))
+        if getattr(o, "Visibility", True)
+        and (not o.TypeId.startswith(("Sketcher::", "App::")) or o.TypeId in GROUP_TYPES)
         and (ctx.body_of(o) is None or o.TypeId == "PartDesign::Body")
+        and not in_container(o)
     ]
 
     def shape(o):
-        s = getattr(o, "Shape", None)
+        try:
+            s = export_shape(o)
+        except Exception:
+            return None
         return s if s is not None and not s.isNull() else None
 
     objs = [o for o in top if shape(o) is not None and shape(o).Solids]
@@ -99,7 +107,7 @@ def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_defle
         try:
             import Import  # type: ignore
 
-            Import.export(objs, path)
+            _export_structured(ctx, Import.export, objs, path)
         except Exception:
             import Part  # type: ignore
 
@@ -107,7 +115,7 @@ def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_defle
     elif ext in (".brep", ".brp"):
         import Part  # type: ignore
 
-        shapes = [o.Shape for o in objs]
+        shapes = [export_shape(o) for o in objs]
         (shapes[0] if len(shapes) == 1 else Part.makeCompound(shapes)).exportBrep(path)
     else:
         import MeshPart  # type: ignore
@@ -117,11 +125,14 @@ def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_defle
             if o.TypeId.startswith("Mesh::"):
                 m = o.Mesh.copy()  # already in global coordinates
             else:
-                shape = o.Shape.copy()
-                try:
-                    shape.Placement = global_placement(o)
-                except Exception:
-                    pass
+                if o.TypeId in GROUP_TYPES:
+                    shape = export_shape(o)  # its parts, placed
+                else:
+                    shape = o.Shape.copy()
+                    try:
+                        shape.Placement = global_placement(o)
+                    except Exception:
+                        pass
                 m = MeshPart.meshFromShape(
                     Shape=shape,
                     LinearDeflection=float(linear_deflection),
@@ -134,6 +145,54 @@ def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_defle
                 mesh.addMesh(m)
         mesh.write(path)
     return os.path.getsize(path) if os.path.exists(path) else 0
+
+
+def export_shape(obj):
+    """The shape an object contributes to an export, in document coordinates (for a top-level object).
+    Containers and links give a compound of their visible parts, each in place."""
+    if obj.TypeId in GROUP_TYPES:
+        import Part  # type: ignore
+
+        return Part.getShape(obj)
+    return getattr(obj, "Shape", None)
+
+
+def _export_structured(ctx: FreeCADContext, write, objs: List[Any], path: str) -> None:
+    """STEP/IGES export that keeps assemblies' structure (Import.export writes the hierarchy, with
+    shared parts as instances).
+
+    STEP readers ignore the placement of a top-level product, so an assembly that was moved as a
+    whole would come back at the origin. Such containers are exported inside a temporary App::Part
+    that carries the placement; the temporary objects are removed again.
+    """
+    doc = ctx.active_doc()
+    moved = [o for o in objs if o.TypeId in GROUP_TYPES and o.TypeId != "App::Link"
+             and not o.Placement.isIdentity()]
+    if not moved or getattr(doc, "HasPendingTransaction", False):
+        write(objs, path)
+        return
+    temp: List[str] = []
+    doc.openTransaction("Copilot: export")
+    try:
+        out = []
+        for o in objs:
+            if o not in moved:
+                out.append(o)
+                continue
+            wrapper = doc.addObject("App::Part", "CopilotExport")
+            temp.append(wrapper.Name)
+            wrapper.Label = o.Label
+            link = wrapper.newObject("App::Link", "CopilotExportLink")
+            temp.append(link.Name)
+            link.LinkedObject = o
+            link.Placement = o.Placement
+            out.append(wrapper)
+        write(out, path)
+    finally:
+        doc.abortTransaction()
+        for name in reversed(temp):  # if the document keeps no undo information
+            if doc.getObject(name) is not None:
+                doc.removeObject(name)
 
 
 def import_path(ctx: FreeCADContext, path: str) -> Dict[str, Any]:

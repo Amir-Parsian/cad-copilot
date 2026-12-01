@@ -4,6 +4,7 @@ FreeCAD runs on the test's main thread (as it does in ``cad-copilot serve``); ch
 own threads and the test pumps the FreeCAD job queue until a turn is done.
 """
 
+import json
 import math
 import os
 import zipfile
@@ -199,3 +200,55 @@ def test_mesh_and_freecad_uploads(web, tmp_path, App):
         fh.write("this is not STEP")
     res = upload(svc, pid, bad)
     assert res["file"] == "broken.step" and (res["import_error"] or res["imported"]["count"] == 0)
+
+
+def test_assembly_download_keeps_every_part_in_place(web, plate_step, tmp_path, App):
+    import Import
+    import Mesh
+    import Part
+
+    from cad_copilot.tools.fc import global_shape
+
+    svc, worker, provider, _ = web
+    pin_step = str(tmp_path / "pin.step")
+    Part.makeCylinder(3, 20).exportStep(pin_step)
+    pid = svc.create_project("Fixture")["id"]
+    plate = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    pin = upload(svc, pid, pin_step)["imported"]["objects"][0]
+    provider.script = [
+        [ToolCall("a", "create_assembly", {"label": "Fixture"})],
+        [ToolCall("b", "add_part", {"source": plate}),
+         ToolCall("c", "add_part", {"source": pin, "position": [10, 15, 10]}),
+         ToolCall("d", "add_part", {"source": pin, "position": [30, 15, 10]})],
+        [ToolCall("e", "check_interference", {}), ToolCall("f", "bill_of_materials", {"path": "bom.csv"})],
+        "Two pins on the plate.",
+    ]
+    events = chat(svc, worker, pid, "Put two pins on the plate")
+    ends = [e for e in events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok"] * 6, [e["result"] for e in ends]
+    assert json.loads(ends[4]["result"])["interferences"] == 0
+    files = {f["name"]: f for f in events[-1]["files"]}
+    assert files["bom.csv"]["source"] == "copilot"
+    with open(svc.file_path(pid, "bom.csv")) as fh:
+        assert "pin" in fh.read()
+
+    path, name, omitted = svc.export_model(pid, "step")
+    assert name == "plate.step" and omitted == []
+    expected = sorted([[0, 0, 0, 40, 30, 10], [7, 12, 10, 13, 18, 30], [27, 12, 10, 33, 18, 30]])
+    other = App.newDocument("Download")
+    try:
+        Import.insert(path, other.Name)
+        other.recompute()
+        boxes = []
+        for o in other.Objects:
+            if o.TypeId == "Part::Feature":
+                bb = global_shape(o).BoundBox  # placed by its container(s)
+                boxes.append([round(v, 6) for v in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)])
+        assert sorted(boxes) == expected
+        assert any(o.TypeId == "App::Part" for o in other.Objects)  # the assembly's structure
+    finally:
+        App.closeDocument(other.Name)
+    path = svc.export_model(pid, "stl")[0]
+    bb = Mesh.Mesh(path).BoundBox
+    assert [round(v, 3) for v in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)] == [0, 0, 0, 40, 30, 30]
+

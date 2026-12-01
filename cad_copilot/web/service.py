@@ -45,10 +45,10 @@ You are running in the CAD Copilot web app, on a server without a 3D view. The a
 the project's model. It is saved automatically after every turn, and the user downloads it from \
 the web page in the format they choose (STEP, STL, FCStd, ...), so never save, open or switch \
 documents yourself. Files the user uploads are imported into the model and kept in the project \
-folder; they are listed under "Project files" in <freecad_context>. import_file and export_file \
-take paths relative to that folder (for example "bracket.step" or "exports/bracket.stl"), and \
-files you export there appear in the user's file list for download. Keep the user's imported \
-geometry unless they ask you to replace it.
+folder; they are listed under "Project files" in <freecad_context>. import_file, export_file, \
+add_part and bill_of_materials take paths relative to that folder (for example "bracket.step" or \
+"exports/bracket.stl"), and files you write there appear in the user's file list for download. \
+Keep the user's imported geometry unless they ask you to replace it.
 """
 
 # (id, label, extension) of the formats the model can be downloaded in

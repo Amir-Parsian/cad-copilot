@@ -137,9 +137,44 @@ def verify(panel, doc):
         n = panel.agent.ctx.undo_turn()
         doc.recompute()
         check("undo_turn", n == 1 and not doc.getObjectsByLabel("Shaft"), n)
+        assembly(panel.agent.ctx, doc)
         finish(True)
     except Exception:
         finish(False, traceback.format_exc())
+
+
+def assembly(ctx, doc):
+    """Assembly tools in the GUI: joints get their view providers, render, and undo cleanly."""
+    from cad_copilot.llm.types import ToolCall
+    from cad_copilot.tools import build_registry
+
+    state["phase"] = "assembly"
+    reg = build_registry()
+
+    def run(name, **args):
+        res = reg.execute(ToolCall(name, name, args), ctx)
+        check("assembly_" + name, not res.is_error, res.text)
+        return res
+
+    ctx.begin_turn()
+    run("create_primitive", kind="box", length=20, width=20, height=10, label="Base")
+    run("create_primitive", kind="box", length=10, width=10, height=10, position=[40, 0, 0], label="Block")
+    if not json.loads(run("create_assembly", label="Rig").text)["solver"]:
+        return  # no Assembly workbench in this FreeCAD
+    base = json.loads(run("add_part", source="Base").text)["added"]["name"]
+    block = json.loads(run("add_part", source="Block").text)["added"]["name"]
+    joint = json.loads(run("add_joint", type="fixed", a=base + ":Face6", b=block + ":Face5", orientation="opposed").text)
+    vobj = getattr(doc.getObject(joint["joint"]), "ViewObject", None)
+    check("joint_view_provider", vobj is not None and getattr(vobj, "Proxy", None) is not None, joint)
+    check("block_on_base", abs(doc.getObject(block).Placement.Base.z - 10) < 1e-6, doc.getObject(block).Placement)
+    shot = run("capture_view", view="iso", width=480, height=360)
+    check("assembly_image", len(shot.content) > 1, shot.text)
+    n = ctx.undo_turn()
+    doc.recompute()
+    check("assembly_undo_turn", not doc.getObjectsByLabel("Rig") and not doc.getObjectsByLabel("Base"), n)
+    run("create_primitive", kind="sphere", radius=5, label="After")  # a new step after undoing links
+    doc.recompute()
+    check("after_undo", bool(doc.getObjectsByLabel("After")))
 
 
 QtCore.QTimer.singleShot(120000, lambda: finish(False, "global timeout in phase %s" % state["phase"]))
