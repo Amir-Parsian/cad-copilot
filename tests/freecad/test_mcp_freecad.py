@@ -119,6 +119,12 @@ def test_headless_mcp_session(tmp_path):
         assert not err, text
         assert (root / "plate.step").stat().st_size > 0 and not (tmp_path / "outside.step").exists()
 
+        # headless capture_view renders in software and comes back as MCP image content
+        shot = client.request("tools/call", {"name": "capture_view", "arguments": {"width": 320, "height": 256}})
+        images = [c for c in shot["result"]["content"] if c["type"] == "image"]
+        assert not shot["result"]["isError"] and images and images[0]["mimeType"] == "image/png", shot
+        assert images[0]["data"].startswith("iVBOR")  # base64 of the PNG signature
+
         reply = client.request("tools/call", {"name": "run_python", "arguments": {"code": "1"}})
         assert reply["error"]["code"] == -32602 and "--allow-python" in reply["error"]["message"]
 

@@ -56,11 +56,12 @@ CACHEABLE = {"server/discover": LIST_TTL_MS, "tools/list": LIST_TTL_MS, "resourc
              "resources/templates/list": LIST_TTL_MS, "prompts/list": LIST_TTL_MS, "resources/read": 0}
 WEBSITE = "https://github.com/Amir-Parsian/cad-copilot"
 
-# Tools without ``mutates`` (no undo transaction) that still change the document, the view or files.
-CHANGES_STATE = frozenset({"manage_document", "set_appearance", "set_view", "undo", "export_file"})
-# Tools that can destroy work: deleting objects, arbitrary code, and overwriting files
-# (export_file with overwrite=true, manage_document save_as).
-DESTRUCTIVE = frozenset({"delete_objects", "run_python", "export_file", "manage_document"})
+# Tools without ``mutates`` (no undo transaction) that still change the document or the view. Tools with
+# an ``overwrite`` parameter (export_file, export_2d, export_drawing, ...) write files: see writes_files().
+CHANGES_STATE = frozenset({"manage_document", "set_appearance", "set_view", "undo"})
+# Tools that can destroy work: deleting objects, arbitrary code, and saving over files (manage_document
+# save_as). File writers with an ``overwrite`` parameter count too: they replace files when it is true.
+DESTRUCTIVE = frozenset({"delete_objects", "run_python", "manage_document"})
 _TITLE_WORDS = {"api": "API", "python": "Python"}
 
 
@@ -94,6 +95,16 @@ def dumps(message: Any) -> str:
 def tool_title(name: str) -> str:
     words = [_TITLE_WORDS.get(w, w) for w in name.split("_")]
     return " ".join(words)[:1].upper() + " ".join(words)[1:]
+
+
+def writes_files(tool: Tool) -> bool:
+    """Export tools (and any future ones) take ``overwrite`` to replace an existing file."""
+    return "overwrite" in (tool.parameters.get("properties") or {})
+
+
+def view_available(ctx: ToolContext) -> bool:
+    """Whether tools that need a 3D view can run (the registry's and the agent's rule)."""
+    return bool(getattr(ctx, "view_available", ctx.gui_available))
 
 
 def content_block(block: Any) -> Dict[str, Any]:
@@ -153,7 +164,7 @@ class McpServer:
     def tools(self) -> List[Tool]:
         """The tools clients see: the agent's set for this context, minus risky ones unless allowed."""
         out = []
-        for spec in self.registry.specs(gui_available=self.ctx.gui_available):
+        for spec in self.registry.specs(gui_available=view_available(self.ctx)):
             tool = self.registry.get(spec.name)
             if tool is not None and (self.allow_risky or not tool.risky):
                 out.append(tool)
@@ -169,10 +180,10 @@ class McpServer:
 
     @staticmethod
     def tool_entry(tool: Tool) -> Dict[str, Any]:
-        read_only = not tool.mutates and tool.name not in CHANGES_STATE
+        read_only = not tool.mutates and tool.name not in CHANGES_STATE and not writes_files(tool)
         annotations: Dict[str, Any] = {"title": tool_title(tool.name), "readOnlyHint": read_only}
         if not read_only:
-            annotations["destructiveHint"] = tool.risky or tool.name in DESTRUCTIVE
+            annotations["destructiveHint"] = tool.risky or tool.name in DESTRUCTIVE or writes_files(tool)
         annotations["openWorldHint"] = tool.risky  # the others only touch the document and local files
         return {
             "name": tool.name,
@@ -315,8 +326,8 @@ class McpServer:
         tool = self.registry.get(name)
         if tool is None:
             return ""
-        if tool.requires_gui and not self.ctx.gui_available:
-            return " (it needs the FreeCAD GUI; use 'cad-copilot mcp --connect' to drive a running FreeCAD)"
+        if tool.requires_gui and not view_available(self.ctx):
+            return " (it needs the FreeCAD GUI's 3D view; use 'cad-copilot mcp --connect' to drive a running FreeCAD)"
         if tool.risky and not self.allow_risky:
             return " (it is turned off: %s)" % self.risky_hint
         return ""
@@ -394,7 +405,7 @@ def server_instructions(freecad_version: str = "", gui: bool = False, root: Opti
         % (" " + freecad_version if freecad_version else "", where)
     )
     if root:
-        text += " import_file and export_file take paths relative to %s and cannot leave that folder." % root
+        text += " File tools take paths relative to %s and cannot leave that folder." % root
     return text
 
 
@@ -409,7 +420,7 @@ def copilot_prompt(freecad_version: str = "", custom_instructions: str = "", gui
     if not gui:
         env += " FreeCAD runs headless here, so there is no 3D view to capture."
     if root:
-        env += " import_file and export_file take paths relative to %s and cannot leave that folder." % root
+        env += " File tools take paths relative to %s and cannot leave that folder." % root
     return build_system_prompt(freecad_version, custom_instructions, environment=env)
 
 

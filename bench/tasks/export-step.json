@@ -1,0 +1,13 @@
+{
+  "id": "export-step",
+  "category": "export",
+  "start": null,
+  "turns": [
+    "Make a 30 mm cube and export it as a STEP file named cube.step."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "volume", "value": 27000},
+    {"type": "file_exported", "path": "cube.step", "format": "step", "checks": [{"type": "solids", "equals": 1}, {"type": "valid"}, {"type": "bbox", "size": [30, 30, 30]}, {"type": "volume", "value": 27000}]}
+  ]
+}

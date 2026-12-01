@@ -10,9 +10,10 @@ at FreeCAD's lib directory:
 
     FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat
 
-The web app (projects, CAD uploads and downloads) also needs FreeCAD:
+The web app (projects, CAD uploads and downloads) and the benchmark also need FreeCAD:
 
     CAD_COPILOT_ARGS='serve --open' freecadcmd -c "import cad_copilot.cli as c; c.main()"
+    CAD_COPILOT_ARGS='bench --profile anthropic --profile openai' freecadcmd -c "..."
 
 So does the MCP server, which MCP clients (Claude Desktop, Claude Code, ...) start themselves:
 
@@ -55,6 +56,10 @@ def find_freecad() -> bool:
     except ImportError:
         pass
     candidates = [os.environ.get("FREECAD_LIB", ""), os.environ.get("FREECAD_PATH", "")] + _COMMON_LIB_DIRS
+    # conda / conda-forge installs keep FreeCAD.so next to the interpreter's own libraries
+    for prefix in (os.environ.get("CONDA_PREFIX", ""), sys.prefix):
+        if prefix:
+            candidates += [os.path.join(prefix, "lib"), os.path.join(prefix, "Library", "bin")]
     candidates += glob.glob("/usr/lib/freecad*/lib") + glob.glob(os.path.expanduser("~/squashfs-root/usr/lib"))
     for d in candidates:
         if d and os.path.isdir(d) and d not in sys.path:
@@ -110,6 +115,14 @@ class Printer:
                 text = text[: limit - 3] + "..."
             mark = self.c("31", "x") if res.is_error else self.c("32", "ok")
             print("    %s %s %s" % (mark, self.c("2", "(%.1fs)" % d.get("duration", 0)), text))
+        elif k == "status" and d.get("state") == "compacting":
+            self._end_text()
+            print(self.c("2", "  (compacting the conversation...)"))
+        elif k == "compacted":
+            from .agent.compaction import describe
+
+            self._end_text()
+            print(self.c("2", "  " + describe(d)))
         elif k == "retry":
             self._end_text()
             print(self.c("33", "  (retrying: %s)" % d["message"]))
@@ -198,7 +211,7 @@ def cmd_chat(args) -> int:
         return 2
     import FreeCAD  # type: ignore
 
-    from .agent.session import messages_from_json, messages_to_json, transcript_markdown
+    from .agent.session import agent_to_json, load_agent, transcript_markdown
     from .copilot import create_agent
     from .llm.http import CancelToken
 
@@ -220,7 +233,7 @@ def cmd_chat(args) -> int:
     agent = create_agent(settings, profile, gui=False, approver=cli_approver(args.yes))
     if args.resume:
         with open(args.resume, "r", encoding="utf-8") as fh:
-            agent.messages = messages_from_json(fh.read())
+            load_agent(agent, fh.read())
     printer = Printer(args.verbose)
 
     def run(text: str) -> Any:
@@ -258,24 +271,34 @@ def cmd_chat(args) -> int:
                 if cmd in ("/quit", "/exit"):
                     break
                 elif cmd == "/help":
-                    print("/new  /undo  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
+                    print("/new  /undo  /compact  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
                 elif cmd == "/new":
                     agent.reset()
                     print("(new conversation)")
                 elif cmd == "/undo":
                     n = agent.ctx.undo_turn()
                     print("(undid %d step(s) of the last turn)" % n)
+                elif cmd == "/compact":
+                    cancel = CancelToken()
+                    try:
+                        agent.compact(on_event=printer, cancel=cancel)
+                    except KeyboardInterrupt:
+                        cancel.cancel()
+                        print("\n(interrupted)")
                 elif cmd == "/usage":
                     u = agent.usage
                     print("input %d (+%d cached, %d cache writes), output %d" % (
                         u.input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens))
+                    size, window = agent.context_estimate()
+                    print("context: about %d of %d tokens%s" % (
+                        size, window, " (compacted)" if not agent.checkpoint.empty else ""))
                 elif cmd == "/save" and rest:
                     FreeCAD.ActiveDocument.saveAs(os.path.abspath(rest.strip()))
                     print("Saved %s" % FreeCAD.ActiveDocument.FileName)
                 elif cmd == "/export" and rest:
                     path = rest.strip()
                     with open(path, "w", encoding="utf-8") as fh:
-                        fh.write(messages_to_json(agent.messages) if path.endswith(".json") else transcript_markdown(agent.messages))
+                        fh.write(agent_to_json(agent) if path.endswith(".json") else transcript_markdown(agent.messages))
                     print("Wrote %s" % path)
                 else:
                     print("unknown command; /help")
@@ -293,6 +316,74 @@ def cmd_serve(args) -> int:
 
     return serve(host=args.host, port=args.port, data_dir=args.data, open_browser=args.open,
                  settings_path=args.config, allow_hosts=args.allow_host or (), max_upload_mb=args.max_upload_mb)
+
+
+def cmd_bench(args) -> int:
+    from .bench.runner import BenchOptions, ProfileRef, run_bench
+    from .bench.tasks import TaskError, load_suite
+
+    try:
+        suite = load_suite(args.tasks)
+    except TaskError as exc:
+        print("Invalid tasks:\n%s" % exc, file=sys.stderr)
+        return 2
+    tasks = suite.select(args.task or (), args.category or ())
+    if not tasks:
+        print("No tasks match the filters.", file=sys.stderr)
+        return 2
+    if args.list:
+        for t in tasks:
+            first = t.turns[0].replace("\n", " ")
+            print("%-28s %-14s %s" % (t.id, t.category, first if len(first) < 90 else first[:87] + "..."))
+        print("%d task(s) in %s" % (len(tasks), suite.tasks_dir))
+        return 0
+
+    mode = "replay" if args.replay else "record" if args.record else "solutions" if args.solutions else "live"
+    profiles = [ProfileRef.parse(p) for p in args.profile or ()]
+    if mode in ("live", "record"):
+        settings = _settings(args)
+        if not profiles:
+            active = settings.active()
+            if active is None:
+                print("No model profile is configured; see 'cad-copilot profiles'.", file=sys.stderr)
+                return 2
+            profiles = [ProfileRef(label=active.name, ref=active.name)]
+        for ref in profiles:
+            profile = settings.get_profile(ref.ref)
+            if profile is None:
+                print("unknown profile %r; see 'cad-copilot profiles'" % ref.ref, file=sys.stderr)
+                return 2
+            if profile.needs_key and not profile.has_key:
+                print("The profile %r has no API key%s." % (profile.name, " (set %s)" % profile.api_key_env
+                                                             if profile.api_key_env else ""), file=sys.stderr)
+                return 2
+    if len({p.slug for p in profiles}) < len(profiles):
+        print("Two profiles would share a results folder; give them different names.", file=sys.stderr)
+        return 2
+    if args.replay and not os.path.isdir(args.replay):
+        print("No cassette folder at %s" % args.replay, file=sys.stderr)
+        return 2
+    if not find_freecad():
+        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
+        return 2
+
+    options = BenchOptions(
+        out_dir=args.out, repeat=max(1, args.repeat), timeout=args.timeout, max_steps=args.max_steps,
+        python=args.python, mode=mode, cassette_dir=args.replay or args.record, isolate=not args.in_process,
+        jobs=max(1, args.jobs), config=args.config,
+    )
+    results = run_bench(suite, tasks, profiles, options)
+    if results.get("interrupted"):
+        return 130
+    overall = results["summary"]["overall"]
+    rate = overall["pass_rate"]
+    print("Pass rate %s (%d of %d runs). Report: %s" % (
+        "-" if rate is None else "%d%%" % round(rate * 100), overall["passed"], overall["runs"],
+        os.path.join(os.path.abspath(args.out), "report.md")))
+    if args.min_pass_rate is not None and (rate is None or rate < args.min_pass_rate):
+        print("Pass rate is below %g." % args.min_pass_rate, file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_mcp(args) -> int:
@@ -369,13 +460,37 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--max-upload-mb", type=int, default=512, help="largest accepted upload (default: 512)")
     serve.set_defaults(func=cmd_serve)
 
+    bench = sub.add_parser("bench", help="benchmark model profiles on CAD tasks with geometric checks (needs FreeCAD)")
+    bench.add_argument("--profile", action="append", metavar="NAME[=MODEL]",
+                       help="profile to benchmark, optionally with another model (repeatable; default: the active one)")
+    bench.add_argument("--tasks", help="tasks folder or task file (default: bench/tasks)")
+    bench.add_argument("--task", action="append", metavar="ID", help="only these tasks; wildcards allowed (repeatable)")
+    bench.add_argument("--category", action="append", help="only tasks in this category (repeatable)")
+    bench.add_argument("--repeat", type=int, default=1, help="runs per task and profile (default: 1)")
+    bench.add_argument("--out", default="bench-results", help="results folder (default: bench-results)")
+    bench.add_argument("--timeout", type=float, help="seconds per run (default: the task's, else 600)")
+    bench.add_argument("--max-steps", type=int, help="model calls per turn (default: the task's, else 40)")
+    bench.add_argument("--python", choices=("allow", "deny", "off"), default="allow",
+                       help="run_python: auto-approve (default), decline every call, or don't offer the tool")
+    mode = bench.add_mutually_exclusive_group()
+    mode.add_argument("--record", metavar="DIR", help="also store every provider exchange as a cassette in DIR")
+    mode.add_argument("--replay", metavar="DIR", help="replay the cassettes in DIR instead of calling a model (no keys)")
+    mode.add_argument("--solutions", action="store_true", help="run the reference solutions instead of a model")
+    bench.add_argument("--jobs", type=int, default=1, help="runs in parallel (default: 1)")
+    bench.add_argument("--in-process", action="store_true",
+                       help="run everything in this process (no crash isolation, time limit between steps only)")
+    bench.add_argument("--min-pass-rate", type=float, metavar="RATE",
+                       help="exit with status 1 if the overall pass rate (0 to 1) is lower")
+    bench.add_argument("--list", action="store_true", help="validate and list the tasks, then exit")
+    bench.set_defaults(func=cmd_bench)
+
     mcp = sub.add_parser("mcp", help="MCP server over stdio for Claude Desktop, Claude Code, Cursor, ... (needs FreeCAD)",
                          description="Serve the CAD tools to an MCP client over stdio. FreeCAD runs headless in "
                                      "this process, unless --connect relays to a running FreeCAD GUI.")
     mcp.add_argument("--open", metavar="FILE", help="FreeCAD document to open first")
     mcp.add_argument("--save", metavar="FILE", help="save the document here when the client disconnects")
     mcp.add_argument("--root", metavar="DIR",
-                     help="keep import_file, export_file and manage_document inside this folder")
+                     help="keep the file tools (imports, exports, drawings) and manage_document inside this folder")
     mcp.add_argument("--allow-python", action="store_true",
                      help="offer run_python (it runs code in FreeCAD; the client's approval is the only check)")
     mcp.add_argument("--disable", action="append", metavar="TOOL", help="do not offer this tool (repeatable)")

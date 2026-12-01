@@ -31,7 +31,7 @@ from cad_copilot.mcp.server import (
     server_instructions,
 )
 from cad_copilot.tools import ToolContext, ToolError, ToolOutput, ToolRegistry, build_registry
-from cad_copilot.tools.registry import num, string
+from cad_copilot.tools.registry import boolean, num, string
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODERN = MODERN_VERSIONS[0]
@@ -75,7 +75,7 @@ def fake_registry():
     def delete_objects(ctx, a):
         return "OK"
 
-    @reg.tool("export_file", "Export.", {"path": string("Path.")})
+    @reg.tool("export_file", "Export.", {"path": string("Path."), "overwrite": boolean("Replace.", default=False)})
     def export_file(ctx, a):
         return {"exported": a.get("path")}
 
@@ -163,13 +163,21 @@ def test_tools_list_hides_gui_and_risky_tools_and_annotates():
 
 
 def test_builtin_tools_list_matches_the_agent():
-    """Headless: every tool except capture_view, set_view and (without --allow-python) run_python."""
+    """Headless: every tool except set_view (it needs the user's 3D view) and, without --allow-python, run_python.
+    capture_view is offered: without the GUI it renders the model in software."""
     reg = build_registry()
     server = McpServer(reg, FakeCtx(), log=lambda t: None)
     listed = run_stdio(server, req(1, "tools/list"))[0]["result"]["tools"]
     expected = [s for s in reg.specs(gui_available=False) if s.name != "run_python"]
     assert [t["name"] for t in listed] == [s.name for s in expected]
-    assert {"capture_view", "set_view", "run_python"}.isdisjoint(t["name"] for t in listed)
+    assert {"set_view", "run_python"}.isdisjoint(t["name"] for t in listed)
+    assert "capture_view" in [t["name"] for t in listed]
+    hints = {t["name"]: t["annotations"] for t in listed}
+    for name in ("export_file", "export_2d", "export_drawing", "bill_of_materials"):  # can overwrite files
+        assert hints[name]["readOnlyHint"] is False and hints[name]["destructiveHint"] is True, name
+    for name in ("get_document_info", "measure", "mass_properties", "check_interference", "capture_view"):
+        assert hints[name]["readOnlyHint"] is True, name
+    assert hints["hole"]["readOnlyHint"] is False and hints["hole"]["destructiveHint"] is False
     assert all(t["inputSchema"] == s.parameters and t["description"] == s.description for t, s in zip(listed, expected))
     with_python = McpServer(reg, FakeCtx(), allow_risky=True, log=lambda t: None)
     assert "run_python" in [t.name for t in with_python.tools()]

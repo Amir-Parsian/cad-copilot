@@ -11,7 +11,8 @@ Options (``ProviderConfig.options``):
 ``tool_images``       "inline" (default) adds tool images as inline data next to
                       the function responses; "drop" omits them.
 
-Model turns are replayed with their raw parts so thought signatures survive.
+Model turns are replayed with their raw parts so thought signatures survive, also in
+compacted conversations (``detach`` keeps them).
 """
 
 from __future__ import annotations
@@ -108,6 +109,11 @@ def to_gemini_schema(schema: Any) -> Any:
 
 class GeminiProvider(Provider):
     kind = "gemini"
+
+    def detach(self, message: Message) -> Message:
+        # Thought signatures are not bound to the history before them, and Gemini requires them on the
+        # function calls of the current turn, so compacted views replay model turns unchanged.
+        return message
 
     def _headers(self) -> Dict[str, str]:
         headers = {"x-goog-api-key": self.config.resolved_api_key()}
