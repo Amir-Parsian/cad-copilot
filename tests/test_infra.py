@@ -157,6 +157,30 @@ def test_markdown_render():
     assert "<ul>" in html and "<li>a</li>" in html
     assert "<pre" in html and "x &lt; 1" in html
     assert "<ol>" in html
+    assert "white-space:pre-wrap" in html  # long code lines wrap inside the panel
+
+
+def test_format_tool_text():
+    from cad_copilot.gui.render import format_tool_text
+
+    # one-line JSON results are re-indented so no line runs off the panel
+    result = json.dumps({"created": {"name": "Fillet", "label": "Enclosure", "type": "Part::Fillet",
+                                     "size": [60, 40, 20], "volume": 46360.52, "valid": True}})
+    text = format_tool_text(result)
+    assert json.loads(text) == json.loads(result)
+    assert len(text.splitlines()) > 5 and max(len(line) for line in text.splitlines()) < 40
+    assert '"size": [60, 40, 20],' in text  # short vectors stay on one line
+    nested = {"object": "Cut", "edges": [{"name": "Edge1", "center": [0, 0, 10]}, {"name": "Edge3"}], "empty": {}}
+    text = format_tool_text(json.dumps(nested))
+    assert json.loads(text) == nested and '  "center": [0, 0, 10]' in text
+    # arguments (a dict) keep non-ASCII text readable
+    assert '"Ø10 hole"' in format_tool_text({"label": "Ø10 hole"})
+    # plain text and errors are shown unchanged
+    assert format_tool_text("Error: Box has only 12 edges") == "Error: Box has only 12 edges"
+    assert format_tool_text("") == ""
+    # long text is cut with a visible note
+    cut = format_tool_text("x" * 50, limit=20)
+    assert cut.startswith("x" * 20) and cut.endswith("(30 more characters)")
 
 
 def test_cli_lists(capsys, tmp_path, monkeypatch):

@@ -15,7 +15,7 @@ from ..llm.http import CancelToken
 from ..llm.types import ImageBlock
 from .bridge import EventBridge, MainThreadExecutor
 from .qt import QtCore, QtGui, QtWidgets, exec_dialog, mix
-from .render import markdown_to_html
+from .render import format_tool_text, markdown_to_html
 
 DOCK_NAME = "CadCopilotDock"
 _STATUS_ICONS = {"running": "⏳", "ok": "✔", "error": "✘", "declined": "⛔"}
@@ -46,6 +46,8 @@ class Transcript(QtWidgets.QTextBrowser):
         super().__init__(parent)
         self.images: Dict[str, Any] = {}
         self.setOpenLinks(False)
+        # break long paths or names that have no spaces instead of scrolling sideways
+        self.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
 
     def add_image(self, b64: str) -> str:
         key = "img://%d" % len(self.images)
@@ -486,10 +488,10 @@ class CopilotPanel(QtWidgets.QWidget):
                     i, color, icon, html.escape(e["name"]), summary, dur)
                 body = ""
                 if e.get("expanded"):
-                    args = html.escape(json.dumps(e.get("args"), indent=1)[:4000])
-                    res = html.escape((e.get("result") or "")[:6000])
-                    body = '<pre style="background-color:%s;">%s</pre><pre style="background-color:%s;">%s</pre>' % (
-                        code_bg, args, code_bg, res)
+                    args = html.escape(format_tool_text(e.get("args") or {}, 4000))
+                    res = html.escape(format_tool_text(e.get("result") or "", 6000))
+                    pre = '<pre style="background-color:%s; white-space:pre-wrap;">%s</pre>'
+                    body = pre % (code_bg, args) + pre % (code_bg, res)
                 img = '<br><img src="%s">' % e["image"] if e.get("image") else ""
                 parts.append('<table width="100%%" cellpadding="3" style="background-color:%s;"><tr><td>%s%s%s</td></tr></table>'
                              % (tool_bg, row, img, body))
