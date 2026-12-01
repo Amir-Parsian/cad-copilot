@@ -37,6 +37,9 @@ UPLOAD_EXTENSIONS = sorted(CAD_FORMATS | MESH_FORMATS | FREECAD_FORMATS | DRAWIN
 # Kinds of model files: the first one imported becomes the project's primary file (the download
 # default). 2D drawings are imported as sketches and never become the primary file.
 MODEL_KINDS = ("freecad", "cad", "mesh")
+# PDF drawing sheets written by export_drawing: listed and downloaded, never imported. (Its DXF and
+# SVG sheets are 2D files like any other.)
+SHEET_FORMATS = {".pdf"}
 
 _ID = re.compile(r"^[0-9a-f]{12}$")
 _BAD_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
@@ -90,6 +93,8 @@ def file_kind(name: str) -> str:
         return "mesh"
     if ext in DRAWING_FORMATS:
         return "2d"
+    if ext in SHEET_FORMATS:
+        return "drawing"
     return "other"
 
 

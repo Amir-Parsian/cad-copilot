@@ -358,3 +358,38 @@ def test_dxf_upload_becomes_a_sketch_to_pad_and_cut(web):
     assert files["cut/plate.dxf"]["kind"] == "2d" and files["cut/plate.dxf"]["source"] == "copilot"
     path, name, _ = svc.export_model(pid, "step")
     assert name == "Laser-plate.step" and abs(volume_of(path) - 3 * PLATE_AREA) < 1e-3
+
+
+def test_drawings_are_exported_into_the_project(web, plate_step):
+    import xml.etree.ElementTree as ET
+
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Plate")["id"]
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    provider.script = [
+        [ToolCall("a", "create_primitive",
+                  {"kind": "cylinder", "radius": 4, "height": 10, "position": [20, 15, 0], "label": "Hole"})],
+        [ToolCall("b", "boolean", {"operation": "cut", "base": base, "tools": ["Hole"], "label": "Plate"})],
+        [ToolCall("c", "create_drawing", {"sheet": "A4", "views": ["front", "top", "iso"],
+                                          "title_block": {"title": "Plate", "material": "S235"}})],
+        [ToolCall("d", "add_dimensions", {})],
+        [ToolCall("e", "export_drawing", {"path": "drawings/plate.svg"}),
+         ToolCall("f", "export_drawing", {"path": "drawings/plate.dxf"}),
+         ToolCall("g", "export_drawing", {"path": "drawings/plate.pdf"}),
+         ToolCall("h", "export_drawing", {"path": "/tmp/escape.pdf"})],
+        "Here is the drawing.",
+    ]
+    events = chat(svc, worker, pid, "Make an A4 drawing of the plate as SVG, DXF and PDF")
+    ends = {e["id"]: e for e in events if e["kind"] == "tool_end"}
+    assert [ends[k]["state"] for k in "abcdefg"] == ["ok"] * 7, [ends[k]["result"][:300] for k in "abcdefg"]
+    assert ends["h"]["state"] == "error" and "project folder" in ends["h"]["result"]
+    assert "Ø8 THRU" in ends["d"]["result"]
+    files = {f["name"]: f for f in events[-1]["files"]}
+    kinds = {"drawings/plate.svg": "2d", "drawings/plate.dxf": "2d", "drawings/plate.pdf": "drawing"}
+    for name, kind in kinds.items():
+        assert files[name]["kind"] == kind and files[name]["size"] > 1000, name
+    root = ET.parse(svc.file_path(pid, "drawings/plate.svg")).getroot()
+    texts = " ".join(t.text or "" for t in root.iter("{http://www.w3.org/2000/svg}text"))
+    assert "Plate" in texts and "S235" in texts and "Ø8 THRU" in texts
+    # the drawing is saved with the project and the model still downloads as STEP
+    assert svc.export_model(pid, "step")[1] == "plate.step"

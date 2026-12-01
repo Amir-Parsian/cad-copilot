@@ -6,6 +6,7 @@ import json
 import math
 from typing import Any, Dict, List
 
+from .drawing_pages import drawing_summary
 from .fc import PREPARE_SUFFIX, FreeCADContext, center_of, global_placement, r, rv
 from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, string, vec3
 
@@ -76,9 +77,16 @@ def register(reg: ToolRegistry) -> None:
         if doc is None:
             return {"active_document": None, "open_documents": docs, "hint": "use manage_document to create one"}
         objs = [o for o in doc.Objects if o.TypeId not in _HELPER_TYPES]
+        # drawing views, dimensions and templates are summarised by their page (see get_drawing_info)
+        objs = [o for o in objs if not o.TypeId.startswith("TechDraw::") or o.TypeId == "TechDraw::DrawPage"]
         if not a["include_hidden"]:
             objs = [o for o in objs if getattr(o, "Visibility", True)]
-        listed = [ctx.describe(o) for o in objs[: a["max_objects"]]]
+        listed = []
+        for o in objs[: a["max_objects"]]:
+            d = ctx.describe(o)
+            if o.TypeId == "TechDraw::DrawPage":
+                d["drawing"] = drawing_summary(o)
+            listed.append(d)
         info: Dict[str, Any] = {
             "active_document": doc.Name,
             "label": doc.Label,

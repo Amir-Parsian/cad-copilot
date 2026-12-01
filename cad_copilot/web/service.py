@@ -54,7 +54,10 @@ export_file, add_part and bill_of_materials take paths relative to that folder (
 for download. Keep the user's imported geometry unless they ask you to replace it. \
 Uploaded DXF and SVG drawings become sketches (check the import's size, unit and open \
 contours); for laser, waterjet or CNC cutting files use export_2d (DXF or SVG), and tell \
-the user the file name.
+the user the file name. Dimensioned engineering drawings work here too: export_drawing \
+writes PDF, SVG or DXF into the project folder (for example "drawings/bracket.pdf"), and the \
+user can preview SVG files in the file list, so export an SVG as well when they want to look \
+at the drawing.
 The user can pick faces and edges in the viewer. Picked elements arrive as "User selection" in \
 <freecad_context> (get_selection returns them too); "these edges" or "this face" means them. \
 capture_view renders the model on the server (view "current" is the user's camera when they sent \

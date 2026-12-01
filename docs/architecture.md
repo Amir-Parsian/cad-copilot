@@ -197,7 +197,8 @@ the web app, and the whole format layer is unit-tested without FreeCAD.
 ### Safety
 - `run_python` is marked `risky`: the user approves each call, unless auto-approve is on or they chose
   "always allow in this chat".
-- `export_file` and `export_2d` refuse to overwrite files unless the model sets `overwrite=true`.
+- `export_file`, `export_2d` and `export_drawing` refuse to overwrite files unless the model sets
+  `overwrite=true`.
 - `delete_objects` refuses to delete objects that others depend on unless asked explicitly.
 - A refusal, an output cut off at `max_tokens`, or a cancelled turn always leaves a valid history.
   Tool calls in a truncated response are answered with an error instead of being run.
@@ -315,11 +316,63 @@ the code that reads and writes an object's material. `tools/material_tools.py` r
   the context as having a browser viewer, which then follows the tool's result. Without a GUI,
   `set_appearance` keeps colours in `CopilotColor` / `CopilotTransparency` properties, and FCStd
   imports copy the desktop app's colours from `GuiDocument.xml` into them.
+- **Drawing sheets** from `export_drawing` are project files like any export. DXF and SVG sheets have
+  the file kind `2d`, as uploaded drawings do; a PDF has the kind `drawing`, which is listed and
+  downloaded but never imported. The page previews SVG files through an `<img>`, so an SVG (uploaded
+  ones included) cannot run scripts; file downloads also carry a sandboxing Content-Security-Policy.
 - **Security.** Changes need an `X-CAD-Copilot` request header, which other web sites cannot send
   without a CORS preflight that the server never grants. On a loopback address the `Host` header must
   be a loopback name (DNS-rebinding guard). Upload names are reduced to a plain file name, and file
   paths are checked against the project folder (symlinks resolved). Pages get a strict
   Content-Security-Policy, and the UI renders model output through an escaping Markdown subset only.
+
+## Drawings (TechDraw)
+
+`create_drawing`, `add_dimensions`, `add_section_view`, `export_drawing` and `get_drawing_info` make
+2D drawings with TechDraw ([user guide](drawings.md)). They are split over four modules:
+
+| Module | What it does | Needs FreeCAD |
+|---|---|---|
+| `drawing_sheet.py` | sheet sizes and scales, title-block template, view layout, dimension drawing, SVG and PDF writer | no |
+| `drawing_geometry.py` | view edges and vertices, 3D-to-view mapping, hole detection and callouts, waiting for projections | inside functions |
+| `drawing_pages.py` | page settings, layout of a page's views, dimension placement, automatic dimensions, built-in page renderer | inside functions |
+| `drawing_tools.py` | the tools | inside functions |
+
+Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0 and 26.3):
+
+- **Our own template.** TechDraw's bundled templates have different file names, folders and fields
+  in every release (1.0 keeps them in one folder, 26.x in `ISO/` and `ASME/`), and there are no A3 to
+  A0 portrait sheets. `drawing_sheet.template_svg()` generates the frame and title block for any
+  size, orientation and projection, with fixed `freecad:editable` field names. The same code draws
+  the title block for the built-in writer, so the panel and the web app produce the same sheet.
+- **Our own layout.** TechDraw's auto-distribution of a projection group does nothing without the
+  GUI on FreeCAD 1.0 (every view lands on the group's centre). The group's `AutoDistribute` is
+  turned off and `layout_views()` places the views: the orthographic views around the front view
+  by first- or third-angle rules, then the isometric and section views in the free space beside the
+  title block, at the largest standard scale that fits. Each view has margins for its dimensions.
+- **Settings on the page.** The sheet, projection, scale mode and each view's role and margins are
+  stored as JSON in a hidden `CopilotDrawing` property of the page, so they are saved in the FCStd
+  file and undone with the rest of the transaction.
+- **Waiting for projections.** TechDraw runs hidden-line removal in a Qt thread (FreeCAD 1.0, and
+  the GUI) and hands the result over through the Qt event loop. Until then a view keeps its old
+  edges, rescaled to its new scale. `settle()` therefore creates a `QCoreApplication` in a headless
+  FreeCAD that lacks one, pumps events (without user input), and waits until each view's drawn
+  size matches the size predicted from the model (or, if it cannot be predicted, until its edges
+  stop changing). FreeCAD 26.x computes views synchronously when there is no Qt application.
+- **Managed dimensions.** Dimensions reference view edges and vertices (`References2D`), so
+  TechDraw, the GUI and the DXF writer all use them. Dimensions the copilot places carry the side
+  of the view they belong to (`CopilotPlace`) and what they measure (`CopilotRole`, used to avoid
+  duplicates). Each `add_dimensions` call stacks them again by size, recomputes the margins and
+  lays the page out again.
+- **Exports.** DXF comes from `TechDraw.writeDXFPage`, which works without the GUI. PDF and SVG come
+  from `TechDrawGui` when the GUI runs: the page's window is opened first (exporting a page that was
+  never opened crashes FreeCAD 26.x), and the previously active window (usually the 3D view, which
+  `capture_view` needs) is activated again. Headless, `render_page()` redraws the page from the
+  projected edges and `to_svg()` / `to_pdf()` write it. The PDF writer covers what drawings need:
+  lines, Bezier curves, filled arrowheads and Helvetica text in WinAnsi encoding. Symbols that
+  fonts may lack (⌴ ⌵ ↧) are drawn as lines.
+- **Context.** Pages appear in `<freecad_context>` and `get_document_info` as one line each
+  ("A3 sheet, 1:1, 4 views, 12 dimensions"); their views, dimensions and templates are left out.
 
 ## Benchmark
 

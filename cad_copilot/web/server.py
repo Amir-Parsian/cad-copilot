@@ -220,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
         extra.update(headers or {})
         if download_name is not None:
             extra["Content-Disposition"] = content_disposition(download_name)
+            # files are data: never let one run scripts, even an SVG opened directly
+            extra["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
         else:
             extra["Content-Security-Policy"] = _CSP
         ctype = ctype or mimetypes.guess_type(path)[0] or "application/octet-stream"

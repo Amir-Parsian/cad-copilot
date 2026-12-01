@@ -2,8 +2,9 @@
 
 An AI copilot harness for [FreeCAD](https://www.freecad.org). Describe a part in plain language, and the
 copilot builds or changes it in your open document through FreeCAD tools. It sketches, extrudes,
-pockets, fillets, applies booleans, assigns materials, measures mass and exports. Every step is one
-undo step, and it can check its own work by measuring the geometry and looking at the 3D view.
+pockets, fillets, applies booleans, assigns materials, measures mass and exports, and it makes
+dimensioned 2D drawings (PDF, SVG, DXF). Every step is one undo step, and it can check its own work by
+measuring the geometry and looking at the 3D view.
 
 You choose the model. Any of these work through their HTTP APIs:
 
@@ -22,7 +23,7 @@ installing anything.
 
 - **Chat panel inside FreeCAD.** It docks beside the 3D view and streams the model's replies. Each tool
   call shows as a line you can click to expand, and Stop cancels mid-reply.
-- **45 CAD tools**:
+- **50 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check, mass properties (mass, centre of mass, inertia)
   - materials: a built-in table of common metals, plastics and woods, plus FreeCAD's own material
@@ -38,6 +39,9 @@ installing anything.
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
   - 2D: DXF and SVG drawings import as sketches; faces, sections and projections export as DXF or SVG
     for laser, waterjet, plasma and CNC-router cutting (see [2D drawings](docs/dxf-svg.md))
+  - drawings: dimensioned engineering drawings (TechDraw) on ISO sheets with a filled-in title block,
+    views in first- or third-angle projection, overall dimensions, hole callouts and positions,
+    section views; exported as PDF, SVG and DXF, also without the GUI ([guide](docs/drawings.md))
   - view: screenshots for vision models (rendered on the server when FreeCAD runs without its GUI)
   - escape hatch: `run_python` (asks for your approval) and `inspect_api` for FreeCAD API lookup
 - **Works with both FreeCAD workflows.** Tools detect Part (CSG) versus PartDesign (Body and feature
@@ -118,6 +122,8 @@ Type a request and press **Enter**. Some examples:
   [Assemblies](docs/assemblies.md))
 - *"Export the body as STEP and STL to ~/exports."*
 - *"Import outline.dxf, pad it 3 mm and add the holes."* / *"Export the top face as DXF for laser cutting."*
+- *"Make an A3 drawing with front, top, right and iso views, dimensions and hole callouts, and export
+  it as PDF and DXF."* See [engineering drawings](docs/drawings.md).
 
 Tips:
 
@@ -201,7 +207,8 @@ to work in:
 5. **Download the changed model** with **Download**. The default is the format you uploaded, saved
    under the uploaded file's name (`bracket.step` comes back as `bracket.step`). The ▾ menu offers STEP,
    IGES, BREP, STL, OBJ, 3MF, PLY and FreeCAD. Files the copilot exports appear in the project's file
-   list for download too, including DXF and SVG cutting files ("export the top face as DXF").
+   list for download too, including DXF and SVG cutting files ("export the top face as DXF") and
+   engineering drawings (PDF, SVG, DXF). SVG files have a preview button.
 
 Start it with FreeCAD's Python; FreeCAD does the CAD work on the server:
 
@@ -342,8 +349,8 @@ python -m pytest tests/freecad                      # integration tests, run wit
 CI (`.github/workflows/ci.yml`) runs the unit tests on Python 3.8 to 3.13. It also installs FreeCAD from
 conda-forge to run the headless integration suite (including every benchmark reference solution), a replay
 of the recorded benchmark cassettes, and a GUI smoke test. The smoke test drives the real chat panel under
-Xvfb and uploads screenshots as artifacts. `.github/workflows/bench.yml` runs the benchmark against real
-models when started by hand.
+Xvfb, exports a drawing through TechDraw's GUI, and uploads screenshots as artifacts.
+`.github/workflows/bench.yml` runs the benchmark against real models when started by hand.
 
 ## License
 

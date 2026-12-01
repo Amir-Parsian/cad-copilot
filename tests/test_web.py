@@ -358,6 +358,28 @@ def test_upload_import_and_file_downloads(web):
     assert status == 200 and [f["name"] for f in res["files"]] == ["bracket.step"]
 
 
+def test_drawings_in_the_file_list(web):
+    c = web.client
+    pid = new_project(c)
+    folder = os.path.join(web.store.files_dir(pid), "drawings")
+    os.makedirs(folder)
+    for name, data in (("plate.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>'), ("plate.dxf", b"0\nEOF\n"),
+                       ("plate.pdf", b"%PDF-1.4\n")):
+        with open(os.path.join(folder, name), "wb") as fh:  # as export_drawing writes them
+            fh.write(data)
+    files = {f["name"]: f for f in c.json("GET", "/api/projects/" + pid)[1]["files"]}
+    # DXF and SVG sheets are 2D files like uploaded ones (they can become sketches); a PDF is only a document
+    assert {n: f["kind"] for n, f in files.items()} == {
+        "drawings/plate.svg": "2d", "drawings/plate.dxf": "2d", "drawings/plate.pdf": "drawing"}
+    assert all(f["source"] == "copilot" for f in files.values())
+    status, headers, body = c.request("GET", "/api/projects/%s/files/drawings/plate.svg" % pid)
+    assert status == 200 and headers["Content-Type"] == "image/svg+xml" and body.startswith(b"<svg")
+    assert "sandbox" in headers["Content-Security-Policy"] and "attachment" in headers["Content-Disposition"]
+    c.json("POST", "/api/projects/%s/import?name=drawings/plate.dxf" % pid)
+    p = c.json("GET", "/api/projects/" + pid)[1]
+    assert p["primary_file"] == "" and p["default_format"] == "step"  # a drawing never names the download
+
+
 def test_upload_rejections(web):
     c = web.client
     pid = new_project(c)
