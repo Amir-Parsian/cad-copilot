@@ -22,7 +22,7 @@ installing anything.
 
 - **Chat panel inside FreeCAD.** It docks beside the 3D view and streams the model's replies. Each tool
   call shows as a line you can click to expand, and Stop cancels mid-reply.
-- **39 CAD tools**:
+- **44 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check, mass properties (mass, centre of mass, inertia)
   - materials: a built-in table of common metals, plastics and woods, plus FreeCAD's own material
@@ -33,6 +33,8 @@ installing anything.
   - holes: clearance, tapped, counterbored and countersunk holes for metric screws (M1.6 to M24), with
     sizes from ISO tables. See [docs/holes.md](docs/holes.md).
   - parametric: parameter spreadsheets and expressions
+  - assemblies: add parts as links, mate them with joints (FreeCAD's Assembly workbench), check for
+    collisions and clearances, bill of materials
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
   - view: screenshots for vision models (rendered on the server when FreeCAD runs without its GUI)
   - escape hatch: `run_python` (asks for your approval) and `inspect_api` for FreeCAD API lookup
@@ -76,7 +78,7 @@ git clone https://github.com/Amir-Parsian/cad-copilot ~/.local/share/FreeCAD/Mod
 | Windows | `%APPDATA%\FreeCAD\Mod\` |
 
 If you're unsure, run `App.getUserAppDataDir()` in FreeCAD's Python console to see the base folder. Requires
-FreeCAD 0.21 or newer (1.0+ recommended).
+FreeCAD 0.21 or newer (1.0+ recommended; assembly joints need 1.0+).
 
 ## Set up a model
 
@@ -109,6 +111,9 @@ Type a request and press **Enter**. Some examples:
 - *"What is the volume and mass of this part in aluminium?"*
 - *"Make the bracket 6082 aluminium and the bolts stainless, then give me the assembly's mass, centre
   of mass and inertia."*
+- *"Assemble the housing, bearing and shaft: bearing flush in the housing bore, shaft through the
+  bearing. Then check for collisions and write a bill of materials to bom.csv."* (see
+  [Assemblies](docs/assemblies.md))
 - *"Export the body as STEP and STL to ~/exports."*
 
 Tips:
@@ -230,6 +235,8 @@ How it behaves:
   tessellation; the view says so. Colours saved by FreeCAD's desktop app come along when you upload an
   FCStd file; STEP colours are not read, so those parts get colours from a palette.
 - The copilot's file tools only reach the project's folder, and it cannot switch to other documents.
+- Assemblies download with their structure: in STEP each part is a component, and repeated parts are
+  instances of one shape. Bills of materials the copilot writes appear in the file list.
 - STEP, IGES and BREP can't hold meshes. If the model has meshes (from STL uploads, for example), those
   downloads leave them out and the page says so. Download STL, OBJ or 3MF to include them, or ask the
   copilot to convert them to solids.

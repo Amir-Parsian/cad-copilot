@@ -140,6 +140,30 @@ tools simple and models on track.
 
 The model can therefore experiment safely, and the user gets one Ctrl+Z step per AI action.
 
+One exception: FreeCAD 1.0 corrupts a document when it undoes the creation of an object whose link
+properties are set (an `App::Link`, an assembly joint). The freed object stays in the document's object
+list, and the next recompute crashes. Undoing a change to a link is safe, and so is undoing the creation
+of an object that links to nothing. So on FreeCAD < 1.1, tools create such objects inside
+`ctx.link_creation_step(doc, tool)`, which commits them as an undo step of their own ("Copilot: add_part
+(prepare)") and continues in the tool's main transaction. `undo_turn` undoes both, the `undo` tool undoes
+the pair as one step, and if the tool fails, `invoke()` undoes the prepare step after aborting.
+
+### Assemblies
+`tools/assembly_tools.py` holds the assembly tools (`create_assembly`, `add_part`, `add_joint`,
+`check_interference`, `bill_of_materials`); the user guide is [assemblies.md](assemblies.md). FreeCAD's
+Assembly workbench has no stable Python API: joints are Python feature objects from
+`Mod/Assembly/JointObject.py`, and after 1.0 their references moved from the assembly
+(`[assembly, ["Link001.Face3", ...]]`) to the part (`[link, ["Face3", ...]]`). Every call into the
+workbench goes through the adapter `tools/assembly_api.py`, which builds references with FreeCAD's own
+converter where it exists and reads both formats. Without the workbench (FreeCAD 0.21), an `App::Part`
+stands in for the assembly and joints are refused.
+
+Parts are `App::Link`s inside the assembly, so their shapes are in the assembly's coordinates.
+`FreeCADContext.shape_of()` (used by `measure`, `get_topology` and the interference check) returns
+links and objects in App::Part containers in document coordinates via `Part.getShape(root, "Sub.Path.")`;
+other objects keep `obj.Shape` as before. `add_joint` checks the solved result itself (joint origins and
+axes) besides the solver's return code, so a joint that conflicts with others is rolled back.
+
 ### Threading
 FreeCAD isn't thread-safe. The agent runs in a worker thread so the UI stays responsive during network
 calls. Every FreeCAD interaction (building the context, running tools, approval dialogs) goes through
@@ -228,12 +252,16 @@ the code that reads and writes an object's material. `tools/material_tools.py` r
   reconnects (or reloads) replays from where it stopped (`Last-Event-ID`). The saved conversation uses
   the session format from `agent/session.py`, and `transcript_entries` turns it back into the page's
   rows.
-- **Downloads** export the visible top-level shapes to a temporary file (`saveCopy` for FCStd). The
+- **Downloads** export the visible top-level shapes to a temporary file (`saveCopy` for FCStd).
+  Assemblies, App::Part containers and links count as one object each; STEP keeps their structure
+  (`Import.export`), and a container that was moved as a whole is wrapped in a temporary App::Part in
+  an aborted transaction, because STEP readers ignore a top-level product's placement. The
   file keeps the first uploaded file's name and, if the format matches, its extension spelling. CAD
   formats cannot hold meshes; those are listed in the `X-Omitted-Meshes` response header.
 - **3D view.** `GET /api/projects/<id>/mesh` returns the model as triangles (`scene/model.py`
   describes the JSON; typed arrays are little-endian base64). It shows the same objects that downloads
-  export. Each shape is meshed as a whole with `MeshPart.meshFromShape` (much faster than meshing face
+  export, except that assemblies and App::Part containers are shown part by part (in document
+  coordinates), so a pick names a part the tools can use. Each shape is meshed as a whole with `MeshPart.meshFromShape` (much faster than meshing face
   by face, and neighbouring faces share their edge points), then read face by face, so a triangle range
   maps to `FaceN`; edges are discretized into polylines for `EdgeN`. The tolerance is 0.1% of each
   object's bounding-box diagonal; above 2 million triangles the scene is rebuilt 4x coarser per step

@@ -28,6 +28,20 @@ set_parameters and set_expression.
 from mass_properties (or pass it a material) instead of computing them yourself; tell the user \
 which material and density were used, including any assumed grade.
 
+# Assemblies
+- Build products of several parts as an assembly: create_assembly, then add_part for each part \
+(existing objects or files; repeated parts become links to one source, so add the same source \
+again rather than copying it).
+- Ground one part, usually the base or housing (add_part grounds the first part), and position the \
+others by mating them with add_joint rather than moving them to absolute coordinates.
+- Pick joint references with get_topology on the part in the assembly. Choose faces and edges whose \
+center and axis are where the parts meet: a circular edge or cylindrical face for coaxial parts, a \
+planar face for flush or touching faces. Set orientation: 'aligned' for flush faces, 'opposed' for \
+faces in contact.
+- Check the placements add_joint returns, then run check_interference once the parts are in \
+place. Contacts are normal; an overlap volume means the parts collide, so fix the joint or the part. \
+bill_of_materials lists the parts.
+
 # How to work
 - Understand the current state first (the <freecad_context> block in the user's message, \
 get_document_info, the selection) and build on what exists rather than recreating it.
