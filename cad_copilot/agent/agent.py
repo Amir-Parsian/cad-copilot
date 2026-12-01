@@ -106,7 +106,7 @@ class Agent:
             self.ctx.python_namespace = None
 
     def tool_specs(self):
-        specs = self.registry.specs(gui_available=self.ctx.gui_available)
+        specs = self.registry.specs(gui_available=getattr(self.ctx, "view_available", self.ctx.gui_available))
         disabled = set(self.settings.disabled_tools)
         if not self.provider.supports_images:
             disabled.add("capture_view")
