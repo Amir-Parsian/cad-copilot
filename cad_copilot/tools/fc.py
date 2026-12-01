@@ -15,14 +15,21 @@ FreeCAD is imported lazily so the rest of the package works without it.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import warnings
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from .materials import object_material
 from .registry import Tool, ToolContext, ToolError
 
 TRANSACTION_PREFIX = "Copilot: "
+# FreeCAD 1.0 corrupts a document when it undoes the creation of an object whose link properties are
+# set (App::Link, assembly joints): the freed object stays in the document's object list and the next
+# recompute crashes. Undoing a change of a link, and undoing the creation of an object that links to
+# nothing, are both safe. So on those versions such objects are created in an undo step of their own,
+# "Copilot: <tool> (prepare)", and linked in the tool's main step (see link_creation_step).
+PREPARE_SUFFIX = " (prepare)"
 
 
 def _freecad():
@@ -43,6 +50,15 @@ def rv(v: Any, nd: int = 4) -> List[float]:
     return [r(v.x, nd), r(v.y, nd), r(v.z, nd)]
 
 
+def version_tuple(App) -> Tuple[int, int]:
+    """(major, minor) of the running FreeCAD, or (0, 0) if unknown."""
+    try:
+        v = App.Version()
+        return int(v[0]), int(v[1])
+    except Exception:
+        return 0, 0
+
+
 def global_placement(obj):
     """Global placement of an object (quietly using the API available in this FreeCAD)."""
     fn = getattr(obj, "getGlobalPlacement", None)
@@ -51,6 +67,79 @@ def global_placement(obj):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         return fn()
+
+
+def geo_parent(obj):
+    """The App::Part, assembly or Body that ``obj`` is placed in (None at the top level)."""
+    try:
+        return obj.getParentGeoFeatureGroup()
+    except Exception:
+        return None
+
+
+def root_path(obj) -> Tuple[Any, str]:
+    """(top-level container, subname down to ``obj`` such as "Part.Body."), or (obj, "") at the top level."""
+    names: List[str] = []
+    node = obj
+    while True:
+        parent = geo_parent(node)
+        if parent is None:
+            break
+        names.insert(0, node.Name)
+        node = parent
+    return node, "".join(n + "." for n in names)
+
+
+def global_shape(obj):
+    """``obj``'s shape in document coordinates, including the placements of the containers above it."""
+    import Part  # type: ignore
+
+    root, sub = root_path(obj)
+    return Part.getShape(root, sub) if sub else Part.getShape(obj)
+
+
+def document_placement(obj):
+    """``obj``'s placement in document coordinates, through the App::Part / assembly containers above it."""
+    root, sub = root_path(obj)
+    if sub:
+        try:
+            import FreeCAD  # type: ignore
+
+            return FreeCAD.GeoFeature.getGlobalPlacementOf(obj, root, sub)
+        except Exception:
+            pass
+    return global_placement(obj)
+
+
+def document_shape(obj):
+    """A copy of ``obj``'s shape in document coordinates (links and parts in containers included)."""
+    if is_link(obj) or in_container(obj):
+        try:
+            shape = global_shape(obj)
+            if not shape.isNull():
+                return shape
+        except Exception:
+            pass
+    shape = obj.Shape.copy()
+    try:
+        shape.Placement = global_placement(obj)
+    except Exception:
+        pass
+    return shape
+
+
+def in_container(obj) -> bool:
+    """True if ``obj`` sits (directly or through a Body) inside an App::Part or an assembly."""
+    node = geo_parent(obj)
+    while node is not None:
+        if node.TypeId != "PartDesign::Body":
+            return True
+        node = geo_parent(node)
+    return False
+
+
+def is_link(obj) -> bool:
+    return obj.TypeId in ("App::Link", "App::LinkElement")
 
 
 def center_of(geom):
@@ -90,6 +179,9 @@ class FreeCADContext(ToolContext):
         self.python_namespace: Optional[Dict[str, Any]] = None
         # When set, file tools only read and write inside this folder (the web app's project files).
         self.file_root: Optional[str] = None
+        # Create linked objects in a separate undo step (FreeCAD < 1.1; see PREPARE_SUFFIX).
+        self.split_link_steps = version_tuple(self.App) < (1, 1)
+        self._prepared: List[Tuple[str, str]] = []
 
     # ------------------------------------------------------------------
     # documents & objects
@@ -136,6 +228,19 @@ class FreeCADContext(ToolContext):
         if shape is None:
             raise ToolError("%s has no shape" % obj.Name)
         return obj
+
+    def shape_of(self, obj):
+        """The shape to measure: in document coordinates for links and for parts inside App::Part
+        containers or assemblies (so moved assembly parts measure where they are); otherwise
+        ``obj.Shape`` as it is."""
+        if is_link(obj) or in_container(obj):
+            try:
+                shape = global_shape(obj)
+                if not shape.isNull():
+                    return shape
+            except Exception:
+                pass
+        return obj.Shape
 
     def body_of(self, obj):
         """The PartDesign Body containing ``obj`` (or ``obj`` itself if it is a Body)."""
@@ -233,6 +338,13 @@ class FreeCADContext(ToolContext):
         body = self.body_of(obj)
         if body is not None and body is not obj:
             d["body"] = body.Name
+        if is_link(obj):
+            try:
+                target = obj.getLinkedObject(True)
+            except Exception:
+                target = None
+            if target is not None and target is not obj:
+                d["linked_object"] = target.Name
         state = [s for s in (getattr(obj, "State", []) or []) if s in ("Invalid", "Error", "Touched")]
         if state:
             d["state"] = state
@@ -305,6 +417,7 @@ class FreeCADContext(ToolContext):
         visibility = {o.Name: getattr(o, "Visibility", True) for o in doc.Objects}
         name = TRANSACTION_PREFIX + tool.name
         undo_before = _undo_names(doc)
+        self._prepared = []
         doc.openTransaction(name)
         try:
             result = tool.func(self, args)
@@ -322,6 +435,7 @@ class FreeCADContext(ToolContext):
         except BaseException:
             try:
                 doc.abortTransaction()
+                self._undo_prepared(doc)
                 for obj_name, visible in visibility.items():
                     obj = doc.getObject(obj_name)
                     if obj is not None and getattr(obj, "Visibility", visible) != visible:
@@ -337,6 +451,39 @@ class FreeCADContext(ToolContext):
         if undo_after is None or (undo_after and undo_after[0] == name and undo_after != undo_before):
             self.turn_transactions.append((doc.Name, name))
         return result
+
+    @contextlib.contextmanager
+    def link_creation_step(self, doc, tool: str) -> Iterator[None]:
+        """Create objects with link properties inside this block, and set their links after it.
+
+        On FreeCAD versions that cannot safely undo the creation of linked objects (see
+        PREPARE_SUFFIX), the block becomes an undo step of its own, "Copilot: <tool> (prepare)",
+        and the tool continues in its main transaction. Call it before the tool changes anything
+        else. Undo, undo_turn and a failing tool treat the two steps as one.
+        """
+        if not self.split_link_steps:
+            yield
+            return
+        prepare = TRANSACTION_PREFIX + tool + PREPARE_SUFFIX
+        doc.openTransaction(prepare)  # (commits the tool's transaction so far, which is empty)
+        yield
+        doc.openTransaction(TRANSACTION_PREFIX + tool)  # commits the prepare step
+        names = _undo_names(doc)
+        if names is None or (names and names[0] == prepare):
+            self.turn_transactions.append((doc.Name, prepare))
+            self._prepared.append((doc.Name, prepare))
+
+    def _undo_prepared(self, doc) -> None:
+        """After a failed tool: undo the prepare steps it committed."""
+        for doc_name, prepare in reversed(self._prepared):
+            names = _undo_names(doc)
+            if doc_name == doc.Name and names and names[0] == prepare:
+                doc.undo()
+                for i in range(len(self.turn_transactions) - 1, -1, -1):
+                    if self.turn_transactions[i] == (doc_name, prepare):
+                        del self.turn_transactions[i]
+                        break
+        self._prepared = []
 
     def begin_turn(self) -> None:
         self.turn_transactions = []

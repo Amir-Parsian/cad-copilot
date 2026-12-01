@@ -271,6 +271,66 @@ def test_mesh_selection_and_fillet_of_picked_edges(web, plate_step):
     assert svc.mesh(pid).etag != changed.etag
 
 
+def test_assembly_download_keeps_every_part_in_place(web, plate_step, tmp_path, App):
+    import Import
+    import Mesh
+    import Part
+
+    from cad_copilot.tools.fc import global_shape
+
+    svc, worker, provider, _ = web
+    pin_step = str(tmp_path / "pin.step")
+    Part.makeCylinder(3, 20).exportStep(pin_step)
+    pid = svc.create_project("Fixture")["id"]
+    plate = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    pin = upload(svc, pid, pin_step)["imported"]["objects"][0]
+    provider.script = [
+        [ToolCall("a", "create_assembly", {"label": "Fixture"})],
+        [ToolCall("b", "add_part", {"source": plate}),
+         ToolCall("c", "add_part", {"source": pin, "position": [10, 15, 10]}),
+         ToolCall("d", "add_part", {"source": pin, "position": [30, 15, 10]})],
+        [ToolCall("e", "check_interference", {}), ToolCall("f", "bill_of_materials", {"path": "bom.csv"})],
+        "Two pins on the plate.",
+    ]
+    events = chat(svc, worker, pid, "Put two pins on the plate")
+    ends = [e for e in events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok"] * 6, [e["result"] for e in ends]
+    assert json.loads(ends[4]["result"])["interferences"] == 0
+    files = {f["name"]: f for f in events[-1]["files"]}
+    assert files["bom.csv"]["source"] == "copilot"
+    with open(svc.file_path(pid, "bom.csv")) as fh:
+        assert "pin" in fh.read()
+
+    expected = sorted([[0, 0, 0, 40, 30, 10], [7, 12, 10, 13, 18, 30], [27, 12, 10, 33, 18, 30]])
+    # the viewer shows the assembly part by part, so a pick names the part ("pin_2: Face1")
+    rt = svc._runtimes[pid]
+    scene = svc.in_project(rt, lambda: svc.backend.scene(rt.ctx))
+    assert sorted(o.name for o in scene.objects) == ["pin_1", "pin_2", "plate_1"]
+    shown = sorted(o.bounds() for o in scene.objects)  # tessellated: round cylinders are polygons
+    assert all(abs(a - b) < 0.05 for got, want in zip(shown, expected) for a, b in zip(got, want)), shown
+    assert [o["name"] for o in json.loads(svc.mesh(pid).body)["objects"]] == [o.name for o in scene.objects]
+    assert svc.in_project(rt, lambda: svc.backend.check_selection(rt.ctx, [{"object": "pin_2", "elements": ["Face1"]}]))
+
+    path, name, omitted = svc.export_model(pid, "step")
+    assert name == "plate.step" and omitted == []
+    other = App.newDocument("Download")
+    try:
+        Import.insert(path, other.Name)
+        other.recompute()
+        boxes = []
+        for o in other.Objects:
+            if o.TypeId == "Part::Feature":
+                bb = global_shape(o).BoundBox  # placed by its container(s)
+                boxes.append([round(v, 6) for v in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)])
+        assert sorted(boxes) == expected
+        assert any(o.TypeId == "App::Part" for o in other.Objects)  # the assembly's structure
+    finally:
+        App.closeDocument(other.Name)
+    path = svc.export_model(pid, "stl")[0]
+    bb = Mesh.Mesh(path).BoundBox
+    assert [round(v, 3) for v in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)] == [0, 0, 0, 40, 30, 30]
+
+
 def test_drawings_are_exported_into_the_project(web, plate_step):
     import xml.etree.ElementTree as ET
 

@@ -16,7 +16,7 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import drawing_sheet as sheet
-from .fc import FreeCADContext, center_of, global_placement
+from .fc import FreeCADContext, center_of, document_shape, global_placement
 from .registry import ToolError
 
 
@@ -353,24 +353,19 @@ def as_float(q: Any) -> float:
 
 
 def source_shape(ctx: FreeCADContext, objs: Sequence[Any]):
-    """The objects' shapes in global coordinates, as one shape."""
+    """The objects' shapes in document coordinates (links and parts in assemblies included), as one shape."""
     import Part  # type: ignore
 
     shapes = []
     for o in objs:
-        shape = getattr(o, "Shape", None)
-        if shape is not None and not shape.isNull():
-            s = shape.copy()
-            try:
-                s.Placement = global_placement(o)
-            except Exception:
-                pass
-        else:
+        try:
+            s = document_shape(o)
+        except Exception:
             try:
                 s = Part.getShape(o)
             except Exception:
                 continue
-        if not s.isNull():
+        if s is not None and not s.isNull():
             shapes.append(s)
     if not shapes:
         raise ToolError("the drawing's objects have no shape")

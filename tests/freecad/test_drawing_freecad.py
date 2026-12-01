@@ -204,3 +204,23 @@ def test_title_block_takes_the_assigned_material(run, doc, bracket):
     assert "S355" in page["title_block"]["material"]
     other = run("create_drawing", views=["front"], title_block={"material": "AlMg3"}, label="Second")
     assert other["title_block"]["material"] == "AlMg3"  # an explicit value wins
+
+
+def test_assembly_is_drawn_with_every_part_in_place(run, doc, App):
+    import Part
+
+    plate = doc.addObject("Part::Feature", "Plate")
+    plate.Shape = Part.makeBox(40, 30, 10)
+    pin = doc.addObject("Part::Feature", "Pin")
+    pin.Shape = Part.makeCylinder(3, 20)
+    doc.recompute()
+    run("create_assembly", label="Fixture")
+    run("add_part", source="Plate")
+    run("add_part", source="Pin", position=[10, 15, 10])
+    run("add_part", source="Pin", position=[30, 15, 10])
+    page = run("create_drawing", views=["front", "top"], scale="1:1")  # default objects: the assembly
+    sizes = {v["role"]: v["size_on_sheet"] for v in page["views"]}
+    assert sizes == {"front": [40.0, 30.0], "top": [40.0, 30.0]}  # the pins stand 20 mm above the plate
+    dims = run("add_dimensions", holes=False)
+    overall = {d["role"]: d["value"] for d in dims["added"] if d["role"].startswith("overall:")}
+    assert overall == {"overall:X": approx(40), "overall:Y": approx(30), "overall:Z": approx(30)}

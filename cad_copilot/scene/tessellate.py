@@ -2,7 +2,8 @@
 
 The scene holds the same objects that model downloads export
 (:func:`~cad_copilot.tools.io_tools.exportable_objects`), with global placements
-applied. Each shape is first meshed as a whole with ``MeshPart`` (fast, and the
+applied. Assemblies and App::Part containers are shown part by part, so that a
+pick names the part (``Bearing_1: Face3``) that the tools can use. Each shape is first meshed as a whole with ``MeshPart`` (fast, and the
 edges of neighbouring faces get the same points), then read face by face so
 that every triangle range maps back to a ``FaceN`` name.
 
@@ -20,7 +21,7 @@ import hashlib
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..tools.fc import global_placement
+from ..tools.fc import document_placement, document_shape
 from ..tools.registry import ToolError
 from .appearance import object_appearance
 from .model import Scene, SceneObject
@@ -42,7 +43,24 @@ class _TooManyTriangles(Exception):
 def scene_objects(ctx: Any) -> List[Any]:
     from ..tools.io_tools import exportable_objects
 
-    return exportable_objects(ctx, mesh_format=True)
+    out: List[Any] = []
+    for obj in exportable_objects(ctx, mesh_format=True):
+        out.extend(_parts_of(obj))
+    return out
+
+
+def _parts_of(obj: Any) -> List[Any]:
+    """The visible parts of an assembly or App::Part container (recursively); other objects as they are.
+    A link to a container stays one object: its parts are reached through it, not by name."""
+    from ..tools import assembly_api
+
+    if not assembly_api.is_container(obj):
+        return [obj]
+    out: List[Any] = []
+    for part in assembly_api.components(obj):
+        if getattr(part, "Visibility", True):
+            out.extend(_parts_of(part))
+    return out
 
 
 def _is_mesh(obj: Any) -> bool:
@@ -55,7 +73,7 @@ def _hash(*parts: Any) -> str:
 
 def _placement_key(obj: Any) -> Tuple[float, ...]:
     try:
-        return tuple(round(v, 9) for v in global_placement(obj).toMatrix().A)
+        return tuple(round(v, 9) for v in document_placement(obj).toMatrix().A)
     except Exception:
         return ()
 
@@ -193,11 +211,7 @@ def _premesh(obj: Any, coarseness: float) -> Tuple[Any, float, int]:
     src = obj.Shape
     if src is None or src.isNull() or not src.Faces:
         return None, 0.0, 0
-    shape = src.copy()
-    try:
-        shape.Placement = global_placement(obj)
-    except Exception:
-        pass
+    shape = document_shape(obj)
     diag = shape.BoundBox.DiagonalLength
     tol = max(diag * RELATIVE_DEFLECTION * coarseness, 1e-6)
     try:

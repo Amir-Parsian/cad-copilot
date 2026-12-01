@@ -19,9 +19,11 @@ Ask for what you need, for example:
   label, the date to today, "drawn by" to FreeCAD's author preference (Preferences → General →
   Document), and the material to the one assigned to the part with `set_material`
   ([materials](materials.md)), if any.
-- **Views**: front, top, right, left, back and bottom views in a projection group, plus an optional
-  isometric view. Hidden edges are dashed. First angle (ISO) or third angle (ASME) projection; the
-  default follows FreeCAD's TechDraw preference, which is first angle unless you changed it.
+- **Views** of the parts you name, or of every visible solid (an [assembly](assemblies.md) is drawn
+  with all its parts in place): front, top, right, left, back and bottom views in a projection group,
+  plus an optional isometric view. Hidden edges are dashed. First angle (ISO) or third angle (ASME)
+  projection; the default follows FreeCAD's TechDraw preference, which is first angle unless you
+  changed it.
 - **A scale that fits**: with scale `auto`, the largest ISO 5455 scale (… 2:1, 1:1, 1:2, 1:5 …,
   never above 10:1) at which every view, with room for its dimensions, fits beside the title block
   without overlapping. You can also ask for a fixed scale such as 1:2.

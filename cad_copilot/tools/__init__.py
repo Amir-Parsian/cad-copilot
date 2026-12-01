@@ -14,6 +14,7 @@ _MODULES = (
     "view_tools",
     "io_tools",
     "drawing_tools",
+    "assembly_tools",
     "python_tools",
 )
 
