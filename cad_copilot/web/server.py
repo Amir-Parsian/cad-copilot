@@ -18,6 +18,7 @@ JSON API (all paths under ``/api``)::
     POST   /projects/<id>/chat                {message} -> {turn}
     GET    /projects/<id>/events?turn=T       Server-Sent Events of a turn (replayable)
     POST   /projects/<id>/stop | undo | reset
+    POST   /projects/<id>/compact             compact the conversation for the model -> {turn}
     POST   /projects/<id>/approve             {id, decision: run | always | deny}
 
 Requests that change something must carry the ``X-CAD-Copilot`` header. Browsers
@@ -74,6 +75,7 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("POST", r"/api/projects/%s/stop" % _PID, "stop"),
         ("POST", r"/api/projects/%s/undo" % _PID, "undo"),
         ("POST", r"/api/projects/%s/reset" % _PID, "reset"),
+        ("POST", r"/api/projects/%s/compact" % _PID, "compact"),
         ("POST", r"/api/projects/%s/approve" % _PID, "approve"),
     )
 ]
@@ -339,6 +341,9 @@ class Handler(BaseHTTPRequestHandler):
     def h_reset(self, pid: str) -> None:
         self.svc.reset_chat(pid)
         self._json({"reset": True})
+
+    def h_compact(self, pid: str) -> None:
+        self._json({"turn": self.svc.start_compact(pid)}, 202)
 
     def h_approve(self, pid: str) -> None:
         data = self._body_json()

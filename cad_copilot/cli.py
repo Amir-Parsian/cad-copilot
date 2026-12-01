@@ -105,6 +105,14 @@ class Printer:
                 text = text[: limit - 3] + "..."
             mark = self.c("31", "x") if res.is_error else self.c("32", "ok")
             print("    %s %s %s" % (mark, self.c("2", "(%.1fs)" % d.get("duration", 0)), text))
+        elif k == "status" and d.get("state") == "compacting":
+            self._end_text()
+            print(self.c("2", "  (compacting the conversation...)"))
+        elif k == "compacted":
+            from .agent.compaction import describe
+
+            self._end_text()
+            print(self.c("2", "  " + describe(d)))
         elif k == "retry":
             self._end_text()
             print(self.c("33", "  (retrying: %s)" % d["message"]))
@@ -193,7 +201,7 @@ def cmd_chat(args) -> int:
         return 2
     import FreeCAD  # type: ignore
 
-    from .agent.session import messages_from_json, messages_to_json, transcript_markdown
+    from .agent.session import agent_to_json, load_agent, transcript_markdown
     from .copilot import create_agent
     from .llm.http import CancelToken
 
@@ -215,7 +223,7 @@ def cmd_chat(args) -> int:
     agent = create_agent(settings, profile, gui=False, approver=cli_approver(args.yes))
     if args.resume:
         with open(args.resume, "r", encoding="utf-8") as fh:
-            agent.messages = messages_from_json(fh.read())
+            load_agent(agent, fh.read())
     printer = Printer(args.verbose)
 
     def run(text: str) -> Any:
@@ -253,24 +261,34 @@ def cmd_chat(args) -> int:
                 if cmd in ("/quit", "/exit"):
                     break
                 elif cmd == "/help":
-                    print("/new  /undo  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
+                    print("/new  /undo  /compact  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
                 elif cmd == "/new":
                     agent.reset()
                     print("(new conversation)")
                 elif cmd == "/undo":
                     n = agent.ctx.undo_turn()
                     print("(undid %d step(s) of the last turn)" % n)
+                elif cmd == "/compact":
+                    cancel = CancelToken()
+                    try:
+                        agent.compact(on_event=printer, cancel=cancel)
+                    except KeyboardInterrupt:
+                        cancel.cancel()
+                        print("\n(interrupted)")
                 elif cmd == "/usage":
                     u = agent.usage
                     print("input %d (+%d cached, %d cache writes), output %d" % (
                         u.input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens))
+                    size, window = agent.context_estimate()
+                    print("context: about %d of %d tokens%s" % (
+                        size, window, " (compacted)" if not agent.checkpoint.empty else ""))
                 elif cmd == "/save" and rest:
                     FreeCAD.ActiveDocument.saveAs(os.path.abspath(rest.strip()))
                     print("Saved %s" % FreeCAD.ActiveDocument.FileName)
                 elif cmd == "/export" and rest:
                     path = rest.strip()
                     with open(path, "w", encoding="utf-8") as fh:
-                        fh.write(messages_to_json(agent.messages) if path.endswith(".json") else transcript_markdown(agent.messages))
+                        fh.write(agent_to_json(agent) if path.endswith(".json") else transcript_markdown(agent.messages))
                     print("Wrote %s" % path)
                 else:
                     print("unknown command; /help")

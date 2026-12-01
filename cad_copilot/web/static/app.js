@@ -409,7 +409,11 @@
         addEntry({ kind: "user", text: ev.text });
         break;
       case "status":
-        setStatus(`Thinking… (step ${ev.step})`);
+        setStatus(ev.state === "compacting" ? "Compacting the conversation…" : `Thinking… (step ${ev.step})`);
+        break;
+      case "compacted":
+        closeAssistant();
+        addEntry({ kind: "notice", error: !ev.changed && !!ev.error, text: describeCompaction(ev) });
         break;
       case "text": {
         const a = currentAssistant();
@@ -484,6 +488,17 @@
       default:
         break;
     }
+  }
+
+  function describeCompaction(ev) {
+    if (!ev.changed) {
+      return ev.error ? `Could not compact the conversation (${ev.error}).` : "Nothing to compact yet.";
+    }
+    let text = `Compacted the conversation for the model (about ${k(ev.before)} to ${k(ev.after)} tokens); ` +
+      "the full history stays here.";
+    if (ev.summarized_turns) text += ` Summarized ${ev.summarized_turns} earlier turn(s).`;
+    if (ev.error) text += ` The summary failed (${ev.error}), so only old screenshots, snapshots and tool results were trimmed.`;
+    return text;
   }
 
   async function send(e) {
@@ -846,6 +861,17 @@
     if (!p) return;
     if (action === "edit") {
       openDialog("edit");
+    } else if (action === "compact") {
+      if (state.busy) return;
+      setBusy(true);
+      try {
+        const { turn } = await api("POST", projectUrl(p.id, "/compact"));
+        listen(p.id, turn);
+        setStatus("Compacting the conversation…");
+      } catch (err) {
+        setBusy(false);
+        toast(err.message, "error");
+      }
     } else if (action === "reset") {
       if (!confirm("Start a new conversation? The model and its files stay as they are.")) return;
       try {

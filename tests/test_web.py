@@ -137,7 +137,8 @@ class Scripted(Provider):
         if callable(item):
             return item(request, on_event, cancel)
         if isinstance(item, str):
-            on_event(StreamEvent("text", item))
+            if on_event is not None:  # summary requests do not stream
+                on_event(StreamEvent("text", item))
             return ChatResponse(Message("assistant", [TextBlock(item)]), STOP_END)
         return ChatResponse(Message("assistant", list(item)), STOP_TOOL_USE)
 
@@ -526,6 +527,48 @@ def test_undo_reset_and_restart(web):
 
     assert c.json("POST", "/api/projects/%s/reset" % pid) == (200, {"reset": True})
     assert c.json("GET", "/api/projects/" + pid)[1]["transcript"] == []
+    assert not os.path.exists(web.store.conversation_path(pid))
+
+
+def test_compact_conversation(web):
+    c = web.client
+    pid = new_project(c)
+    web.provider.script = [[ToolCall("t1", "add_object", {"name": "rib"})], "done", "second answer"]
+    c.chat(pid, "add a rib")
+    c.chat(pid, "anything else?")
+    web.provider.script = ["## Goal\nA bracket with a rib (tool:rib)."]
+    status, data = c.json("POST", "/api/projects/%s/compact" % pid)
+    assert status == 202
+    events = c.stream(pid, data["turn"])
+    assert events[0]["kind"] == "status" and events[0]["state"] == "compacting"
+    compacted = next(e for e in events if e["kind"] == "compacted")
+    assert compacted["changed"] and compacted["summarized_turns"] == 2 and compacted["error"] is None
+    assert events[-1]["kind"] == "done" and events[-1]["status"] == "done"
+
+    # saved in format 2 with the checkpoint; the transcript still shows the whole conversation
+    with open(web.store.conversation_path(pid)) as fh:
+        saved = json.load(fh)
+    assert saved["format"] == 2 and saved["meta"]["checkpoint"]["upto"] == 6 and len(saved["messages"]) == 6
+    transcript = c.json("GET", "/api/projects/" + pid)[1]["transcript"]
+    assert [e["kind"] for e in transcript] == ["user", "tool", "assistant", "user", "assistant"]
+
+    # the model now sees the summary instead of the earlier turns, also after a restart
+    for service in (web.service, web.new_service()):
+        web.httpd.app.service = service
+        web.provider.script = ["ok"]
+        web.provider.requests.clear()
+        c.chat(pid, "next")
+        first = web.provider.requests[0][0]
+        assert first.content[0].text.startswith("<conversation_summary>") and "tool:rib" in first.content[0].text
+        assert first.content[-1].text == "next"
+
+
+def test_compact_with_nothing_to_compact(web):
+    c = web.client
+    pid = new_project(c)
+    status, data = c.json("POST", "/api/projects/%s/compact" % pid)
+    events = c.stream(pid, data["turn"])
+    assert [e["kind"] for e in events] == ["compacted", "done"] and not events[0]["changed"]
     assert not os.path.exists(web.store.conversation_path(pid))
 
 
