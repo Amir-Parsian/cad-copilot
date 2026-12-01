@@ -54,7 +54,7 @@ geometry says it is threaded.
 
 | Format | In the FreeCAD panel | Headless (web app, CLI) |
 |---|---|---|
-| PDF | TechDraw's own export (the page opens in a tab; the 3D view is activated again afterwards) | built-in writer |
+| PDF | TechDraw's own export (the page opens in a tab; your workbench and 3D view are restored afterwards) | built-in writer |
 | SVG | TechDraw's own export | built-in writer |
 | DXF | TechDraw | TechDraw |
 
