@@ -9,6 +9,7 @@ _MODULES = (
     "sketch_tools",
     "modeling_tools",
     "inspect_tools",
+    "material_tools",
     "view_tools",
     "io_tools",
     "python_tools",

@@ -4,6 +4,7 @@ FreeCAD runs on the test's main thread (as it does in ``cad-copilot serve``); ch
 own threads and the test pumps the FreeCAD job queue until a turn is done.
 """
 
+import json
 import math
 import os
 import zipfile
@@ -199,3 +200,29 @@ def test_mesh_and_freecad_uploads(web, tmp_path, App):
         fh.write("this is not STEP")
     res = upload(svc, pid, bad)
     assert res["file"] == "broken.step" and (res["import_error"] or res["imported"]["count"] == 0)
+
+
+def test_materials_survive_a_server_restart(web, plate_step):
+    svc, worker, provider, new_service = web
+    pid = svc.create_project("Plate")["id"]
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    plate_g = BOX_VOLUME * 2700e-6  # 6061 at 2700 kg/m^3
+    provider.script = [
+        [ToolCall("a", "set_material", {"objects": [base], "material": "aluminium"})],
+        [ToolCall("b", "mass_properties", {"objects": [base]})],
+        "The plate is aluminium 6061-T6 and weighs 32.4 g.",
+    ]
+    events = chat(svc, worker, pid, "make it aluminium and weigh it")
+    ends = [e for e in events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok", "ok"], [e["result"] for e in ends]
+    assert abs(json.loads(ends[1]["result"])["mass_g"] - plate_g) < 1e-6
+
+    svc.worker.call(svc.backend.close_document, svc._runtimes[pid].doc_name)
+    fresh = new_service()
+    provider.script = [[ToolCall("c", "mass_properties", {"objects": [base]})], "Still 32.4 g."]
+    events = chat(fresh, worker, pid, "weigh it again")
+    result = json.loads([e for e in events if e["kind"] == "tool_end"][0]["result"])
+    assert result["material"] == "Aluminium 6061-T6" and result["density_source"] == "assigned"
+    assert abs(result["mass_g"] - plate_g) < 1e-6
+    rt = fresh._runtimes[pid]
+    assert "[Aluminium 6061-T6]" in fresh.in_project(rt, lambda: fresh.backend.describe(rt.ctx))
