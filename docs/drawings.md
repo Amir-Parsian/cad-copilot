@@ -17,7 +17,8 @@ Ask for what you need, for example:
   block (ISO 7200 layout): title, drawing number, material, drawn by, date, revision, scale, sheet
   size, units and the projection symbol. The copilot fills it in: the title defaults to the part's
   label, the date to today, "drawn by" to FreeCAD's author preference (Preferences → General →
-  Document), and the material to the one assigned to the part, if any.
+  Document), and the material to the one assigned to the part with `set_material`
+  ([materials](materials.md)), if any.
 - **Views**: front, top, right, left, back and bottom views in a projection group, plus an optional
   isometric view. Hidden edges are dashed. First angle (ISO) or third angle (ASME) projection; the
   default follows FreeCAD's TechDraw preference, which is first angle unless you changed it.

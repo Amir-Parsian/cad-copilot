@@ -196,3 +196,11 @@ def test_callouts_for_holes_from_the_hole_tool(run, doc, workflow):
     dims = run("add_dimensions")
     assert sorted(g["callout"] for g in dims["hole_groups"]) == ["2× M5 ↧10", "4× Ø3.4 THRU ⌴ Ø6.5 ↧3.3"]
     assert all(g["status"] == "dimensioned" for g in dims["hole_groups"])
+
+
+def test_title_block_takes_the_assigned_material(run, doc, bracket):
+    run("set_material", objects=["Bracket"], material="S355")
+    page = run("create_drawing", views=["front", "top"])
+    assert "S355" in page["title_block"]["material"]
+    other = run("create_drawing", views=["front"], title_block={"material": "AlMg3"}, label="Second")
+    assert other["title_block"]["material"] == "AlMg3"  # an explicit value wins

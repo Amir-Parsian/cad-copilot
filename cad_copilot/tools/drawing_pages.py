@@ -21,6 +21,7 @@ from .drawing_geometry import (
     source_shape, view_axes, view_origin, view_scale,
 )
 from .fc import FreeCADContext
+from .materials import object_material
 from .registry import ToolError
 
 
@@ -711,21 +712,15 @@ def title_defaults(ctx: FreeCADContext, objs: Sequence[Any]) -> Dict[str, str]:
 
 
 def material_of(objs: Sequence[Any]) -> str:
-    """The material recorded on the objects (CopilotMaterial, or FreeCAD's ShapeMaterial), if any."""
-    names = []
+    """The material assigned to the objects (see materials.object_material), joined if they differ."""
+    names: List[str] = []
     for o in objs:
-        name = str(getattr(o, "CopilotMaterial", "") or "")
-        if not name:
-            mat = getattr(o, "ShapeMaterial", None)
-            name = str(getattr(mat, "Name", "") or "")
-            if name.lower() in ("default", "none"):
-                name = ""
-        if not name:
-            mat = getattr(o, "Material", None)
-            if isinstance(mat, dict):
-                name = str(mat.get("Name", "") or "")
-        if name and name not in names:
-            names.append(name)
+        try:
+            assigned = object_material(o)
+        except Exception:
+            assigned = None
+        if assigned is not None and assigned.name and assigned.name not in names:
+            names.append(assigned.name)
     return ", ".join(names)
 
 
