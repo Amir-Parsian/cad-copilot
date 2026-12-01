@@ -11,9 +11,19 @@ from .registry import ToolError, ToolRegistry, array, boolean, num, string
 
 MESH_FORMATS = {".stl", ".obj", ".ply", ".off", ".amf", ".3mf", ".smf"}
 CAD_FORMATS = {".step", ".stp", ".iges", ".igs", ".brep", ".brp"}
+GENERIC_STEP_LABEL = "Open CASCADE STEP translator"
 
 
 def resolve_path(ctx: FreeCADContext, path: str) -> str:
+    """Absolute path for a tool's ``path`` argument.
+
+    Relative paths are relative to the document's folder (or home). When the
+    context has a ``file_root`` (the web app's project folder), paths are relative
+    to it and may not leave it.
+    """
+    root = getattr(ctx, "file_root", None)
+    if root:
+        return resolve_in_root(root, path)
     path = os.path.expanduser(os.path.expandvars(path.strip()))
     if not os.path.isabs(path):
         doc = ctx.App.ActiveDocument
@@ -22,18 +32,143 @@ def resolve_path(ctx: FreeCADContext, path: str) -> str:
     return os.path.normpath(path)
 
 
-def _export_objects(ctx: FreeCADContext, names: List[str]):
+def resolve_in_root(root: str, path: str) -> str:
+    """``path`` inside ``root``; raises ToolError for paths that would leave it."""
+    rel = path.strip().replace("\\", "/")
+    root_real = os.path.realpath(root)
+    if os.path.isabs(rel) or rel.startswith("~") or (len(rel) > 1 and rel[1] == ":"):
+        # Accept an absolute path only if it already points into the project folder.
+        candidate = os.path.realpath(os.path.expanduser(rel))
+        if not _inside(root_real, candidate):
+            raise ToolError("only files in the project folder are accessible; use a relative path such as 'part.step'")
+        return candidate
+    candidate = os.path.realpath(os.path.join(root_real, rel))
+    if not _inside(root_real, candidate) or candidate == root_real:
+        raise ToolError("only files in the project folder are accessible; use a relative path such as 'part.step'")
+    return candidate
+
+
+def _inside(root: str, path: str) -> bool:
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def exportable_objects(ctx: FreeCADContext, mesh_format: bool = False) -> List[Any]:
+    """The visible top-level objects that make up the model.
+
+    Solids first; if there are none, visible shapes with faces (surface models).
+    Mesh objects are included when exporting to a mesh format.
+    """
     doc = ctx.active_doc()
-    if names:
-        return [ctx.get_shape_obj(n) for n in names]
-    objs = [
+    top = [
         o for o in doc.Objects
-        if getattr(o, "Visibility", True) and hasattr(o, "Shape") and not o.TypeId.startswith(("Sketcher::", "App::"))
-        and o.Shape.Solids and (ctx.body_of(o) is None or o.TypeId == "PartDesign::Body")
+        if getattr(o, "Visibility", True) and not o.TypeId.startswith(("Sketcher::", "App::"))
+        and (ctx.body_of(o) is None or o.TypeId == "PartDesign::Body")
     ]
+
+    def shape(o):
+        s = getattr(o, "Shape", None)
+        return s if s is not None and not s.isNull() else None
+
+    objs = [o for o in top if shape(o) is not None and shape(o).Solids]
     if not objs:
-        raise ToolError("nothing to export: no visible solids; pass 'objects'")
+        objs = [o for o in top if shape(o) is not None and shape(o).Faces]
+    if mesh_format:
+        objs += [o for o in top if o.TypeId.startswith("Mesh::") and getattr(o, "Mesh", None) is not None]
     return objs
+
+
+def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_deflection: float = 0.05,
+                   angular_deflection: float = 5.0) -> int:
+    """Write ``objs`` to ``path``; the format follows the extension. Returns the file size."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in MESH_FORMATS | CAD_FORMATS:
+        raise ToolError("unsupported extension %r; use one of %s" % (ext, ", ".join(sorted(MESH_FORMATS | CAD_FORMATS))))
+    if not objs:
+        raise ToolError("nothing to export: the model has no visible solids")
+    meshes = [o for o in objs if o.TypeId.startswith("Mesh::")]
+    if meshes and ext in CAD_FORMATS:
+        raise ToolError("%s %s a mesh; meshes can only be exported to mesh formats (STL, OBJ, 3MF, PLY)"
+                        % (", ".join(o.Name for o in meshes), "is" if len(meshes) == 1 else "are"))
+    folder = os.path.dirname(path)
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder, exist_ok=True)
+    if ext in (".step", ".stp", ".iges", ".igs"):
+        try:
+            import Import  # type: ignore
+
+            Import.export(objs, path)
+        except Exception:
+            import Part  # type: ignore
+
+            Part.export(objs, path)
+    elif ext in (".brep", ".brp"):
+        import Part  # type: ignore
+
+        shapes = [o.Shape for o in objs]
+        (shapes[0] if len(shapes) == 1 else Part.makeCompound(shapes)).exportBrep(path)
+    else:
+        import MeshPart  # type: ignore
+
+        mesh = None
+        for o in objs:
+            if o.TypeId.startswith("Mesh::"):
+                m = o.Mesh.copy()  # already in global coordinates
+            else:
+                shape = o.Shape.copy()
+                try:
+                    shape.Placement = global_placement(o)
+                except Exception:
+                    pass
+                m = MeshPart.meshFromShape(
+                    Shape=shape,
+                    LinearDeflection=float(linear_deflection),
+                    AngularDeflection=math.radians(float(angular_deflection)),
+                    Relative=False,
+                )
+            if mesh is None:
+                mesh = m
+            else:
+                mesh.addMesh(m)
+        mesh.write(path)
+    return os.path.getsize(path) if os.path.exists(path) else 0
+
+
+def import_path(ctx: FreeCADContext, path: str) -> Dict[str, Any]:
+    """Import a CAD, mesh or FreeCAD file into the active document (created if needed)."""
+    if not os.path.exists(path):
+        raise ToolError("file not found: %s" % path)
+    doc = ctx.active_doc(create=True)
+    before = {o.Name for o in doc.Objects}
+    ext = os.path.splitext(path)[1].lower()
+    if ext in CAD_FORMATS:
+        try:
+            import Import  # type: ignore
+
+            Import.insert(path, doc.Name)
+        except Exception:
+            import Part  # type: ignore
+
+            Part.insert(path, doc.Name)
+    elif ext in MESH_FORMATS:
+        import Mesh  # type: ignore
+
+        Mesh.insert(path, doc.Name)
+    elif ext == ".fcstd":
+        doc.mergeProject(path)
+    else:
+        raise ToolError("unsupported file type %r" % ext)
+    doc.recompute()
+    new = [o for o in doc.Objects if o.Name not in before]
+    stem = os.path.splitext(os.path.basename(path))[0]
+    for o in new:
+        # STEP files written by OpenCascade-based tools (FreeCAD itself, CadQuery, ...) carry no part
+        # name, so FreeCAD labels them "Open CASCADE STEP translator 7.8 1": use the file name instead.
+        if o.Label.startswith(GENERIC_STEP_LABEL):
+            o.Label = stem
+    return {"imported": path, "objects": [ctx.describe(o) for o in new[:50]], "count": len(new)}
 
 
 def register(reg: ToolRegistry) -> None:
@@ -41,7 +176,7 @@ def register(reg: ToolRegistry) -> None:
         "export_file",
         """
         Export objects to a file. The format follows the extension: STEP (.step/.stp), IGES, BREP for
-        CAD exchange; STL, OBJ, 3MF, PLY, OFF, AMF for meshes / 3D printing. Without 'objects' all visible
+        CAD exchange; STL, OBJ, 3MF, PLY, OFF for meshes / 3D printing. Without 'objects' all visible
         solids are exported. Relative paths are relative to the document's folder (or home).
         """,
         {
@@ -63,46 +198,13 @@ def register(reg: ToolRegistry) -> None:
             raise ToolError("unsupported extension %r; use one of %s" % (ext, ", ".join(sorted(MESH_FORMATS | CAD_FORMATS))))
         if os.path.exists(path) and not a["overwrite"]:
             raise ToolError("%s already exists; set overwrite=true to replace it" % path)
-        folder = os.path.dirname(path)
-        if folder and not os.path.isdir(folder):
-            os.makedirs(folder, exist_ok=True)
-        objs = _export_objects(ctx, a.get("objects") or [])
-        if ext in (".step", ".stp", ".iges", ".igs"):
-            try:
-                import Import  # type: ignore
-
-                Import.export(objs, path)
-            except Exception:
-                import Part  # type: ignore
-
-                Part.export(objs, path)
-        elif ext in (".brep", ".brp"):
-            import Part  # type: ignore
-
-            shapes = [o.Shape for o in objs]
-            (shapes[0] if len(shapes) == 1 else Part.makeCompound(shapes)).exportBrep(path)
+        if a.get("objects"):
+            objs = [ctx.get_shape_obj(n) for n in a["objects"]]
         else:
-            import MeshPart  # type: ignore
-
-            mesh = None
-            for o in objs:
-                shape = o.Shape.copy()
-                try:
-                    shape.Placement = global_placement(o)
-                except Exception:
-                    pass
-                m = MeshPart.meshFromShape(
-                    Shape=shape,
-                    LinearDeflection=float(a["linear_deflection"]),
-                    AngularDeflection=math.radians(float(a["angular_deflection"])),
-                    Relative=False,
-                )
-                if mesh is None:
-                    mesh = m
-                else:
-                    mesh.addMesh(m)
-            mesh.write(path)
-        size = os.path.getsize(path) if os.path.exists(path) else 0
+            objs = exportable_objects(ctx, mesh_format=ext in MESH_FORMATS)
+            if not objs:
+                raise ToolError("nothing to export: no visible solids; pass 'objects'")
+        size = export_objects(ctx, objs, path, a["linear_deflection"], a["angular_deflection"])
         return {"exported": path, "objects": [o.Name for o in objs], "bytes": size}
 
     @reg.tool(
@@ -114,29 +216,4 @@ def register(reg: ToolRegistry) -> None:
         category="io",
     )
     def import_file(ctx: FreeCADContext, a: Dict[str, Any]):
-        path = resolve_path(ctx, a["path"])
-        if not os.path.exists(path):
-            raise ToolError("file not found: %s" % path)
-        doc = ctx.active_doc(create=True)
-        before = {o.Name for o in doc.Objects}
-        ext = os.path.splitext(path)[1].lower()
-        if ext in CAD_FORMATS:
-            try:
-                import Import  # type: ignore
-
-                Import.insert(path, doc.Name)
-            except Exception:
-                import Part  # type: ignore
-
-                Part.insert(path, doc.Name)
-        elif ext in MESH_FORMATS:
-            import Mesh  # type: ignore
-
-            Mesh.insert(path, doc.Name)
-        elif ext == ".fcstd":
-            doc.mergeProject(path)
-        else:
-            raise ToolError("unsupported file type %r" % ext)
-        doc.recompute()
-        new = [o for o in doc.Objects if o.Name not in before]
-        return {"imported": path, "objects": [ctx.describe(o) for o in new[:50]], "count": len(new)}
+        return import_path(ctx, resolve_path(ctx, a["path"]))

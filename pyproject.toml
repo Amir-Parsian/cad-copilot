@@ -21,7 +21,7 @@ cad-copilot = "cad_copilot.cli:main"
 include = ["cad_copilot*"]
 
 [tool.setuptools.package-data]
-cad_copilot = ["resources/icons/*.svg"]
+cad_copilot = ["resources/icons/*.svg", "web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CAD Copilot</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>CAD Copilot</span></div>
+    <button type="button" id="new-project" class="btn primary block">+ New project</button>
+    <nav aria-label="Projects">
+      <ul id="project-list" class="project-list"></ul>
+    </nav>
+    <p id="server-info" class="muted small"></p>
+  </aside>
+
+  <main class="main">
+    <section id="empty" class="empty" hidden>
+      <h1>Start a project</h1>
+      <p>A project holds one model: upload STEP, IGES, STL, OBJ or FreeCAD files, ask the copilot to
+        change them, and download the result in the format you need.</p>
+      <button type="button" id="empty-new" class="btn primary">+ New project</button>
+    </section>
+
+    <section id="project" class="project" hidden>
+      <header class="project-head">
+        <div class="titles">
+          <h1 id="p-name"></h1>
+          <p id="p-desc" class="muted"></p>
+        </div>
+        <div class="head-actions">
+          <label class="visually-hidden" for="profile">Model</label>
+          <select id="profile" title="Model used in this project"></select>
+          <div class="split" id="download">
+            <button type="button" id="download-btn" class="btn primary" title="Download the current model">Download</button>
+            <button type="button" id="download-more" class="btn primary caret" aria-haspopup="menu"
+                    aria-expanded="false" aria-label="Choose download format">▾</button>
+            <ul id="download-menu" class="menu" role="menu" hidden></ul>
+          </div>
+          <div class="split">
+            <button type="button" id="project-more" class="btn" aria-haspopup="menu" aria-expanded="false"
+                    aria-label="Project actions">⋯</button>
+            <ul id="project-menu" class="menu" role="menu" hidden>
+              <li role="none"><button type="button" role="menuitem" data-action="edit">Rename / edit…</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="reset">New conversation</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="delete" class="danger">Delete project…</button></li>
+            </ul>
+          </div>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <section class="chat" aria-label="Conversation">
+          <div id="transcript" class="transcript" aria-live="polite"></div>
+          <div id="status" class="status muted small"></div>
+          <form id="composer" class="composer">
+            <label class="visually-hidden" for="input">Message</label>
+            <textarea id="input" rows="3"
+                      placeholder="Describe what to model or change…  (Enter to send, Shift+Enter for a new line)"></textarea>
+            <div class="composer-row">
+              <button type="button" id="undo" class="btn" title="Undo every change from the copilot's last turn">Undo turn</button>
+              <span class="spacer"></span>
+              <button type="button" id="stop" class="btn" disabled>Stop</button>
+              <button type="submit" id="send" class="btn primary">Send</button>
+            </div>
+          </form>
+        </section>
+
+        <aside class="files" aria-label="Files">
+          <div class="files-head">
+            <h2>Files</h2>
+            <button type="button" id="upload-btn" class="btn">Upload…</button>
+            <input type="file" id="file-input" multiple hidden>
+          </div>
+          <div id="dropzone" class="dropzone">
+            <strong>Drop CAD files here</strong>
+            <span class="muted small">They are added to the model so you can ask about them.</span>
+          </div>
+          <ul id="file-list" class="file-list"></ul>
+        </aside>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="project-dialog">
+  <form method="dialog" id="project-form" class="dialog-form">
+    <h2 id="project-dialog-title">New project</h2>
+    <label>Name <input id="pd-name" name="name" required maxlength="120" autocomplete="off"></label>
+    <label>Description <span class="muted small">(optional)</span>
+      <textarea id="pd-desc" name="description" rows="3" maxlength="2000"></textarea></label>
+    <label id="pd-files-label">CAD files <span class="muted small">(optional, you can add more later)</span>
+      <input type="file" id="pd-files" multiple></label>
+    <p id="pd-error" class="error small" hidden></p>
+    <div class="dialog-buttons">
+      <button type="button" class="btn" id="pd-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="pd-submit">Create project</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+</body>
+</html>

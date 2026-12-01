@@ -1,0 +1,781 @@
+"""Projects, their FreeCAD documents and chat turns: the web app minus HTTP.
+
+FreeCAD is not thread-safe, yet the HTTP server answers requests on many
+threads and every chat turn runs in a thread of its own. So all FreeCAD work
+goes through :class:`FreeCADWorker`: one thread (the process's main thread
+when serving) runs every job, one at a time. Before a project's job runs, its
+document is opened if needed and made the active document, so the copilot's
+tools, which act on ``App.ActiveDocument``, always see the right model.
+
+A chat turn records its events in a :class:`Turn`. Browsers read them as a
+Server-Sent-Event stream and can reconnect (or reload the page) mid-turn
+without losing anything.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import shutil
+import tempfile
+import threading
+import time
+import uuid
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from .. import __version__
+from ..agent.agent import Agent, AgentEvent
+from ..agent.context import document_context, freecad_version
+from ..agent.prompts import build_system_prompt
+from ..agent.session import messages_from_json, messages_to_json
+from ..config import Settings, load_settings
+from ..llm.http import CancelToken
+from ..llm.types import Message, TextBlock, ToolResult
+from ..tools.registry import ToolError, truncate
+from .store import UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
+
+# One project is one document, which the server opens and saves itself.
+WEB_DISABLED_TOOLS = ("manage_document",)
+
+ENVIRONMENT_PROMPT = """\
+# Web project
+You are running in the CAD Copilot web app, on a server without a 3D view. The active document is \
+the project's model. It is saved automatically after every turn, and the user downloads it from \
+the web page in the format they choose (STEP, STL, FCStd, ...), so never save, open or switch \
+documents yourself. Files the user uploads are imported into the model and kept in the project \
+folder; they are listed under "Project files" in <freecad_context>. import_file and export_file \
+take paths relative to that folder (for example "bracket.step" or "exports/bracket.stl"), and \
+files you export there appear in the user's file list for download. Keep the user's imported \
+geometry unless they ask you to replace it.
+"""
+
+# (id, label, extension) of the formats the model can be downloaded in
+DOWNLOAD_FORMATS: List[Tuple[str, str, str]] = [
+    ("step", "STEP", ".step"),
+    ("iges", "IGES", ".iges"),
+    ("brep", "BREP", ".brep"),
+    ("stl", "STL", ".stl"),
+    ("obj", "OBJ", ".obj"),
+    ("3mf", "3MF", ".3mf"),
+    ("ply", "PLY", ".ply"),
+    ("fcstd", "FreeCAD", ".FCStd"),
+]
+_FORMAT_EXT = {f: ext for f, _, ext in DOWNLOAD_FORMATS}
+_EXT_FORMAT = {".step": "step", ".stp": "step", ".iges": "iges", ".igs": "iges", ".brep": "brep",
+               ".brp": "brep", ".stl": "stl", ".obj": "obj", ".3mf": "3mf", ".ply": "ply", ".fcstd": "fcstd"}
+MAX_MESSAGE_CHARS = 20000
+
+
+# ----------------------------------------------------------------------
+# the FreeCAD thread
+# ----------------------------------------------------------------------
+
+class _Job:
+    __slots__ = ("fn", "done", "result", "exc")
+
+    def __init__(self, fn: Callable[[], Any]) -> None:
+        self.fn = fn
+        self.done = threading.Event()
+        self.result: Any = None
+        self.exc: Optional[BaseException] = None
+
+    def run(self) -> None:
+        try:
+            self.result = self.fn()
+        except BaseException as exc:  # re-raised in the calling thread
+            self.exc = exc
+        finally:
+            self.done.set()
+
+
+class FreeCADWorker:
+    """Runs callables on one thread, one at a time, and blocks callers until theirs is done."""
+
+    def __init__(self) -> None:
+        self._jobs: "queue.Queue[_Job]" = queue.Queue()
+        self._owner: Optional[threading.Thread] = None
+        self._stopped = threading.Event()
+
+    def bind(self) -> None:
+        """Make the calling thread the FreeCAD thread (its own calls then run directly)."""
+        self._owner = threading.current_thread()
+
+    def call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if threading.current_thread() is self._owner:
+            return fn(*args, **kwargs)
+        job = _Job(lambda: fn(*args, **kwargs))
+        self._jobs.put(job)
+        job.done.wait()
+        if job.exc is not None:
+            raise job.exc
+        return job.result
+
+    def run(self, until: Optional[Callable[[], bool]] = None, poll: float = 0.2) -> None:
+        """Process jobs on the calling thread until :meth:`stop` (or ``until()`` returns true)."""
+        self.bind()
+        while not self._stopped.is_set():
+            if until is not None and until():
+                return
+            try:
+                job = self._jobs.get(timeout=poll)
+            except queue.Empty:
+                continue
+            job.run()
+
+    def start(self) -> threading.Thread:
+        """Run the worker in a background thread (tests, or hosts that own the main thread)."""
+        thread = threading.Thread(target=self.run, name="cad-copilot-freecad", daemon=True)
+        thread.start()
+        return thread
+
+    def stop(self) -> None:
+        self._stopped.set()
+
+
+class FreeCADBackend:
+    """The FreeCAD side of the web app. Every method runs on the FreeCAD worker thread."""
+
+    def __init__(self) -> None:
+        import FreeCAD  # type: ignore
+
+        self.App = FreeCAD
+
+    def version(self) -> str:
+        return freecad_version(self.App)
+
+    def open_document(self, path: str, label: str) -> str:
+        from ..tools.fc import FreeCADContext
+
+        if os.path.isfile(path):
+            doc = self.App.openDocument(path)
+        else:
+            doc = self.App.newDocument("Project")
+            doc.saveAs(path)
+        FreeCADContext.ensure_undo(doc)
+        try:
+            doc.Label = label
+        except Exception:  # pragma: no cover - cosmetic
+            pass
+        return doc.Name
+
+    def is_open(self, name: str) -> bool:
+        return name in self.App.listDocuments()
+
+    def activate(self, name: str) -> None:
+        doc = self.App.ActiveDocument
+        if doc is None or doc.Name != name:
+            self.App.setActiveDocument(name)
+
+    def close_document(self, name: str) -> None:
+        if self.is_open(name):
+            self.App.closeDocument(name)
+
+    def save(self) -> None:
+        self.App.ActiveDocument.save()
+
+    def tool_context(self, file_root: str):
+        from ..tools.fc import FreeCADContext
+
+        ctx = FreeCADContext(gui=False)
+        ctx.file_root = file_root
+        return ctx
+
+    def describe(self, ctx: Any) -> str:
+        return document_context(ctx)
+
+    def import_file(self, ctx: Any, path: str) -> Dict[str, Any]:
+        from ..tools.io_tools import import_path
+
+        return import_path(ctx, path)
+
+    def export(self, ctx: Any, path: str) -> List[str]:
+        """Write the model to ``path``. Returns the labels of meshes left out (CAD formats hold no meshes)."""
+        from ..tools.io_tools import MESH_FORMATS, export_objects, exportable_objects
+
+        ext = os.path.splitext(path)[1].lower()
+        if ext == ".fcstd":
+            self.App.ActiveDocument.saveCopy(path)
+            return []
+        objs = exportable_objects(ctx, mesh_format=ext in MESH_FORMATS)
+        meshes = [] if ext in MESH_FORMATS else [o.Label for o in exportable_objects(ctx, mesh_format=True)
+                                                   if o.TypeId.startswith("Mesh::")]
+        if not objs:
+            if meshes:
+                raise ToolError("the model is a mesh, which can only be downloaded as STL, OBJ, 3MF or PLY. "
+                                "Ask the copilot to convert it to a solid for STEP, IGES or BREP.")
+            raise ToolError("the model is empty. Upload a file or ask the copilot to build something first.")
+        export_objects(ctx, objs, path)
+        return meshes
+
+
+# ----------------------------------------------------------------------
+# turns
+# ----------------------------------------------------------------------
+
+class _Approval:
+    def __init__(self, tool: str, args: Dict[str, Any]) -> None:
+        self.id = uuid.uuid4().hex[:10]
+        self.tool, self.args = tool, args
+        self.event = threading.Event()
+        self.approved = False
+        self.always = False
+
+
+class Turn:
+    """One request to the copilot and everything it produced, as a replayable event log."""
+
+    def __init__(self, text: str) -> None:
+        self.id = uuid.uuid4().hex[:10]
+        self.text = text
+        self.started = time.time()
+        self.cancel = CancelToken()
+        self.events: List[Dict[str, Any]] = []
+        self.done = False
+        self.approvals: Dict[str, _Approval] = {}
+        self._cond = threading.Condition()
+
+    def emit(self, event: Dict[str, Any]) -> None:
+        with self._cond:
+            event["seq"] = len(self.events)
+            self.events.append(event)
+            self._cond.notify_all()
+
+    def finish(self) -> None:
+        with self._cond:
+            self.done = True
+            self._cond.notify_all()
+
+    def wait(self, since: int, timeout: float) -> Tuple[List[Dict[str, Any]], bool]:
+        """Events from index ``since`` on, waiting up to ``timeout`` seconds for new ones."""
+        with self._cond:
+            if len(self.events) <= since and not self.done:
+                self._cond.wait(timeout)
+            return self.events[since:], self.done
+
+
+def event_json(ev: AgentEvent) -> Optional[Dict[str, Any]]:
+    """An agent event as a JSON-able dict for the browser (None for events it does not need)."""
+    k, d = ev.kind, ev.data
+    if k in ("text", "thinking"):
+        return {"kind": k, "text": d.get("text", "")}
+    if k == "status":
+        return {"kind": k, "step": d.get("step", 1)}
+    if k == "tool_call_start":
+        return {"kind": k, "name": d.get("name") or "", "id": d.get("id") or ""}
+    if k == "tool_start":
+        call = d["call"]
+        return {"kind": k, "id": call.id, "name": call.name, "args": call.arguments}
+    if k == "tool_end":
+        call, res = d["call"], d["result"]
+        state = "declined" if d.get("declined") else ("error" if res.is_error else "ok")
+        return {"kind": k, "id": call.id, "name": call.name, "state": state, "result": truncate(res.text, 8000),
+                "duration": round(float(d.get("duration") or 0.0), 2)}
+    if k == "assistant_message":
+        return {"kind": k, "text": d["message"].text, "stop_reason": d.get("stop_reason")}
+    if k == "usage":
+        total = d["total"]
+        return {"kind": k, "input": total.input_tokens + total.cache_write_tokens, "cached": total.cache_read_tokens,
+                "output": total.output_tokens, "model": d.get("model") or ""}
+    if k in ("retry", "error"):
+        return {"kind": k, "message": d.get("message", "")}
+    if k == "turn_end":
+        res = d.get("result")
+        return {"kind": k, "status": res.status if res is not None else "error",
+                "error": res.error if res is not None else None}
+    return None
+
+
+def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
+    """A saved conversation as the entries the web page shows (user, assistant and tool rows)."""
+    out: List[Dict[str, Any]] = []
+    tools: Dict[str, Dict[str, Any]] = {}
+    for m in messages:
+        if m.role == "user":
+            for b in m.content:
+                if isinstance(b, TextBlock) and not b.text.startswith("<freecad_context>"):
+                    out.append({"kind": "user", "text": b.text})
+                elif isinstance(b, ToolResult):
+                    entry = tools.get(b.tool_call_id)
+                    if entry is not None:
+                        entry["result"] = truncate(b.text, 8000)
+                        declined = b.is_error and b.text.startswith("The user did not approve")
+                        entry["state"] = "declined" if declined else ("error" if b.is_error else "ok")
+        else:
+            if m.text:
+                out.append({"kind": "assistant", "text": m.text})
+            for c in m.tool_calls:
+                entry = {"kind": "tool", "id": c.id, "name": c.name, "args": c.arguments, "state": "ok", "result": ""}
+                tools[c.id] = entry
+                out.append(entry)
+    return out
+
+
+# ----------------------------------------------------------------------
+# the service
+# ----------------------------------------------------------------------
+
+class _Runtime:
+    """In-memory state of a project: its open document, tool context, agent and current turn."""
+
+    def __init__(self, pid: str) -> None:
+        self.pid = pid
+        self.lock = threading.RLock()
+        self.doc_name: Optional[str] = None
+        self.ctx: Any = None
+        self.agent: Optional[Agent] = None
+        self.turn: Optional[Turn] = None
+        self.auto_approve = False  # "always allow" chosen in this chat
+
+    @property
+    def busy(self) -> bool:
+        return self.turn is not None and not self.turn.done
+
+
+class _ProjectExecutor:
+    """The agent's executor: FreeCAD work runs on the worker thread with the project's document active."""
+
+    def __init__(self, service: "ProjectService", rt: _Runtime) -> None:
+        self.service, self.rt = service, rt
+
+    def call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if getattr(fn, "off_worker_thread", False):  # e.g. waiting for the user's approval
+            return fn(*args, **kwargs)
+        return self.service.in_project(self.rt, lambda: fn(*args, **kwargs))
+
+
+def _busy_error() -> StoreError:
+    return StoreError("The copilot is still working on this project. Wait for it to finish or press Stop.", 409)
+
+
+class ProjectService:
+    def __init__(
+        self,
+        store: ProjectStore,
+        backend: Any,
+        worker: FreeCADWorker,
+        settings_loader: Optional[Callable[[], Settings]] = None,
+        provider_factory: Optional[Callable[[Any], Any]] = None,
+        registry_factory: Optional[Callable[[List[str]], Any]] = None,
+    ) -> None:
+        from ..copilot import make_provider
+        from ..tools import build_registry
+
+        self.store = store
+        self.backend = backend
+        self.worker = worker
+        self.load_settings = settings_loader or load_settings
+        self.provider_factory = provider_factory or make_provider
+        self.registry_factory = registry_factory or build_registry
+        self._runtimes: Dict[str, _Runtime] = {}
+        self._lock = threading.Lock()
+        self._version: Optional[str] = None
+
+    # ------------------------------------------------------------------
+    # plumbing
+    # ------------------------------------------------------------------
+    def _rt(self, pid: str) -> _Runtime:
+        self.store.get(pid)  # NotFound for unknown projects
+        with self._lock:
+            rt = self._runtimes.get(pid)
+            if rt is None:
+                rt = self._runtimes[pid] = _Runtime(pid)
+            return rt
+
+    def in_project(self, rt: _Runtime, fn: Callable[[], Any]) -> Any:
+        """Run ``fn`` on the FreeCAD thread with the project's document open and active."""
+
+        def job() -> Any:
+            if rt.doc_name is None or not self.backend.is_open(rt.doc_name):
+                project = self.store.get(rt.pid)
+                rt.doc_name = self.backend.open_document(self.store.model_path(rt.pid), project.name)
+            self.backend.activate(rt.doc_name)
+            if rt.ctx is None:
+                rt.ctx = self.backend.tool_context(self.store.files_dir(rt.pid))
+            return fn()
+
+        return self.worker.call(job)
+
+    def freecad_version(self) -> str:
+        if self._version is None:
+            try:
+                self._version = self.worker.call(self.backend.version) or ""
+            except Exception:
+                self._version = ""
+        return self._version
+
+    def shutdown(self) -> None:
+        with self._lock:
+            runtimes = list(self._runtimes.values())
+        for rt in runtimes:
+            if rt.busy:
+                rt.turn.cancel.cancel()
+
+    # ------------------------------------------------------------------
+    # general
+    # ------------------------------------------------------------------
+    def info(self) -> Dict[str, Any]:
+        return {
+            "version": __version__,
+            "freecad": self.freecad_version(),
+            "data_dir": self.store.root,
+            "upload_extensions": UPLOAD_EXTENSIONS,
+            "formats": [{"id": f, "label": label, "ext": ext} for f, label, ext in DOWNLOAD_FORMATS],
+        }
+
+    def profiles(self) -> Dict[str, Any]:
+        settings = self.load_settings()
+        active = settings.active()
+        return {
+            "default": active.id if active is not None else "",
+            "profiles": [
+                {"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
+                 "ready": bool(p.has_key or not p.needs_key), "key_env": p.api_key_env}
+                for p in settings.profiles
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # projects
+    # ------------------------------------------------------------------
+    def _summary(self, p: Project) -> Dict[str, Any]:
+        rt = self._runtimes.get(p.id)
+        return {"id": p.id, "name": p.name, "description": p.description, "profile": p.profile,
+                "created": p.created, "updated": p.updated, "busy": bool(rt is not None and rt.busy)}
+
+    def list_projects(self) -> List[Dict[str, Any]]:
+        return [self._summary(p) for p in self.store.list()]
+
+    def create_project(self, name: Any, description: Any = "", profile: Any = "") -> Dict[str, Any]:
+        profile = self._check_profile(profile)
+        p = self.store.create(_one_line(name), clean_text(description, 2000), profile)
+        return self.project(p.id)
+
+    def project(self, pid: str) -> Dict[str, Any]:
+        p = self.store.get(pid)
+        rt = self._runtimes.get(pid)
+        data = self._summary(p)
+        data.update({
+            "files": self.store.list_files(pid),
+            "primary_file": p.primary_file,
+            "transcript": self.transcript(pid),
+            "turn": {"id": rt.turn.id} if rt is not None and rt.busy else None,
+            "default_format": default_format(p),
+        })
+        return data
+
+    def update_project(self, pid: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        changes: Dict[str, Any] = {}
+        if "name" in data:
+            changes["name"] = _one_line(data["name"])
+            if not changes["name"]:
+                raise StoreError("the project needs a name")
+        if "description" in data:
+            changes["description"] = clean_text(data["description"], 2000)
+        if "profile" in data:
+            changes["profile"] = self._check_profile(data["profile"])
+
+        def change(p: Project) -> None:
+            for k, v in changes.items():
+                setattr(p, k, v)
+
+        self.store.update(pid, change)
+        return self.project(pid)
+
+    def delete_project(self, pid: str) -> None:
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            if rt.doc_name is not None:
+                self.worker.call(self.backend.close_document, rt.doc_name)
+            with self._lock:
+                self._runtimes.pop(pid, None)
+            self.store.delete(pid)
+
+    def _check_profile(self, profile: Any) -> str:
+        profile = str(profile or "")
+        if profile and self.load_settings().get_profile(profile) is None:
+            raise StoreError("unknown model profile %r" % profile)
+        return profile
+
+    # ------------------------------------------------------------------
+    # files
+    # ------------------------------------------------------------------
+    def upload(self, pid: str, filename: str, stream: Any, length: int, add_to_model: bool = True) -> Dict[str, Any]:
+        self._rt(pid)
+        name = self.store.add_file(pid, filename, stream, length)
+        result: Dict[str, Any] = {"file": name, "imported": None, "import_error": None}
+        if add_to_model:
+            try:
+                result.update(self.import_file(pid, name))
+            except StoreError as exc:
+                result["import_error"] = str(exc)
+        result["files"] = self.store.list_files(pid)
+        return result
+
+    def import_file(self, pid: str, name: str) -> Dict[str, Any]:
+        """Add a project file to the model. Problems with the file itself are reported, not raised."""
+        rt = self._rt(pid)
+        path = self.store.file_path(pid, name)
+        rel = os.path.relpath(path, os.path.realpath(self.store.files_dir(pid))).replace(os.sep, "/")
+        with rt.lock:
+            if rt.busy:
+                raise StoreError("The copilot is working on this project, so the file was not added to the model yet. "
+                                 "Add it when the copilot has finished.", 409)
+
+            def job() -> Dict[str, Any]:
+                info = self.backend.import_file(rt.ctx, path)
+                self.backend.save()
+                return info
+
+            try:
+                info = self.in_project(rt, job)
+            except ToolError as exc:
+                return {"imported": None, "import_error": str(exc)}
+            except Exception as exc:
+                return {"imported": None, "import_error": "%s: %s" % (type(exc).__name__, exc)}
+
+        def mark(p: Project) -> None:
+            meta = p.files.setdefault(rel, {"source": "copilot", "added": time.time()})
+            meta["imported"] = True
+            if not p.primary_file and file_kind(rel) != "other":
+                p.primary_file = rel
+
+        self.store.update(pid, mark)
+        labels = [o.get("label") or o.get("name") for o in info.get("objects", [])]
+        return {"imported": {"count": info.get("count", len(labels)), "objects": labels}, "import_error": None}
+
+    def file_path(self, pid: str, name: str) -> str:
+        return self.store.file_path(pid, name)
+
+    def delete_file(self, pid: str, name: str) -> List[Dict[str, Any]]:
+        self.store.delete_file(pid, name)
+        return self.store.list_files(pid)
+
+    def export_model(self, pid: str, fmt: str) -> Tuple[str, str, List[str]]:
+        """Export the model to a temporary file; delete the path's folder after use.
+
+        Returns (path, download name, labels of meshes that the format cannot hold).
+        """
+        fmt = (fmt or "").lower().lstrip(".")
+        if fmt not in _FORMAT_EXT:
+            raise StoreError("unknown format %r; use one of %s" % (fmt, ", ".join(_FORMAT_EXT)))
+        rt = self._rt(pid)
+        project = self.store.get(pid)
+        folder = tempfile.mkdtemp(prefix="cad-copilot-")
+        path = os.path.join(folder, "model" + _FORMAT_EXT[fmt])
+        try:
+            omitted = self.in_project(rt, lambda: self.backend.export(rt.ctx, path)) or []
+        except ToolError as exc:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise StoreError(str(exc), 409)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        return path, download_name(project, fmt), list(omitted)
+
+    # ------------------------------------------------------------------
+    # chat
+    # ------------------------------------------------------------------
+    def transcript(self, pid: str) -> List[Dict[str, Any]]:
+        text = self.store.load_conversation(pid)
+        if not text:
+            return []
+        try:
+            return transcript_entries(messages_from_json(text))
+        except (ValueError, KeyError, TypeError):
+            return [{"kind": "error", "text": "The saved conversation could not be read."}]
+
+    def start_turn(self, pid: str, text: Any) -> str:
+        text = str(text or "").strip()
+        if not text:
+            raise StoreError("the message is empty")
+        if len(text) > MAX_MESSAGE_CHARS:
+            raise StoreError("the message is too long (%d characters; the limit is %d)" % (len(text), MAX_MESSAGE_CHARS))
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            agent = self._prepare_agent(rt, self.store.get(pid))
+            turn = rt.turn = Turn(text)
+        threading.Thread(target=self._run_turn, args=(rt, agent, turn), name="cad-copilot-turn", daemon=True).start()
+        return turn.id
+
+    def _prepare_agent(self, rt: _Runtime, project: Project) -> Agent:
+        from ..copilot import agent_settings
+
+        settings = self.load_settings()
+        profile = (settings.get_profile(project.profile) if project.profile else None) or settings.active()
+        if profile is None:
+            raise StoreError("No model profile is configured. Add one in the copilot settings (config.json).")
+        if profile.needs_key and not profile.has_key:
+            hint = "set %s before starting the server, or " % profile.api_key_env if profile.api_key_env else ""
+            raise StoreError("The model profile '%s' has no API key: %sadd the key in the copilot settings "
+                             "(FreeCAD panel or config.json)." % (profile.name, hint))
+        registry = self.registry_factory(list(settings.disabled_tools) + list(WEB_DISABLED_TOOLS))
+        system = build_system_prompt(self.freecad_version(), settings.custom_instructions, ENVIRONMENT_PROMPT)
+        provider = self.provider_factory(profile)
+        if rt.agent is None:
+            ctx = self.in_project(rt, lambda: rt.ctx)
+            agent = Agent(provider, registry, ctx, system, agent_settings(settings),
+                          executor=_ProjectExecutor(self, rt), approver=self._approver(rt),
+                          context_builder=lambda: self._context(rt))
+            saved = self.store.load_conversation(rt.pid)
+            if saved:
+                try:
+                    agent.messages = messages_from_json(saved)
+                except (ValueError, KeyError, TypeError):
+                    pass  # unreadable history: start afresh rather than fail every turn
+            rt.agent = agent
+        else:
+            agent = rt.agent
+            agent.provider, agent.registry, agent.system_prompt = provider, registry, system
+            agent.settings = agent_settings(settings)
+        return agent
+
+    def _context(self, rt: _Runtime) -> str:
+        """The <freecad_context> block plus the project's files. Runs on the FreeCAD thread."""
+        text = self.backend.describe(rt.ctx)
+        names = [f["name"] for f in self.store.list_files(rt.pid)]
+        if names:
+            line = "Project files (relative paths for import_file/export_file): " + ", ".join(names[:80])
+            if len(names) > 80:
+                line += ", ... (%d more)" % (len(names) - 80)
+        else:
+            line = "Project files: none yet"
+        if "</freecad_context>" in text:
+            return text.replace("</freecad_context>", line + "\n</freecad_context>")
+        return text + "\n" + line
+
+    def _approver(self, rt: _Runtime) -> Callable[[str, Dict[str, Any]], bool]:
+        def approve(tool: str, args: Dict[str, Any]) -> bool:
+            if rt.auto_approve:
+                return True
+            turn = rt.turn
+            if turn is None:
+                return False
+            a = _Approval(tool, args)
+            turn.approvals[a.id] = a
+            code = args.get("code") if isinstance(args.get("code"), str) else json.dumps(args, indent=1)
+            turn.emit({"kind": "approval_request", "id": a.id, "tool": tool,
+                       "description": args.get("description") or "", "code": code})
+            while not a.event.wait(0.25):
+                if turn.cancel.cancelled:
+                    break
+            turn.emit({"kind": "approval_result", "id": a.id, "approved": a.approved})
+            if a.approved and a.always:
+                rt.auto_approve = True
+            return a.approved
+
+        approve.off_worker_thread = True  # type: ignore[attr-defined]
+        return approve
+
+    def _run_turn(self, rt: _Runtime, agent: Agent, turn: Turn) -> None:
+        status = "error"
+
+        def forward(ev: AgentEvent) -> None:
+            data = event_json(ev)
+            if data is not None:
+                turn.emit(data)
+
+        turn.emit({"kind": "user", "text": turn.text})
+        try:
+            status = agent.run(turn.text, on_event=forward, cancel=turn.cancel).status
+        except Exception as exc:  # never let a turn die silently
+            turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
+            turn.emit({"kind": "turn_end", "status": "error", "error": str(exc)})
+        try:
+            self._persist(rt)
+        except Exception as exc:
+            turn.emit({"kind": "error", "message": "Could not save the project: %s" % exc})
+        try:
+            files = self.store.list_files(rt.pid)
+        except Exception:
+            files = []
+        turn.emit({"kind": "done", "status": status, "files": files})
+        turn.finish()
+
+    def _persist(self, rt: _Runtime) -> None:
+        self.in_project(rt, self.backend.save)
+        if rt.agent is not None:
+            self.store.save_conversation(rt.pid, messages_to_json(rt.agent.messages, meta={"project": rt.pid}))
+        self.store.update(rt.pid, lambda p: None)  # bumps 'updated'
+
+    def turn(self, pid: str, turn_id: str) -> Turn:
+        rt = self._rt(pid)
+        if rt.turn is None or rt.turn.id != turn_id:
+            raise NotFound("no turn %r in this project" % turn_id)
+        return rt.turn
+
+    def stop(self, pid: str) -> bool:
+        rt = self._rt(pid)
+        if rt.busy:
+            rt.turn.cancel.cancel()
+            return True
+        return False
+
+    def answer_approval(self, pid: str, approval_id: str, decision: str) -> None:
+        if decision not in ("run", "always", "deny"):
+            raise StoreError("decision must be run, always or deny")
+        rt = self._rt(pid)
+        a = rt.turn.approvals.get(approval_id) if rt.turn is not None else None
+        if a is None or a.event.is_set():
+            raise NotFound("no pending approval %r" % approval_id)
+        a.approved = decision in ("run", "always")
+        a.always = decision == "always"
+        a.event.set()
+
+    def undo_turn(self, pid: str) -> int:
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            if rt.agent is None or rt.ctx is None:
+                return 0
+            count = self.in_project(rt, rt.ctx.undo_turn)
+            if count:
+                self.in_project(rt, self.backend.save)
+            return count
+
+    def reset_chat(self, pid: str) -> None:
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            if rt.agent is not None:
+                rt.agent.reset()
+            rt.auto_approve = False
+            rt.turn = None
+            self.store.save_conversation(pid, None)
+
+
+# ----------------------------------------------------------------------
+# download names
+# ----------------------------------------------------------------------
+
+def default_format(project: Project) -> str:
+    ext = os.path.splitext(project.primary_file)[1].lower()
+    return _EXT_FORMAT.get(ext, "step")
+
+
+def download_name(project: Project, fmt: str) -> str:
+    """The changed file keeps the uploaded file's name (and its extension spelling, e.g. .stp)."""
+    if project.primary_file:
+        stem, ext = os.path.splitext(os.path.basename(project.primary_file))
+        if _EXT_FORMAT.get(ext.lower()) == fmt:
+            return stem + ext
+    else:
+        stem = _slug(project.name)
+    return stem + _FORMAT_EXT[fmt]
+
+
+def _slug(name: str) -> str:
+    s = re.sub(r"[^\w\- ]+", "", name, flags=re.UNICODE).strip()
+    s = re.sub(r"\s+", "-", s)
+    return s[:80] or "model"
+
+
+def _one_line(text: Any) -> str:
+    return " ".join(clean_text(text, 200).split())[:120]

@@ -10,6 +10,10 @@ at FreeCAD's lib directory:
 
     FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat
 
+The web app (projects, CAD uploads and downloads) also needs FreeCAD:
+
+    CAD_COPILOT_ARGS='serve --open' freecadcmd -c "import cad_copilot.cli as c; c.main()"
+
 Commands that do not touch FreeCAD (profiles, tools, models, config-path)
 work in any Python 3.8+.
 """
@@ -276,6 +280,16 @@ def cmd_chat(args) -> int:
     return status
 
 
+def cmd_serve(args) -> int:
+    if not find_freecad():
+        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
+        return 2
+    from .web.server import serve
+
+    return serve(host=args.host, port=args.port, data_dir=args.data, open_browser=args.open,
+                 settings_path=args.config, allow_hosts=args.allow_host or (), max_upload_mb=args.max_upload_mb)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="cad-copilot", description="AI copilot for FreeCAD")
     ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
@@ -292,6 +306,16 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--yes", action="store_true", help="auto-approve run_python")
     chat.add_argument("-v", "--verbose", action="store_true")
     chat.set_defaults(func=cmd_chat)
+
+    serve = sub.add_parser("serve", help="run the web app: projects, CAD uploads and downloads (needs FreeCAD)")
+    serve.add_argument("--host", default="127.0.0.1", help="address to listen on (default: 127.0.0.1)")
+    serve.add_argument("--port", type=int, default=8765, help="port (default: 8765)")
+    serve.add_argument("--data", help="folder for projects (default: per-user data folder, or $CAD_COPILOT_DATA)")
+    serve.add_argument("--open", action="store_true", help="open the app in a web browser")
+    serve.add_argument("--allow-host", action="append", metavar="NAME",
+                       help="extra host name the app may be reached by (repeatable)")
+    serve.add_argument("--max-upload-mb", type=int, default=512, help="largest accepted upload (default: 512)")
+    serve.set_defaults(func=cmd_serve)
 
     for name, func, help_text in (
         ("profiles", cmd_profiles, "list provider profiles"),

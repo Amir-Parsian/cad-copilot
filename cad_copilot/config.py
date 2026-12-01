@@ -148,6 +148,28 @@ def config_path() -> str:
     return os.path.join(base, "cad-copilot", "config.json")
 
 
+def data_dir() -> str:
+    """Where the web app keeps its projects.
+
+    ``CAD_COPILOT_DATA`` overrides it. Otherwise ``<FreeCAD user data>/cad_copilot/projects`` when
+    running inside FreeCAD, else ``$XDG_DATA_HOME/cad-copilot/projects`` (``~/.local/share/...``).
+    """
+    env = os.environ.get("CAD_COPILOT_DATA")
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    try:
+        import FreeCAD  # type: ignore
+
+        return os.path.join(FreeCAD.getUserAppDataDir(), "cad_copilot", "projects")
+    except Exception:
+        pass
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "cad-copilot", "projects")
+
+
 def load_settings(path: Optional[str] = None) -> Settings:
     path = path or config_path()
     if not os.path.exists(path):

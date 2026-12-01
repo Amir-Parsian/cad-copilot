@@ -200,6 +200,18 @@ def test_undo_turn(run, doc, ctx):
     assert len(doc.Objects) == 0
 
 
+def test_undo_turn_skips_steps_that_changed_nothing(run, doc, ctx):
+    # FreeCAD drops empty transactions; a read-only run_python must not stop "undo turn" early.
+    run("create_primitive", kind="box", length=1, width=1, height=1, label="Before")
+    ctx.begin_turn()
+    run("create_primitive", kind="sphere", radius=1)
+    run("run_python", code="round(doc.Objects[-1].Shape.Volume, 3)")
+    run("run_python", code="len(doc.Objects)")
+    assert [o.Label for o in doc.Objects] == ["Before", "Sphere"]
+    assert ctx.undo_turn() == 1
+    assert [o.Label for o in doc.Objects] == ["Before"]  # the earlier work is kept
+
+
 def test_document_context(run, doc, ctx):
     from cad_copilot.agent.context import document_context
 
