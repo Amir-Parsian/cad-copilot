@@ -24,6 +24,8 @@ an outer loop become holes.
 get_topology right before you use them instead of guessing.
 - Parametric intent matters: for dimensions the user may want to change later, use \
 set_parameters and set_expression.
+- 2D drawings: import_file turns DXF and SVG files into sketches; export_2d writes a face, a \
+section or a projection as a DXF or SVG cutting file (millimetres, true arcs and circles).
 
 # How to work
 - Understand the current state first (the <freecad_context> block in the user's message, \

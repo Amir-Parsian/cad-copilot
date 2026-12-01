@@ -34,7 +34,7 @@ from ..config import Settings, load_settings
 from ..llm.http import CancelToken
 from ..llm.types import Message, TextBlock, ToolResult
 from ..tools.registry import ToolError, truncate
-from .store import UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
+from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
 
 # One project is one document, which the server opens and saves itself.
 WEB_DISABLED_TOOLS = ("manage_document",)
@@ -48,7 +48,9 @@ documents yourself. Files the user uploads are imported into the model and kept 
 folder; they are listed under "Project files" in <freecad_context>. import_file and export_file \
 take paths relative to that folder (for example "bracket.step" or "exports/bracket.stl"), and \
 files you export there appear in the user's file list for download. Keep the user's imported \
-geometry unless they ask you to replace it.
+geometry unless they ask you to replace it. Uploaded DXF and SVG drawings become sketches (check \
+the import's size, unit and open contours); for laser, waterjet or CNC cutting files use export_2d \
+(DXF or SVG), and tell the user the file name.
 """
 
 # (id, label, extension) of the formats the model can be downloaded in
@@ -205,9 +207,23 @@ class FreeCADBackend:
             if meshes:
                 raise ToolError("the model is a mesh, which can only be downloaded as STL, OBJ, 3MF or PLY. "
                                 "Ask the copilot to convert it to a solid for STEP, IGES or BREP.")
+            if any(_is_2d(o) for o in self.App.ActiveDocument.Objects):
+                raise ToolError("the model has only 2D geometry (sketches or wires). Ask the copilot to extrude it "
+                                "into a solid, or to export it as DXF or SVG with export_2d.")
             raise ToolError("the model is empty. Upload a file or ask the copilot to build something first.")
         export_objects(ctx, objs, path)
         return meshes
+
+
+def _is_2d(obj: Any) -> bool:
+    """Sketches and wire shapes (2D drawings imported without a sketch)."""
+    if obj.TypeId.startswith("Sketcher::"):
+        return True
+    shape = getattr(obj, "Shape", None) if obj.TypeId.startswith("Part::") else None
+    try:
+        return shape is not None and not shape.isNull() and not shape.Faces and bool(shape.Edges)
+    except Exception:  # pragma: no cover
+        return False
 
 
 # ----------------------------------------------------------------------
@@ -540,7 +556,7 @@ class ProjectService:
         def mark(p: Project) -> None:
             meta = p.files.setdefault(rel, {"source": "copilot", "added": time.time()})
             meta["imported"] = True
-            if not p.primary_file and file_kind(rel) != "other":
+            if not p.primary_file and file_kind(rel) in MODEL_KINDS:
                 p.primary_file = rel
 
         self.store.update(pid, mark)

@@ -349,6 +349,25 @@ def test_download_model(web):
     assert c.json("GET", "/api/projects/%s/model?format=dwg" % pid)[0] == 400
 
 
+def test_drawing_uploads_never_become_the_primary_file(web):
+    c = web.client
+    status, info = c.json("GET", "/api/info")
+    assert {".dxf", ".svg"} <= set(info["upload_extensions"])
+    pid = new_project(c, "Laser plate")
+    status, res = c.upload(pid, "outline.dxf", b"0\nSECTION\n")
+    assert status == 201 and res["import_error"] is None and res["imported"]["objects"] == ["outline.dxf"]
+    status, res = c.upload(pid, "logo.SVG", b"<svg/>")
+    files = {f["name"]: f for f in res["files"]}
+    assert files["outline.dxf"]["kind"] == "2d" and files["logo.SVG"]["kind"] == "2d" and files["logo.SVG"]["imported"]
+    p = c.json("GET", "/api/projects/" + pid)[1]
+    assert p["primary_file"] == "" and p["default_format"] == "step"
+    c.upload(pid, "plate.stp", b"STEP")
+    p = c.json("GET", "/api/projects/" + pid)[1]
+    assert p["primary_file"] == "plate.stp"  # the first 3D model is the download default
+    status, headers, _ = c.request("GET", "/api/projects/%s/model?format=step" % pid)
+    assert 'filename="plate.stp"' in headers["Content-Disposition"]
+
+
 def test_download_names():
     p = Project("a" * 12, "Bracket v2 / final")
     assert download_name(p, "step") == "Bracket-v2-final.step"

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
+from ..drawing2d import DRAWING_FORMATS
 from .fc import FreeCADContext, global_placement
-from .registry import ToolError, ToolRegistry, array, boolean, num, string
+from .registry import ToolError, ToolRegistry, array, boolean, enum, num, string, vec3
 
 MESH_FORMATS = {".stl", ".obj", ".ply", ".off", ".amf", ".3mf", ".smf"}
 CAD_FORMATS = {".step", ".stp", ".iges", ".igs", ".brep", ".brp"}
@@ -136,13 +137,23 @@ def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_defle
     return os.path.getsize(path) if os.path.exists(path) else 0
 
 
-def import_path(ctx: FreeCADContext, path: str) -> Dict[str, Any]:
-    """Import a CAD, mesh or FreeCAD file into the active document (created if needed)."""
+def import_path(ctx: FreeCADContext, path: str, as_sketch: Optional[bool] = None, plane: str = "XY",
+                layers: Optional[Sequence[str]] = None, scale: Optional[float] = None, label: Optional[str] = None,
+                body: Optional[str] = None) -> Dict[str, Any]:
+    """Import a CAD, mesh, FreeCAD or 2D drawing file into the active document (created if needed).
+
+    The keyword options apply to 2D drawings (DXF, SVG) only; see :func:`io2d.import_drawing`.
+    """
     if not os.path.exists(path):
         raise ToolError("file not found: %s" % path)
+    ext = os.path.splitext(path)[1].lower()
+    if ext in DRAWING_FORMATS:
+        from .io2d import import_drawing
+
+        return import_drawing(ctx, path, as_sketch=as_sketch, plane=plane, layers=layers, scale=scale, label=label,
+                              body=body)
     doc = ctx.active_doc(create=True)
     before = {o.Name for o in doc.Objects}
-    ext = os.path.splitext(path)[1].lower()
     if ext in CAD_FORMATS:
         try:
             import Import  # type: ignore
@@ -209,11 +220,81 @@ def register(reg: ToolRegistry) -> None:
 
     @reg.tool(
         "import_file",
-        "Import a CAD or mesh file (STEP, IGES, BREP, STL, OBJ, PLY, or another FreeCAD .FCStd) into the active document.",
-        {"path": string("File path.")},
+        """
+        Import a file into the active document: CAD (STEP, IGES, BREP), mesh (STL, OBJ, PLY), another
+        FreeCAD .FCStd, or a 2D drawing (DXF, SVG). A 2D drawing becomes a sketch on a base plane that
+        extrude and pocket can use directly (closed outlines become the outer profile and holes).
+        Its result gives the size, the unit assumed (check the size is plausible; 'scale' fixes it),
+        the file's layers, and closed and open contours with the location of small gaps.
+        """,
+        {
+            "path": string("File path."),
+            "as_sketch": boolean("DXF/SVG: create a sketch (default true; very large drawings default to a "
+                                 "shape). false creates a plain wire shape instead."),
+            "plane": enum("DXF/SVG: plane to put the drawing on (default XY). XY: x->X, y->Y; XZ: x->X, y->Z; "
+                          "YZ: x->Y, y->Z.", ["XY", "XZ", "YZ"], default="XY"),
+            "layers": array({"type": "string"}, "DXF/SVG: import only these layers (default: all visible layers)."),
+            "scale": num("DXF/SVG: millimetres per drawing unit, overriding the unit in the file "
+                         "(25.4 for inches, 0.3528 for 72 dpi SVGs).", minimum=1e-9),
+            "label": string("DXF/SVG: label of the new sketch or shape (default: the file name)."),
+            "body": string("DXF/SVG: PartDesign Body to put the sketch in (default: a free-standing sketch)."),
+        },
         required=["path"],
         mutates=True,
         category="io",
     )
     def import_file(ctx: FreeCADContext, a: Dict[str, Any]):
-        return import_path(ctx, resolve_path(ctx, a["path"]))
+        path = resolve_path(ctx, a["path"])
+        ext = os.path.splitext(path)[1].lower()
+        options = ("as_sketch", "layers", "scale", "label", "body")
+        if ext not in DRAWING_FORMATS and any(a.get(k) is not None for k in options):
+            raise ToolError("%s only apply to 2D drawings (DXF, SVG)" % ", ".join(k for k in options if a.get(k) is not None))
+        return import_path(ctx, path, as_sketch=a.get("as_sketch"), plane=a["plane"], layers=a.get("layers"),
+                           scale=a.get("scale"), label=a.get("label"), body=a.get("body"))
+
+    @reg.tool(
+        "export_2d",
+        """
+        Write a 2D profile as DXF or SVG for laser, waterjet, plasma or CNC-router cutting. DXF is R12
+        in millimetres with true LINE, ARC and CIRCLE entities (round holes stay circles); SVG is in
+        millimetres too. Modes:
+        - face: a planar face ('Pad:Face6'), a sketch or another flat object, as outer outline plus
+          holes, drawn in the face's own plane;
+        - section: the cut through the object at a plane ('origin', 'normal');
+        - projection: the outline seen along 'direction' (hidden edges optional).
+        The drawing is seen from outside: x to the right, y up (global Z, or global Y when looking
+        straight down). The result lists entity counts, circle diameters, size and open contours.
+        """,
+        {
+            "path": string("Target .dxf or .svg file, e.g. 'plate.dxf'."),
+            "source": string("Object, or one face as 'Object:FaceN' (find faces with get_topology)."),
+            "mode": enum("face, section or projection. Default: face for a face, sketch or flat object, "
+                         "else projection.", ["face", "section", "projection"]),
+            "origin": vec3("section: a point on the cutting plane (default: the object's bounding-box center)"),
+            "normal": vec3("section: normal of the cutting plane, pointing toward the viewer (default [0, 0, 1])"),
+            "direction": vec3("projection: view direction from the part toward the viewer (default [0, 0, 1], "
+                              "the top view; front [0, -1, 0], right [1, 0, 0])"),
+            "hidden_lines": boolean("projection: also draw hidden edges, dashed, on layer HIDDEN.", default=False),
+            "layer": string("Layer of the profile (default CUT).", default="CUT"),
+            "approximate_splines": boolean("Replace splines and ellipses with arcs within 'tolerance' (default "
+                                           "true, best for CAM). false keeps them as curves in SVG; DXF R12 has "
+                                           "no splines, so there they become fine polylines.", default=True),
+            "tolerance": num("Largest deviation (mm) when curves are approximated (default 0.01).", default=0.01,
+                             minimum=0.0001),
+            "move_to_origin": boolean("Put the drawing's lower-left corner at (0, 0) (default true). false keeps "
+                                      "the drawing plane's coordinates (a sketch's own coordinates).", default=True),
+            "overwrite": boolean("Replace an existing file.", default=False),
+        },
+        required=["path", "source"],
+        category="io",
+    )
+    def export_2d(ctx: FreeCADContext, a: Dict[str, Any]):
+        from .io2d import export_profile
+
+        path = resolve_path(ctx, a["path"])
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in DRAWING_FORMATS:
+            raise ToolError("export_2d writes .dxf or .svg files, not %r; use export_file for 3D formats" % (ext or path))
+        if os.path.exists(path) and not a["overwrite"]:
+            raise ToolError("%s already exists; set overwrite=true to replace it" % path)
+        return export_profile(ctx, path, a)

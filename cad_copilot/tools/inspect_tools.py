@@ -10,7 +10,7 @@ from .fc import FreeCADContext, r, rv
 from .registry import ToolError, ToolRegistry, boolean, string
 
 
-def _resolve(ctx: FreeCADContext, ref: str):
+def resolve_reference(ctx: FreeCADContext, ref: str):
     """'Box' -> (obj, shape); 'Box:Face3' or 'Box.Face3' -> (obj, sub-shape)."""
     obj_name, sub = ref, None
     for sep in (":", "."):
@@ -61,7 +61,7 @@ def register(reg: ToolRegistry) -> None:
         category="inspect",
     )
     def measure(ctx: FreeCADContext, args: Dict[str, Any]):
-        obj_a, sh_a, sub_a = _resolve(ctx, args["a"])
+        obj_a, sh_a, sub_a = resolve_reference(ctx, args["a"])
         if not args.get("b"):
             if sub_a:
                 return {"reference": args["a"], **describe_element(ctx, sh_a, sub_a)}
@@ -77,7 +77,7 @@ def register(reg: ToolRegistry) -> None:
                 except Exception:
                     pass
             return out
-        obj_b, sh_b, sub_b = _resolve(ctx, args["b"])
+        obj_b, sh_b, sub_b = resolve_reference(ctx, args["b"])
         dist, pairs, _info = sh_a.distToShape(sh_b)
         out = {"a": args["a"], "b": args["b"], "min_distance": r(dist)}
         if pairs:

@@ -199,3 +199,32 @@ def test_mesh_and_freecad_uploads(web, tmp_path, App):
         fh.write("this is not STEP")
     res = upload(svc, pid, bad)
     assert res["file"] == "broken.step" and (res["import_error"] or res["imported"]["count"] == 0)
+
+
+def test_dxf_upload_becomes_a_sketch_to_pad_and_cut(web):
+    from test_2d_freecad import PLATE_AREA, fixture
+
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Laser plate")["id"]
+    res = upload(svc, pid, fixture("plate.dxf"))
+    assert res["import_error"] is None and res["imported"]["objects"] == ["plate"]
+    p = svc.project(pid)
+    assert p["primary_file"] == "" and p["default_format"] == "step"  # a drawing is not the model's file
+    assert {f["name"]: f["kind"] for f in p["files"]} == {"plate.dxf": "2d"}
+    with pytest.raises(StoreError) as exc:
+        svc.export_model(pid, "step")
+    assert exc.value.status == 409 and "only 2D geometry" in str(exc.value)
+
+    provider.script = [
+        [ToolCall("a", "extrude", {"profile": "plate", "length": 3, "label": "Plate"})],
+        [ToolCall("b", "export_2d", {"path": "cut/plate.dxf", "source": "Plate"})],
+        "Padded the outline 3 mm and wrote cut/plate.dxf for the laser.",
+    ]
+    events = chat(svc, worker, pid, "Pad it 3 mm and give me a DXF for laser cutting")
+    ends = [e for e in events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok", "ok"], [e["result"] for e in ends]
+    assert '"CIRCLE": 4' in ends[1]["result"]
+    files = {f["name"]: f for f in events[-1]["files"]}
+    assert files["cut/plate.dxf"]["kind"] == "2d" and files["cut/plate.dxf"]["source"] == "copilot"
+    path, name, _ = svc.export_model(pid, "step")
+    assert name == "Laser-plate.step" and abs(volume_of(path) - 3 * PLATE_AREA) < 1e-3

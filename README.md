@@ -22,7 +22,7 @@ installing anything.
 
 - **Chat panel inside FreeCAD.** It docks beside the 3D view and streams the model's replies. Each tool
   call shows as a line you can click to expand, and Stop cancels mid-reply.
-- **36 CAD tools**:
+- **37 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check
   - create: primitives, sketches with constraints, extrude/pad, pocket, revolve/groove, loft, sweep,
@@ -30,6 +30,8 @@ installing anything.
   - modify: booleans, fillet, chamfer, shell, linear/polar/mirror patterns, move/rotate, copy, delete
   - parametric: parameter spreadsheets and expressions
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
+  - 2D: DXF and SVG drawings import as sketches; faces, sections and projections export as DXF or SVG
+    for laser, waterjet, plasma and CNC-router cutting (see [2D drawings](docs/dxf-svg.md))
   - view: screenshots for vision models
   - escape hatch: `run_python` (asks for your approval) and `inspect_api` for FreeCAD API lookup
 - **Works with both FreeCAD workflows.** Tools detect Part (CSG) versus PartDesign (Body and feature
@@ -41,8 +43,8 @@ installing anything.
   so "fillet the selected edges by 2 mm" works.
 - **Multiple model profiles.** Switch models mid-conversation; the history converts between providers.
 - **Headless CLI** for scripting and batch generation with `freecadcmd`.
-- **Web app with projects.** Create a project, upload STEP, IGES, STL, OBJ or FreeCAD files, ask the
-  copilot to change them, and download the changed model as STEP, STL, FCStd and more.
+- **Web app with projects.** Create a project, upload STEP, IGES, STL, OBJ, FreeCAD, DXF or SVG files, ask
+  the copilot to change them, and download the changed model as STEP, STL, FCStd and more.
 
 ## Install
 
@@ -96,6 +98,7 @@ Type a request and press **Enter**. Some examples:
 - *"Make the wall thickness a parameter so I can change it later."*
 - *"What is the volume and mass of this part in aluminium?"*
 - *"Export the body as STEP and STL to ~/exports."*
+- *"Import outline.dxf, pad it 3 mm and add the holes."* / *"Export the top face as DXF for laser cutting."*
 
 Tips:
 
@@ -125,10 +128,12 @@ to work in:
 2. **Upload CAD files.** Use the button, or drag files onto the page. STEP, IGES, BREP, STL, OBJ, 3MF,
    PLY and FreeCAD `.FCStd` files are added to the project's model straight away, so you can ask about
    them ("what is the wall thickness?") or change them ("add four M5 holes 8 mm from the corners").
+   DXF and SVG drawings become sketches ("pad this outline 3 mm"); they never set the download name or
+   format, which come from the first 3D file.
 3. **Download the changed model** with **Download**. The default is the format you uploaded, saved
    under the uploaded file's name (`bracket.step` comes back as `bracket.step`). The ▾ menu offers STEP,
    IGES, BREP, STL, OBJ, 3MF, PLY and FreeCAD. Files the copilot exports appear in the project's file
-   list for download too.
+   list for download too, including DXF and SVG cutting files ("export the top face as DXF").
 
 Start it with FreeCAD's Python; FreeCAD does the CAD work on the server:
 
@@ -195,6 +200,7 @@ Interactive commands: `/new`, `/undo`, `/usage`, `/save file.FCStd`, `/export fi
 cad_copilot/
   llm/        provider-neutral messages + adapters (anthropic, openai_compat, gemini), stdlib HTTP/SSE
   tools/      registry + schema validation, FreeCAD context (transactions/rollback), tool modules
+  drawing2d/  DXF and SVG readers and writers, 2D geometry (standard library, no FreeCAD)
   agent/      agent loop, system prompt, <freecad_context> builder, session save/load
   gui/        Qt dock panel, settings dialog, main-thread executor, FreeCAD commands
   web/        web app: project store, FreeCAD worker + chat turns, HTTP/SSE server, browser UI

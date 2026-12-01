@@ -26,7 +26,8 @@
 | Layer | Depends on | Notes |
 |---|---|---|
 | `llm` | stdlib | Neutral `Message` model; one adapter per wire protocol |
-| `tools` | `llm.types`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
+| `drawing2d` | stdlib | 2D geometry, DXF and SVG readers and writers (no FreeCAD) |
+| `tools` | `llm.types`, `drawing2d`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |
 | `gui` | everything; Qt | Panel, settings, commands |
 | `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, browser UI |
@@ -81,10 +82,31 @@ calls. Every FreeCAD interaction (building the context, running tools, approval 
 `MainThreadExecutor.call()`, which posts the job to the Qt main thread and blocks the worker until it
 finishes. UI updates travel the other way through a queued Qt signal (`EventBridge`).
 
+### 2D drawings (DXF, SVG)
+`drawing2d/` reads and writes DXF and SVG with the standard library, into one neutral entity model
+(lines, counter-clockwise arcs, circles, elliptical arcs as conjugate diameters, clamped B-splines) in
+millimetres with y up. `tools/io2d.py` converts between those entities and FreeCAD geometry. We don't use
+FreeCAD's importers because they behave differently between versions: on FreeCAD 1.0 the C++
+`Import.readDXF` fails headless, on newer versions it adds Draft layer objects to the document, and
+Draft's `importSVG` places drawings differently on 1.0 and later. None of them give us layers, units
+and sketch geometry consistently. Our own readers make the import identical in the panel, the CLI and
+the web app, and the whole format layer is unit-tested without FreeCAD.
+
+- **Import** joins end points within 0.01 mm exactly (lines move, arcs are refitted through the joined
+  end points, spline end poles move), adds coincident constraints (up to 1000 curves; the solver is
+  checked and the constraints dropped if it fails), and reports contours, gaps and the unit assumed.
+  SVG parsing accepts only plain text entities (Illustrator declares some), never nested, parameter
+  or external ones, so a hostile upload can't expand entities or read files.
+- **Export** maps edges into a view frame (z toward the viewer, y up) by projecting points on its
+  axes, so circles stay circles. Projections rotate the shape so that frame is global XY, then use
+  `TechDraw.projectEx` along +Z, whose output frame is fixed for that direction. DXF output is R12
+  (`AC1009`) with `$INSUNITS = 4` because cutting software reads it most reliably; R12 has no ellipses
+  or splines, so those become arcs (default) or polylines.
+
 ### Safety
 - `run_python` is marked `risky`: the user approves each call, unless auto-approve is on or they chose
   "always allow in this chat".
-- `export_file` refuses to overwrite files unless the model sets `overwrite=true`.
+- `export_file` and `export_2d` refuse to overwrite files unless the model sets `overwrite=true`.
 - `delete_objects` refuses to delete objects that others depend on unless asked explicitly.
 - A refusal, an output cut off at `max_tokens`, or a cancelled turn always leaves a valid history.
   Tool calls in a truncated response are answered with an error instead of being run.
@@ -119,8 +141,9 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
   reloads) replays from where it stopped (`Last-Event-ID`). The saved conversation uses the session
   format from `agent/session.py`, and `transcript_entries` turns it back into the page's rows.
 - **Downloads** export the visible top-level shapes to a temporary file (`saveCopy` for FCStd). The
-  file keeps the first uploaded file's name and, if the format matches, its extension spelling. CAD
-  formats cannot hold meshes; those are listed in the `X-Omitted-Meshes` response header.
+  file keeps the first uploaded 3D file's name and, if the format matches, its extension spelling
+  (DXF and SVG uploads, file kind `2d`, never become this primary file). CAD formats cannot hold
+  meshes; those are listed in the `X-Omitted-Meshes` response header.
 - **Security.** Changes need an `X-CAD-Copilot` request header, which other web sites cannot send
   without a CORS preflight that the server never grants. On a loopback address the `Host` header must
   be a loopback name (DNS-rebinding guard). Upload names are reduced to a plain file name, and file
