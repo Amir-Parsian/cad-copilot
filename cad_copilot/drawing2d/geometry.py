@@ -292,6 +292,8 @@ def make_ellipse(center: Point, u: Point, v: Point, t0: float = 0.0, t1: float =
             return Circle(center, r, layer)
         a = math.atan2(u[1], u[0])
         return make_arc(center, r, a + t0, a + t1, layer)
+    shift = math.floor(t0 / TAU) * TAU  # t0 in [0, 2 pi)
+    t0, t1 = t0 - shift, t1 - shift
     if full:
         t1 = t0 + TAU
     return Ellipse(center, u, v, t0, t1, layer)
@@ -652,7 +654,8 @@ def bbox(entities: Sequence[Entity]) -> Optional[Tuple[float, float, float, floa
             add(ellipse_point(e, e.t0))
             add(ellipse_point(e, e.t1))
             for base in (math.atan2(e.v[0], e.u[0]), math.atan2(e.v[1], e.u[1])):
-                for k in range(-3, 4):
+                # stationary points of x(t) and y(t): base + k pi, for every k inside [t0, t1]
+                for k in range(int(math.floor((e.t0 - base) / math.pi)), int(math.ceil((e.t1 - base) / math.pi)) + 1):
                     t = base + k * math.pi
                     if e.t0 < t < e.t1:
                         add(ellipse_point(e, t))
@@ -790,6 +793,8 @@ def snap_endpoints(entities: Sequence[Entity], tol: float) -> List[Entity]:
     out: List[Entity] = []
     for i, e in enumerate(entities):
         if i not in ends:
+            if isinstance(e, Spline) and e.poles[-1] != e.poles[0]:  # closed within tol: close it exactly
+                e = replace(e, poles=list(e.poles[:-1]) + [e.poles[0]])
             out.append(e)
             continue
         s, t = (clusters.points[c] for c in ends[i])
@@ -822,6 +827,14 @@ def _key(e: Entity, digits: int) -> tuple:
     if isinstance(e, Circle):
         return ("c", rp(e.center), round(e.radius, digits))
     a, b = sorted([rp(start_point(e)), rp(end_point(e))])
+    if isinstance(e, Ellipse):
+        major, minor, _ = ellipse_axes(e)
+        angle = round(math.atan2(major[1], major[0]) % math.pi, digits)
+        shape = (rp(e.center), round(math.hypot(*major), digits), round(math.hypot(*minor), digits), angle)
+        return ("e",) + shape + ((None,) if is_closed(e) else (a, b, rp(mid_point(e))))
+    if isinstance(e, Spline):
+        poles = [rp(p) for p in e.poles]
+        return ("s", e.degree, min(tuple(poles), tuple(reversed(poles))))
     return (kind(e), a, b, rp(mid_point(e)))
 
 

@@ -24,6 +24,7 @@ from cad_copilot.drawing2d.geometry import (
     chain,
     clamp_spline,
     counts,
+    dedupe,
     dist,
     ellipse_axes,
     ellipse_point,
@@ -468,3 +469,53 @@ def test_damaged_files_are_read_safely():
     d = read_svg(b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0 A 1e-200 1e-200 0 0 1 5 5"/>'
                  b'<circle cx="1e400" cy="0" r="1"/></svg>')
     assert [type(e).__name__ for e in d.entities] == ["Line"] and d.skipped == {"curve with invalid numbers": 1}
+
+
+def test_self_referencing_svg_and_dxf_files_stop():
+    import time
+
+    start = time.time()
+    loop = read_svg(b'<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><line x1="0" y1="0" x2="1" y2="0"/>'
+                    b'<use href="#g"/><use href="#g"/></g></svg>')
+    assert loop.skipped == {"use that refers to itself": 2} and len(loop.entities) == 1
+    fan = b"".join(b'<g id="g%d"><use href="#g%d"/><use href="#g%d"/><use href="#g%d"/></g>' % (i + 1, i, i, i)
+                   for i in range(20))  # 3^20 copies without a cycle: stops at the curve limit
+    deep = read_svg(b'<svg xmlns="http://www.w3.org/2000/svg"><defs><line id="g0" x1="0" y1="0" x2="1" y2="0"/>' + fan
+                    + b'</defs><use href="#g20"/></svg>')
+    assert len(deep.entities) == 200000 and "more than 200000 curves" in deep.notes[0]
+    head = b"0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nA\n10\n0\n20\n0\n"
+    tail = b"0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nINSERT\n2\nA\n%s0\nENDSEC\n0\nEOF\n"
+    nested = read_dxf(head + b"0\nINSERT\n2\nA\n" * 10 + tail % b"")
+    assert nested.skipped == {"block that contains itself": 10} and nested.entities == []
+    empty = read_dxf(head + tail % b"70\n30000\n71\n30000\n")  # 9e8 copies of nothing
+    assert empty.entities == [] and empty.notes == []
+    text = read_dxf(head + b"0\nTEXT\n8\n0\n1\nx\n" + tail % b"70\n30000\n71\n30000\n")
+    assert "too many copies" in text.notes[0]
+    assert time.time() - start < 30
+
+
+def test_svg_writer_draws_rational_and_high_degree_splines():
+    quarter = Spline(2, [(0, 10), (10, 10), (10, 0)], [0, 0, 0, 1, 1, 1], [1, math.sqrt(0.5), 1])  # clockwise
+    s_curve = Spline(4, [(0, 0), (10, 20), (20, 0), (30, -20), (40, 0)], [0] * 5 + [1] * 5)
+    for curve in (quarter, s_curve):
+        box = bbox([curve])
+        curve = transform(curve, Affine.translate(-box[0], -box[1]))  # the page starts at the bounding box
+        back = read_svg(write_svg([curve]).encode()).entities
+        assert set(counts(back)) == {"arcs"}
+        assert max(min(off_curve(p, e) for e in back) for p in sample(curve, 0.002)) < 0.011
+
+
+def test_ellipse_bbox_dedupe_and_nearly_closed_splines():
+    # DXF end parameter below the start: the parameters run past 3 pi
+    arc = make_ellipse((0, 0), (-10, 1), (-0.5, -5), 5.5, 4.0 + TAU)
+    pts = sample(arc, 1e-5)
+    assert bbox([arc]) == pytest.approx((min(p[0] for p in pts), min(p[1] for p in pts),
+                                         max(p[0] for p in pts), max(p[1] for p in pts)), abs=1e-4)
+    wide, round_ = make_ellipse((50, 50), (40, 0), (0, 20)), make_ellipse((50, 50), (40, 0), (0, 35))
+    assert len(dedupe([wide, round_, make_ellipse((50, 50), (-40, 0), (0, -20))])) == 2
+    s1 = Spline(2, [(0, 0), (5, 5), (10, 0)], [0, 0, 0, 1, 1, 1])
+    s2 = Spline(2, [(0, 0), (5, 9), (10, 0)], [0, 0, 0, 1, 1, 1])
+    assert len(dedupe([s1, s2, Spline(2, [(10, 0), (5, 5), (0, 0)], [0, 0, 0, 1, 1, 1])])) == 2
+    loop = Spline(3, [(0, 0), (10, 10), (20, 0), (0.003, 0.004)], [0] * 4 + [1] * 4)
+    closed = snap_endpoints([loop], 0.01)[0]
+    assert closed.poles[-1] == closed.poles[0] and start_point(closed) == end_point(closed)

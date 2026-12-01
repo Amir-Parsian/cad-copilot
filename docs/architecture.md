@@ -96,7 +96,9 @@ the web app, and the whole format layer is unit-tested without FreeCAD.
   end points, spline end poles move), adds coincident constraints (up to 1000 curves; the solver is
   checked and the constraints dropped if it fails), and reports contours, gaps and the unit assumed.
   SVG parsing accepts only plain text entities (Illustrator declares some), never nested, parameter
-  or external ones, so a hostile upload can't expand entities or read files.
+  or external ones, so a hostile upload can't expand entities or read files. Both readers also bound
+  their work: self-referencing blocks and `<use>` elements are skipped, and block and `<use>`
+  expansion stops at a fixed limit, so an upload cannot stall the shared FreeCAD worker.
 - **Export** maps edges into a view frame (z toward the viewer, y up) by projecting points on its
   axes, so circles stay circles. Projections rotate the shape so that frame is global XY, then use
   `TechDraw.projectEx` along +Z, whose output frame is fixed for that direction. DXF output is R12

@@ -58,6 +58,7 @@ INSUNITS: Dict[int, Tuple[str, float]] = {
 }
 
 MAX_ENTITIES = 200000
+MAX_WORK = 1000000  # entities and block copies visited, so empty or text-only blocks are bounded too
 _MAX_BLOCK_DEPTH = 16
 _TEXT_TYPES = {"TEXT", "MTEXT", "ATTDEF", "ATTRIB"}
 
@@ -345,6 +346,16 @@ class _Reader:
         self.blocks = blocks
         self.count = 0
         self.truncated = False
+        self.work = 0
+        self.too_complex = False
+        self.expanding: List[str] = []  # blocks being expanded (a block that inserts itself never ends)
+
+    def spend(self) -> bool:
+        """Count one unit of work; False (and stop) once the limit is reached."""
+        self.work += 1
+        if self.work > MAX_WORK:
+            self.too_complex = self.truncated = True
+        return not self.truncated
 
     def emit(self, e: Optional[Entity], m: Affine, layer: str) -> None:
         if e is None:
@@ -364,7 +375,7 @@ class _Reader:
 
     def run(self, records: List[Tuple[str, Tags]], m: Affine, parent_layer: Optional[str], depth: int) -> None:
         i, n = 0, len(records)
-        while i < n:
+        while i < n and self.spend():
             kind, tags = records[i]
             i += 1
             if kind == "POLYLINE":
@@ -520,20 +531,27 @@ class _Reader:
         if depth >= _MAX_BLOCK_DEPTH:
             self.d.skip("blocks nested too deeply")
             return
+        if name.upper() in self.expanding:
+            self.d.skip("block that contains itself")
+            return
         ins = (_f(tags, 10), _f(tags, 20))
         sx, sy = _f(tags, 41, 1.0), _f(tags, 42, 1.0)
         rot = _f(tags, 50)
         cols, rows = max(1, _i(tags, 70, 1)), max(1, _i(tags, 71, 1))
         dx, dy = _f(tags, 44), _f(tags, 45)
-        if sx == 0 or sy == 0:
+        if sx == 0 or sy == 0 or not records:
             return
-        for r in range(rows):
-            for c in range(cols):
-                if self.truncated:
-                    return
-                bm = (Affine.translate(*ins) @ Affine.rotate(rot) @ Affine.translate(c * dx, r * dy)
-                      @ Affine.scale(sx, sy) @ Affine.translate(-base[0], -base[1]))
-                self.run(records, m @ bm, layer, depth + 1)
+        place = m @ Affine.translate(*ins) @ Affine.rotate(rot)
+        local = Affine.scale(sx, sy) @ Affine.translate(-base[0], -base[1])
+        self.expanding.append(name.upper())
+        try:
+            for r in range(rows):
+                for c in range(cols):
+                    if not self.spend():
+                        return
+                    self.run(records, place @ Affine.translate(c * dx, r * dy) @ local, layer, depth + 1)
+        finally:
+            self.expanding.pop()
 
 
 def _through(points: Sequence[Tuple[float, float]]) -> List[Entity]:
@@ -601,7 +619,9 @@ def read_dxf(data: bytes) -> Drawing:
 
     reader = _Reader(drawing, blocks)
     reader.run(_records(sections["ENTITIES"]), Affine(), None, 0)
-    if reader.truncated:
+    if reader.too_complex:
+        drawing.notes.append("the drawing's block references expand to too many copies; the rest were left out")
+    elif reader.truncated:
         drawing.notes.append("the drawing has more than %d curves; the rest were left out" % MAX_ENTITIES)
     if drawing.scale != 1.0:
         s = Affine.scale(drawing.scale)

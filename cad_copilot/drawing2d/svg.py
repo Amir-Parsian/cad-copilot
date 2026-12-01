@@ -32,6 +32,7 @@ from .geometry import (
     bezier,
     bezier_segments,
     chain,
+    dist,
     ellipse_axes,
     ellipse_point,
     end_point,
@@ -48,6 +49,7 @@ INKSCAPE_NS = "http://www.inkscape.org/namespaces/inkscape"
 XLINK_NS = "http://www.w3.org/1999/xlink"
 PX_PER_MM = 96.0 / 25.4  # CSS pixels
 MAX_ENTITIES = 200000
+MAX_STEPS = 1000000  # elements walked, counting each <use> expansion
 
 # length units in CSS pixels (user units)
 _UNITS = {"": 1.0, "px": 1.0, "mm": PX_PER_MM, "cm": 10.0 * PX_PER_MM, "q": 0.25 * PX_PER_MM, "in": 96.0,
@@ -110,11 +112,15 @@ def _segment(e: Entity, forward: bool, tolerance: float) -> str:
             segs = [list(reversed(s)) for s in reversed(segs)]
         cmd = {1: "L", 2: "Q", 3: "C"}[e.degree]
         return " ".join("%s %s" % (cmd, " ".join(_pt(p) for p in s[1:])) for s in segs)
-    # higher-degree or rational splines: arcs within the tolerance
+    # higher-degree or rational splines: arcs within the tolerance, each drawn from the current point
     pieces = fit_arcs(sample(e, tolerance * 0.25), tolerance, e.layer)
-    if not forward:
-        return " ".join(_segment(p, False, tolerance) for p in reversed(pieces))
-    return " ".join(_segment(p, True, tolerance) for p in pieces)
+    cur = start_point(e) if forward else end_point(e)
+    out = []
+    for p in (pieces if forward else reversed(pieces)):
+        fwd = dist(start_point(p), cur) <= dist(end_point(p), cur)
+        out.append(_segment(p, fwd, tolerance))
+        cur = end_point(p) if fwd else start_point(p)
+    return " ".join(out)
 
 
 def write_svg(entities: Sequence[Entity], layers: Optional[Dict[str, Dict[str, object]]] = None,
@@ -429,8 +435,20 @@ class _Reader:
         self.ids = {el.get("id"): el for el in root.iter() if el.get("id")}
         self.raw: List[Tuple[Entity, Affine, str]] = []
         self.incomplete = 0
+        self.steps = 0
+        self.open: set = set()  # elements being walked (a <use> of one of them would never end)
 
     def walk(self, el: ET.Element, m: Affine, layer: str, depth: int = 0, top: bool = False) -> None:
+        self.steps += 1
+        if self.steps > MAX_STEPS or len(self.raw) >= MAX_ENTITIES:
+            return
+        self.open.add(id(el))
+        try:
+            self._walk(el, m, layer, depth, top)
+        finally:
+            self.open.discard(id(el))
+
+    def _walk(self, el: ET.Element, m: Affine, layer: str, depth: int, top: bool) -> None:
         tag = _local(el.tag)
         if tag in _NOT_RENDERED or _hidden(el) or depth > 64:
             return
@@ -449,8 +467,11 @@ class _Reader:
         if tag == "use":
             ref = el.get("{%s}href" % XLINK_NS) or el.get("href") or ""
             target = self.ids.get(ref[1:]) if ref.startswith("#") else None
-            if target is None or target is el:
+            if target is None:
                 self.d.skip("use without a target")
+                return
+            if id(target) in self.open:
+                self.d.skip("use that refers to itself")
                 return
             m = m @ Affine.translate(_length(el.get("x")), _length(el.get("y")))
             if _local(target.tag) == "symbol":
@@ -588,6 +609,9 @@ def read_svg(data: bytes) -> Drawing:
         drawing.notes.append("%d path(s) had invalid data; only their first part was read" % reader.incomplete)
     if len(reader.raw) >= MAX_ENTITIES:
         drawing.notes.append("the drawing has more than %d curves; the rest were left out" % MAX_ENTITIES)
+    elif reader.steps > MAX_STEPS:
+        drawing.notes.append("the drawing's <use> references expand to more than %d elements; the rest were left "
+                             "out" % MAX_STEPS)
     for e in drawing.entities:
         drawing.layers[e.layer] = drawing.layers.get(e.layer, 0) + 1
     return drawing
