@@ -23,14 +23,15 @@ The result tells the copilot (and you) what was read:
 
 - **size and position** in millimetres, and **the unit assumed**: from `$INSUNITS` in DXF, and from
   `width`, `height` and `viewBox` in SVG. A file without a unit is read as millimetres (DXF) or CSS pixels
-  at 96 dpi (SVG), with a warning that gives the resulting size, so a wrong guess is easy to spot.
+  at 96 dpi (SVG; points for Adobe Illustrator files, whose "px" is 1/72 in), with a warning that gives the
+  resulting size, so a wrong guess is easy to spot.
 - **closed and open contours.** Open contours can't be extruded. End points closer than 0.01 mm are
   joined automatically. Larger gaps are listed with their coordinates, and the copilot can close them with
   a line.
 - **layers** with how many curves each has, and anything left out (text, dimensions, hatches, points,
   layers that are off or frozen).
 
-Arcs and circles stay arcs and circles. Ellipses and splines stay exact (B-splines in the sketch). Sketches
+Arcs and circles stay arcs and circles, ellipses stay ellipses and splines become exact B-splines. Sketches
 with up to 1000 curves get coincident constraints at their joints, so they behave like hand-drawn
 sketches when you edit them. Drawings with more than 5000 curves are imported as a wire shape unless you
 ask for a sketch.
