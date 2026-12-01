@@ -57,6 +57,69 @@ keeps:
 If you switch to a different provider mid-conversation, adapters rebuild the turn from the neutral
 blocks (text plus tool calls) and drop provider-specific reasoning state.
 
+### Context management: compaction as a view over the full log
+`Agent.messages` stays the complete log: the transcript, saving and loading, and export all use it. What
+a request sends is a *request view* (`agent/compaction.py`), built from the log and a persisted
+`Checkpoint`:
+
+```
+view = build_view(messages, checkpoint, provider.detach)
+checkpoint = {summary, upto, images_upto, context_upto, results_upto, raw_from}
+```
+
+- messages before `upto` are replaced by `summary`, which leads the first kept user message as a
+  `<conversation_summary>` block. `upto` is always a turn boundary, so a tool call is never separated
+  from its result (`is_cut`);
+- images before `images_upto` become `[screenshot removed to save context]`, `<freecad_context>` blocks
+  before `context_upto` are dropped, and tool results before `results_upto` are shortened to a head and
+  tail with `[shortened: ...]`;
+- assistant messages before `raw_from` are *detached* (`Provider.detach`): by default they lose
+  `Message.raw` and are rebuilt from neutral blocks without reasoning. Gemini keeps them unchanged, because
+  thought signatures are not tied to the history before them and Gemini requires them on the current
+  turn's function calls;
+- a final pass (`pair_tool_calls`) answers any unanswered tool call and drops results without a call, so
+  even a damaged log produces a valid request.
+
+**Why a checkpoint instead of recomputing the view per request.** Providers bind state to the exact
+history. Prompt caches match on prefixes, and an Anthropic thinking block is only valid after the
+unchanged history that produced it: replaying it after any edit to earlier messages is rejected. So the
+checkpoint changes only in a *compaction event*, its boundaries only move forward, and between events the
+view grows append-only, exactly like the uncompacted history. Each event detaches every assistant message
+before it, which removes a leading run of thinking blocks; that is allowed, unlike removing blocks from the
+middle. Unchanged messages in the view are the log's own objects, so their raw payloads replay as before.
+
+**When it compacts.**
+
+- *At turn start* (`MODE_AUTO`): the view is computed once per user turn, never between steps of a tool
+  loop, so all steps share one stable prefix. If the estimated request passes `compact_threshold` (default
+  70%) of the budget (the context window minus room for the reply), `compaction.plan` tries candidates
+  cheapest first: screenshots, then document snapshots, then long tool results older than the last
+  `keep_recent_turns` turns (default 6), then a summary of the turns before the last K (K = 6 down to 1).
+  It takes the first candidate under the target (75% of the threshold, so the conversation can grow
+  before the next event), skipping candidates that would not make the request smaller.
+- *Reactive* (`MODE_REACTIVE`): when the provider answers with `ContextLengthError` anyway, the agent
+  learns the real limit from the error (`parse_context_error`, or from the failed request's size),
+  compacts everything before the current turn (and, if needed, the current turn's older results), and
+  retries the step once. Only if that retry fails too does the user see the error.
+- *Manual* (`MODE_MANUAL`): `Agent.compact()` (CLI `/compact`, panel ☰ menu, web project menu)
+  summarizes the whole conversation so far.
+
+Summaries come from one extra provider call without tools, on the current profile or the optional
+`summary_profile`. The older turns are rendered as plain text (tool results and arguments clipped, images
+and document snapshots left out) and summarized into a structured note; very long stretches are summarized
+in chunks, each building on the previous summary. If summarizing fails, the cheaper strategies still apply.
+
+**Estimating size without a tokenizer.** The provider's usage report for the previous request
+(`input + cache read + cache write` tokens) is taken as its exact size; new messages are estimated at about
+4 characters per token and a fixed 1,500 tokens per image. Candidate views are estimated the same way,
+scaled by how far the estimate was off for the last request. The context window comes from the profile
+(`Profile.context_window`, else the model name or preset, else 128k) and shrinks to the limit learned from
+a `ContextLengthError`.
+
+The agent reports compaction with `AgentEvent("status", {"state": "compacting"})` and
+`AgentEvent("compacted", {...})`. Conversations are saved in session format 2 with the checkpoint in
+`meta["checkpoint"]`; format 1 files still load.
+
 ### Portable tool schemas
 Tool schemas use only what every provider accepts: no type unions, no free-form objects (the registry
 enforces this). Gemini gets an automatically reduced OpenAPI-subset copy. Arguments are validated and
@@ -135,10 +198,11 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
   `App.ActiveDocument`, so tools see the right model even with several projects busy at once. The
   approval prompt is the exception: it waits for the browser on the turn's own thread, so a pending
   approval never blocks other projects.
-- **Turns are event logs.** `start_turn` returns a turn id at once; the agent's events are recorded in
-  a `Turn` and streamed as Server-Sent Events with sequence ids. A browser that reconnects (or
-  reloads) replays from where it stopped (`Last-Event-ID`). The saved conversation uses the session
-  format from `agent/session.py`, and `transcript_entries` turns it back into the page's rows.
+- **Turns are event logs.** `start_turn` (and `start_compact`) returns a turn id at once; the agent's
+  events are recorded in a `Turn` and streamed as Server-Sent Events with sequence ids. A browser that
+  reconnects (or reloads) replays from where it stopped (`Last-Event-ID`). The saved conversation uses
+  the session format from `agent/session.py`, and `transcript_entries` turns it back into the page's
+  rows.
 - **Downloads** export the visible top-level shapes to a temporary file (`saveCopy` for FCStd). The
   file keeps the first uploaded file's name and, if the format matches, its extension spelling. CAD
   formats cannot hold meshes; those are listed in the `X-Omitted-Meshes` response header.
@@ -218,6 +282,8 @@ Guidelines:
 
 Subclass `llm.base.Provider` and implement `generate(request, on_event, cancel)` and `list_models()`.
 Convert `Message` lists to the wire format (use `Message.raw_for(self.kind)` to replay your own turns
-unchanged) and return a `ChatResponse` whose assistant message stores the raw payload. Register the kind
-in `llm/__init__.py:create_provider` and, optionally, add presets in `llm/presets.py`. Write tests with
-the `FakeHttp` fixture from `tests/conftest.py`.
+unchanged) and return a `ChatResponse` whose assistant message stores the raw payload. If that payload
+must still be replayed after context compaction rewrote earlier history, override `Provider.detach`
+(the default drops it). Register the kind in `llm/__init__.py:create_provider` and, optionally, add
+presets (and context windows) in `llm/presets.py`. Write tests with the `FakeHttp` fixture from
+`tests/conftest.py`; `ScriptedHttp` and `run_long_conversation` there drive a compacted conversation.

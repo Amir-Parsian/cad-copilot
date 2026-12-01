@@ -31,7 +31,7 @@ from .. import __version__
 from ..agent.agent import Agent, AgentEvent
 from ..agent.context import document_context, freecad_version
 from ..agent.prompts import build_system_prompt
-from ..agent.session import messages_from_json, messages_to_json
+from ..agent.session import agent_to_json, load_agent, messages_from_json
 from ..config import Settings, load_settings
 from ..llm.http import CancelToken
 from ..llm.types import Message, TextBlock, ToolResult
@@ -297,7 +297,13 @@ def event_json(ev: AgentEvent) -> Optional[Dict[str, Any]]:
     if k in ("text", "thinking"):
         return {"kind": k, "text": d.get("text", "")}
     if k == "status":
-        return {"kind": k, "step": d.get("step", 1)}
+        return {"kind": k, "state": d.get("state", "thinking"), "step": d.get("step", 1)}
+    if k == "compacted":
+        out = {"kind": k, "changed": bool(d.get("changed")), "mode": d.get("mode") or "",
+               "summarized_turns": int(d.get("summarized_turns") or 0), "error": d.get("error")}
+        if d.get("changed"):
+            out.update(before=int(d.get("before") or 0), after=int(d.get("after") or 0))
+        return out
     if k == "tool_call_start":
         return {"kind": k, "name": d.get("name") or "", "id": d.get("id") or ""}
     if k == "tool_start":
@@ -699,8 +705,39 @@ class ProjectService:
         threading.Thread(target=self._run_turn, args=(rt, agent, turn), name="cad-copilot-turn", daemon=True).start()
         return turn.id
 
+    def start_compact(self, pid: str) -> str:
+        """Compact the project's conversation for the model (in a turn of its own, like a chat turn)."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            agent = self._prepare_agent(rt, self.store.get(pid))
+            turn = rt.turn = Turn("")
+        threading.Thread(target=self._run_compact, args=(rt, agent, turn), name="cad-copilot-compact", daemon=True).start()
+        return turn.id
+
+    def _run_compact(self, rt: _Runtime, agent: Agent, turn: Turn) -> None:
+        status = "done"
+
+        def forward(ev: AgentEvent) -> None:
+            data = event_json(ev)
+            if data is not None:
+                turn.emit(data)
+
+        try:
+            changed = agent.compact(on_event=forward, cancel=turn.cancel)
+            if turn.cancel.cancelled:
+                status = "cancelled"
+            elif changed:
+                self.store.save_conversation(rt.pid, agent_to_json(agent, meta={"project": rt.pid}))
+        except Exception as exc:
+            status = "error"
+            turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
+        turn.emit({"kind": "done", "status": status})
+        turn.finish()
+
     def _prepare_agent(self, rt: _Runtime, project: Project) -> Agent:
-        from ..copilot import agent_settings
+        from ..copilot import agent_settings, summary_provider
 
         settings = self.load_settings()
         profile = (settings.get_profile(project.profile) if project.profile else None) or settings.active()
@@ -715,20 +752,21 @@ class ProjectService:
         provider = self.provider_factory(profile)
         if rt.agent is None:
             ctx = self.in_project(rt, lambda: rt.ctx)
-            agent = Agent(provider, registry, ctx, system, agent_settings(settings),
+            agent = Agent(provider, registry, ctx, system, agent_settings(settings, profile),
                           executor=_ProjectExecutor(self, rt), approver=self._approver(rt),
                           context_builder=lambda: self._context(rt))
             saved = self.store.load_conversation(rt.pid)
             if saved:
                 try:
-                    agent.messages = messages_from_json(saved)
+                    load_agent(agent, saved)
                 except (ValueError, KeyError, TypeError):
                     pass  # unreadable history: start afresh rather than fail every turn
             rt.agent = agent
         else:
             agent = rt.agent
             agent.provider, agent.registry, agent.system_prompt = provider, registry, system
-            agent.settings = agent_settings(settings)
+            agent.settings = agent_settings(settings, profile)
+        agent.summary_provider, agent.summary_window = summary_provider(settings, self.provider_factory)
         return agent
 
     def _context(self, rt: _Runtime) -> str:
@@ -805,7 +843,7 @@ class ProjectService:
     def _persist(self, rt: _Runtime) -> None:
         self.in_project(rt, self.backend.save)
         if rt.agent is not None:
-            self.store.save_conversation(rt.pid, messages_to_json(rt.agent.messages, meta={"project": rt.pid}))
+            self.store.save_conversation(rt.pid, agent_to_json(rt.agent, meta={"project": rt.pid}))
         self.store.update(rt.pid, lambda p: None)  # bumps 'updated'
 
     def turn(self, pid: str, turn_id: str) -> Turn:

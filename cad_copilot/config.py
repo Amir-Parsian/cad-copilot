@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
 from .llm.base import ProviderConfig
-from .llm.presets import PRESETS_BY_ID
+from .llm.presets import PRESETS_BY_ID, known_context_window
 
 
 @dataclass
@@ -37,6 +37,9 @@ class Profile:
     timeout: float = 600.0
     options: Dict[str, Any] = field(default_factory=dict)
     extra_headers: Dict[str, str] = field(default_factory=dict)
+    # Context window in tokens; 0 = automatic (from the model name or the preset). A smaller value makes
+    # the copilot compact long conversations earlier, which keeps each request cheaper.
+    context_window: int = 0
 
     @classmethod
     def from_preset(cls, preset_id: str, name: Optional[str] = None, model: Optional[str] = None) -> "Profile":
@@ -68,6 +71,21 @@ class Profile:
         )
 
     @property
+    def effective_context_window(self) -> int:
+        """The profile's context window: its own setting, else what the model name or preset says; 0 if unknown."""
+        try:
+            own = int(self.context_window or 0)
+        except (TypeError, ValueError):
+            own = 0
+        if own > 0:
+            return own
+        known = known_context_window(self.model)
+        if known:
+            return known
+        preset = PRESETS_BY_ID.get(self.preset)
+        return preset.context_window if preset else 0
+
+    @property
     def has_key(self) -> bool:
         return bool(self.api_key or (self.api_key_env and os.environ.get(self.api_key_env)))
 
@@ -88,6 +106,13 @@ class Settings:
     disabled_tools: List[str] = field(default_factory=list)
     show_thinking: bool = True
     open_panel_on_start: bool = False
+    # Long conversations: compact automatically, keeping this many recent turns verbatim, when a request
+    # would pass this share of the model's context window. Summaries use summary_profile ("" = the model
+    # in use), which can be a cheaper model.
+    context_management: bool = True
+    keep_recent_turns: int = 6
+    compact_threshold: float = 0.7
+    summary_profile: str = ""
 
     # ------------------------------------------------------------------
     def active(self) -> Optional[Profile]:
