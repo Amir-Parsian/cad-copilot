@@ -43,9 +43,13 @@ Do not narrate every step.
 """
 
 
-def build_system_prompt(freecad_version: str = "", extra: str = "") -> str:
+def build_system_prompt(freecad_version: str = "", extra: str = "", environment: str = "") -> str:
+    """``environment`` describes where the copilot runs (e.g. the web app); ``extra`` holds the user's
+    custom instructions, which always come last."""
     version = " %s" % freecad_version if freecad_version else ""
     prompt = SYSTEM_PROMPT.format(version=version)
+    if environment.strip():
+        prompt += "\n" + environment.strip() + "\n"
     if extra.strip():
         prompt += "\n# Additional instructions from the user\n" + extra.strip() + "\n"
     return prompt

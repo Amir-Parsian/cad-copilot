@@ -29,7 +29,8 @@
 | `tools` | `llm.types`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |
 | `gui` | everything; Qt | Panel, settings, commands |
-| `cli` | `agent` | Headless runner |
+| `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, browser UI |
+| `cli` | `agent`, `web` | Headless runner, `serve` |
 
 Only `gui` imports Qt, and nothing imports FreeCAD at module import time. So everything except the GUI
 can be unit-tested with plain Python.
@@ -87,6 +88,44 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
 - `delete_objects` refuses to delete objects that others depend on unless asked explicitly.
 - A refusal, an output cut off at `max_tokens`, or a cancelled turn always leaves a valid history.
   Tool calls in a truncated response are answered with an error instead of being run.
+
+## Web app
+
+```
+ browser ── JSON / uploads / SSE ──▶ ThreadingHTTPServer (web/server.py)   one thread per request
+                                          │
+                                          ▼
+                                    ProjectService (web/service.py)
+                                     │ projects ──▶ ProjectStore (web/store.py): folders on disk
+                                     │ chat turn ──▶ Agent.run() in a turn thread
+                                     ▼
+                            FreeCADWorker  ◀── every FreeCAD call, queued
+                            (main thread)      opens + activates the project's document first
+```
+
+- **One project, one document.** `<data>/<id>/model.FCStd` is the project's model; it is opened on
+  first use, saved after every turn, upload and undo, and reopened after a restart. Uploads live in
+  `files/`, which is also the copilot's `file_root`: `import_file` and `export_file` resolve paths
+  there and refuse anything outside it. `manage_document` is not offered, so the copilot cannot
+  switch away from the project's document.
+- **One FreeCAD thread.** `serve()` binds the `FreeCADWorker` to the main thread and runs HTTP in a
+  background thread. Every FreeCAD job (agent tool calls, the `<freecad_context>` builder, imports,
+  exports, saves) is queued to it. Before a project's job runs, its document becomes
+  `App.ActiveDocument`, so tools see the right model even with several projects busy at once. The
+  approval prompt is the exception: it waits for the browser on the turn's own thread, so a pending
+  approval never blocks other projects.
+- **Turns are event logs.** `start_turn` returns a turn id at once; the agent's events are recorded in
+  a `Turn` and streamed as Server-Sent Events with sequence ids. A browser that reconnects (or
+  reloads) replays from where it stopped (`Last-Event-ID`). The saved conversation uses the session
+  format from `agent/session.py`, and `transcript_entries` turns it back into the page's rows.
+- **Downloads** export the visible top-level shapes to a temporary file (`saveCopy` for FCStd). The
+  file keeps the first uploaded file's name and, if the format matches, its extension spelling. CAD
+  formats cannot hold meshes; those are listed in the `X-Omitted-Meshes` response header.
+- **Security.** Changes need an `X-CAD-Copilot` request header, which other web sites cannot send
+  without a CORS preflight that the server never grants. On a loopback address the `Host` header must
+  be a loopback name (DNS-rebinding guard). Upload names are reduced to a plain file name, and file
+  paths are checked against the project folder (symlinks resolved). Pages get a strict
+  Content-Security-Policy, and the UI renders model output through an escaping Markdown subset only.
 
 ## Adding a tool
 

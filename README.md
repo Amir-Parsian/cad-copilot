@@ -41,6 +41,8 @@ installing anything.
   so "fillet the selected edges by 2 mm" works.
 - **Multiple model profiles.** Switch models mid-conversation; the history converts between providers.
 - **Headless CLI** for scripting and batch generation with `freecadcmd`.
+- **Web app with projects.** Create a project, upload STEP, IGES, STL, OBJ or FreeCAD files, ask the
+  copilot to change them, and download the changed model as STEP, STL, FCStd and more.
 
 ## Install
 
@@ -110,7 +112,61 @@ Tips:
 
 Your messages, a short summary of the active document (object names, types and sizes) and your
 selection, plus tool results (geometry data and, if used, screenshots). Your FCStd files are not
-uploaded. Switch off the document summary under **Behaviour** if you prefer.
+uploaded. Switch off the document summary under **Behaviour** if you prefer. In the web app, uploaded
+files stay on the server running the app; the model provider sees the same kind of summaries plus the
+names of the project's files.
+
+## Web app: projects, uploads and downloads
+
+The web app runs the copilot on a server (your own computer by default) and gives you a browser page
+to work in:
+
+1. **Create a project.** Each project holds one model, its files and its conversation.
+2. **Upload CAD files.** Use the button, or drag files onto the page. STEP, IGES, BREP, STL, OBJ, 3MF,
+   PLY and FreeCAD `.FCStd` files are added to the project's model straight away, so you can ask about
+   them ("what is the wall thickness?") or change them ("add four M5 holes 8 mm from the corners").
+3. **Download the changed model** with **Download**. The default is the format you uploaded, saved
+   under the uploaded file's name (`bracket.step` comes back as `bracket.step`). The ▾ menu offers STEP,
+   IGES, BREP, STL, OBJ, 3MF, PLY and FreeCAD. Files the copilot exports appear in the project's file
+   list for download too.
+
+Start it with FreeCAD's Python; FreeCAD does the CAD work on the server:
+
+```bash
+# FreeCAD's command-line interpreter (the add-on folder is on its path)
+CAD_COPILOT_ARGS='serve --open' freecadcmd -c "import cad_copilot.cli as c; c.main()"
+
+# or a Python matching FreeCAD's version
+FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot serve --open
+```
+
+Then open <http://localhost:8765/>. The server prints where it keeps projects: by default
+`<FreeCAD user data>/cad_copilot/projects`, or `$CAD_COPILOT_DATA`. Options: `--port`, `--data DIR`,
+`--max-upload-mb` (default 512) and `--host`.
+
+The app reads the same settings file as the FreeCAD panel, so it uses the same model profiles and API
+keys (see [Set up a model](#set-up-a-model)). Pick the model per project from the drop-down at the top;
+the page marks profiles that have no key. To use a key from the environment instead, set it (for
+example `ANTHROPIC_API_KEY`) before starting the server.
+
+How it behaves:
+
+- Every turn is saved: the model (`model.FCStd`), the uploaded files and the conversation stay in the
+  project folder, and a restarted server continues where you left off. You can reload the page or close
+  it mid-turn; the copilot keeps working and the page picks the turn up again.
+- **Undo turn** reverts the copilot's last request. **Stop** cancels the current one.
+- When the copilot wants to run Python, the page asks you first (**Run**, **Always allow in this chat**,
+  **Don't run**).
+- The copilot's file tools only reach the project's folder, and it cannot switch to other documents.
+- STEP, IGES and BREP can't hold meshes. If the model has meshes (from STL uploads, for example), those
+  downloads leave them out and the page says so. Download STL, OBJ or 3MF to include them, or ask the
+  copilot to convert them to solids.
+
+**Security.** The server has no login. By default it listens only on `127.0.0.1`, rejects requests
+that name another host, and accepts changes only from its own page. Anyone who can reach it can use
+your API keys, read the projects and (after the approval prompt) run Python on the server. If you
+expose it with `--host 0.0.0.0` or behind a proxy, put an authenticating reverse proxy in front of it
+and list the public name with `--allow-host`.
 
 ## Headless / CLI
 
@@ -131,6 +187,7 @@ FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat --profile Ollama
 
 Interactive commands: `/new`, `/undo`, `/usage`, `/save file.FCStd`, `/export file.md|file.json`, `/quit`.
 `--yes` auto-approves `run_python`. `--resume conversation.json` continues a saved chat.
+`serve` starts the [web app](#web-app-projects-uploads-and-downloads).
 
 ## Architecture
 
@@ -140,7 +197,8 @@ cad_copilot/
   tools/      registry + schema validation, FreeCAD context (transactions/rollback), tool modules
   agent/      agent loop, system prompt, <freecad_context> builder, session save/load
   gui/        Qt dock panel, settings dialog, main-thread executor, FreeCAD commands
-  cli.py      headless runner
+  web/        web app: project store, FreeCAD worker + chat turns, HTTP/SSE server, browser UI
+  cli.py      headless runner and `serve`
 InitGui.py    FreeCAD add-on entry point
 ```
 

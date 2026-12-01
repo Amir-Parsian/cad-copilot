@@ -87,6 +87,8 @@ class FreeCADContext(ToolContext):
         # (document name, transaction name) committed during the current turn
         self.turn_transactions: List[Tuple[str, str]] = []
         self.python_namespace: Optional[Dict[str, Any]] = None
+        # When set, file tools only read and write inside this folder (the web app's project files).
+        self.file_root: Optional[str] = None
 
     # ------------------------------------------------------------------
     # documents & objects
@@ -297,6 +299,7 @@ class FreeCADContext(ToolContext):
         before_bad = self.invalid_objects(doc)
         visibility = {o.Name: getattr(o, "Visibility", True) for o in doc.Objects}
         name = TRANSACTION_PREFIX + tool.name
+        undo_before = _undo_names(doc)
         doc.openTransaction(name)
         try:
             result = tool.func(self, args)
@@ -323,7 +326,11 @@ class FreeCADContext(ToolContext):
                 pass
             raise
         doc.commitTransaction()
-        self.turn_transactions.append((doc.Name, name))
+        # FreeCAD drops transactions that changed nothing (e.g. run_python that only measured).
+        # Record only those that reached the undo stack, or undo_turn would stop at the gap.
+        undo_after = _undo_names(doc)
+        if undo_after is None or (undo_after and undo_after[0] == name and undo_after != undo_before):
+            self.turn_transactions.append((doc.Name, name))
         return result
 
     def begin_turn(self) -> None:
@@ -358,6 +365,12 @@ class FreeCADContext(ToolContext):
 
     def unique_label(self, label: Optional[str]) -> Optional[str]:
         return label or None
+
+
+def _undo_names(doc) -> Optional[List[str]]:
+    """The document's undo stack (newest first), or None if this FreeCAD does not expose it."""
+    names = getattr(doc, "UndoNames", None)
+    return None if names is None else list(names)
 
 
 def parse_subelements(names: Iterable[str], prefix: str) -> List[str]:
