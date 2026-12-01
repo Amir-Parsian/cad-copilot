@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 
 from .drawing_pages import drawing_summary
 from .fc import PREPARE_SUFFIX, FreeCADContext, center_of, global_placement, r, rv
+from .io_tools import resolve_in_root
 from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, string, vec3
 
 _HELPER_TYPES = {"App::Origin", "App::Line", "App::Plane", "App::Point", "App::LocalCoordinateSystem"}
@@ -250,7 +251,7 @@ def register(reg: ToolRegistry) -> None:
         if action == "open":
             if not a.get("path"):
                 raise ToolError("path is required")
-            doc = App.openDocument(a["path"])
+            doc = App.openDocument(_confined(ctx, a["path"]))
             ctx.ensure_undo(doc)
             _activate(ctx, doc.Name)
             return {"opened": doc.Name, "objects": len(doc.Objects)}
@@ -266,7 +267,7 @@ def register(reg: ToolRegistry) -> None:
                 raise ToolError("path is required")
             if not path.lower().endswith(".fcstd"):
                 path += ".FCStd"
-            doc.saveAs(path)
+            doc.saveAs(_confined(ctx, path))
             return {"saved": doc.FileName}
         if action == "activate":
             if a.get("name") not in App.listDocuments():
@@ -546,6 +547,12 @@ def register(reg: ToolRegistry) -> None:
 # ----------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------
+
+
+def _confined(ctx: FreeCADContext, path: str) -> str:
+    """``path`` unchanged, or resolved inside the context's ``file_root`` (MCP --root) when it has one."""
+    root = getattr(ctx, "file_root", None)
+    return resolve_in_root(root, path) if root else path
 
 
 def _activate(ctx: FreeCADContext, name: str) -> None:

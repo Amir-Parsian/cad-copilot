@@ -148,6 +148,7 @@ class CopilotPanel(QtWidgets.QWidget):
         self.menu_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         menu = QtWidgets.QMenu(self.menu_btn)
         menu.addAction("Settings...", self.open_settings)
+        menu.addAction("MCP server...", self.open_mcp)
         menu.addAction("Undo last AI turn", self.undo_turn)
         menu.addAction("Compact conversation", self.compact_conversation)
         menu.addSeparator()
@@ -227,6 +228,11 @@ class CopilotPanel(QtWidgets.QWidget):
 
                 apply_settings(self.agent, self.settings)
             self._render()
+
+    def open_mcp(self) -> None:
+        from .mcp_listener import show_dialog
+
+        show_dialog(self)
 
     def _ensure_agent(self) -> bool:
         if self.agent is not None:

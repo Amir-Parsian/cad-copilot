@@ -113,6 +113,10 @@ class Settings:
     keep_recent_turns: int = 6
     compact_threshold: float = 0.7
     summary_profile: str = ""
+    # MCP server in the FreeCAD GUI (CAD Copilot > MCP server)
+    mcp_on_start: bool = False
+    mcp_port: int = 8766
+    mcp_allow_python: bool = False
 
     # ------------------------------------------------------------------
     def active(self) -> Optional[Profile]:

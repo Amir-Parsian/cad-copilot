@@ -62,6 +62,8 @@ installing anything.
   copilot what "these edges" are.
 - **Benchmark.** 33 CAD tasks with geometric checks show which models actually build correct parts, and
   catch regressions after prompt or tool changes.
+- **MCP server.** Use the CAD tools from Claude Desktop, Claude Code, Cursor or another MCP client,
+  either headless or in your open FreeCAD window.
 
 ## Install
 
@@ -172,6 +174,8 @@ uploaded. When a long conversation is summarized, its text goes to the model cho
 (by default the one you are using). Switch off the document summary under **Behaviour** if you prefer. In the web app, uploaded
 files stay on the server running the app; the model provider sees the same kind of summaries plus the
 names of the project's files, the faces and edges you picked, and the images `capture_view` renders.
+With an MCP client, the client decides what it sends to its own model: the tool results and, if it
+reads them, the document summary and the copilot's prompt.
 
 ## Materials and mass
 
@@ -259,6 +263,137 @@ your API keys, read the projects and (after the approval prompt) run Python on t
 expose it with `--host 0.0.0.0` or behind a proxy, put an authenticating reverse proxy in front of it
 and list the public name with `--allow-host`.
 
+## Use from an MCP client
+
+CAD Copilot is also an [MCP](https://modelcontextprotocol.io) server. An AI app you already use, such as
+Claude Desktop, Claude Code, Cursor or another MCP client, can then model in FreeCAD with the same
+tools. The client's own model does the work, so CAD Copilot's model profiles and API keys aren't used.
+Tool calls get the same argument checks as in the chat panel: each change is one undo step, and a
+change that fails or leaves invalid features is rolled back.
+
+There are two ways to run it:
+
+- **Headless.** The client starts FreeCAD in the background (`cad-copilot mcp`), without a window.
+  This suits generating, inspecting and converting parts. `capture_view` renders the model in
+  software, so vision models can still check their work. Keep the result with `--save` or by asking
+  the client to export it.
+- **In your open FreeCAD window.** You start the server inside FreeCAD and watch every change happen.
+  `capture_view` shows your 3D view, `set_view` turns it, and the client sees what you select.
+
+### Headless
+
+The client starts the server, so give it FreeCAD's interpreter. With `freecadcmd` the add-on folder
+is already on the path, and the options go in `CAD_COPILOT_ARGS`. With a Python that matches FreeCAD's
+version, set `FREECAD_LIB` to FreeCAD's lib folder and `PYTHONPATH` to the add-on folder.
+
+**Claude Code:**
+
+```bash
+claude mcp add --env CAD_COPILOT_ARGS="mcp --root $HOME/cad" freecad -- \
+  freecadcmd -c "import cad_copilot.cli as c; c.main()"
+
+# or with a Python matching FreeCAD's version
+claude mcp add --env FREECAD_LIB=/usr/lib/freecad/lib \
+  --env PYTHONPATH=$HOME/.local/share/FreeCAD/Mod/cad-copilot freecad -- \
+  python3 -m cad_copilot mcp --root $HOME/cad
+```
+
+**Claude Desktop** (`claude_desktop_config.json`) and **other clients** that start stdio servers use
+the same command, arguments and environment:
+
+```json
+{
+  "mcpServers": {
+    "freecad": {
+      "command": "/usr/bin/freecadcmd",
+      "args": ["-c", "import cad_copilot.cli as c; c.main()"],
+      "env": {"CAD_COPILOT_ARGS": "mcp --root /home/me/cad"}
+    }
+  }
+}
+```
+
+```json
+{
+  "mcpServers": {
+    "freecad": {
+      "command": "python3",
+      "args": ["-m", "cad_copilot", "mcp", "--root", "/home/me/cad"],
+      "env": {"FREECAD_LIB": "/usr/lib/freecad/lib",
+              "PYTHONPATH": "/home/me/.local/share/FreeCAD/Mod/cad-copilot"}
+    }
+  }
+}
+```
+
+Use the full path to `freecadcmd`, because clients often start servers with a minimal `PATH`. On macOS
+it is `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd`, and on Windows
+`C:\Program Files\FreeCAD 1.0\bin\freecadcmd.exe`.
+
+| Option | Effect |
+|---|---|
+| `--open FILE` | Open this FreeCAD document first (default: a new, empty document). |
+| `--save FILE` | Save the document here when the client disconnects. |
+| `--root DIR` | Keep the file tools (imports, exports, drawings, bill of materials) and `manage_document` inside this folder. Relative paths start there. |
+| `--allow-python` | Offer `run_python`. It is off by default because it runs any code with your permissions, and only the client's approval prompt guards it. `--root` does not confine it. |
+| `--disable TOOL` | Don't offer this tool (repeatable). |
+
+To try the server, run the [MCP Inspector](https://github.com/modelcontextprotocol/inspector):
+`npx @modelcontextprotocol/inspector python3 -m cad_copilot mcp`. Only protocol messages go to stdout;
+FreeCAD's own output and the server's log go to stderr.
+
+### In your open FreeCAD window
+
+1. In FreeCAD, choose **CAD Copilot → MCP server…** (it's also in the panel's **☰** menu), then click
+   **Start**. Tick *Start the MCP server when FreeCAD starts* to keep it on.
+2. Copy the setup for your client from the dialog. The dialog fills in your URL and token:
+   - **Claude Code** connects directly:
+     `claude mcp add --transport http freecad http://127.0.0.1:8766/mcp --header "Authorization: Bearer <token>"`
+   - **Other clients that connect to HTTP servers** (Streamable HTTP) need the URL and the
+     `Authorization: Bearer <token>` header.
+   - **Claude Desktop and other clients that only start stdio servers** use the relay
+     `cad-copilot mcp --connect`. It forwards stdio to FreeCAD and runs in any Python 3.8 or newer,
+     without FreeCAD:
+
+     ```json
+     {
+       "mcpServers": {
+         "freecad": {
+           "command": "python3",
+           "args": ["-m", "cad_copilot", "mcp", "--connect"],
+           "env": {"PYTHONPATH": "/home/me/.local/share/FreeCAD/Mod/cad-copilot"}
+         }
+       }
+     }
+     ```
+
+     Without a file name, `--connect` uses the connection file that FreeCAD wrote most recently. The
+     dialog's version names the file.
+
+Start FreeCAD and the server before the client connects. If you start them later, reconnect the client
+(for example with `/mcp` in Claude Code). `run_python` is offered only if you tick *Offer run_python*
+in the dialog.
+
+**Security.** The server listens only on `127.0.0.1`, and every request must carry the token. It also
+refuses requests from web pages and requests for other host names. The URL and token are stored in
+`<FreeCAD user data>/cad_copilot/mcp.json` with owner-only permissions. The token stays the same when
+FreeCAD restarts, so client setups keep working. To get a new token, delete the file and start the
+server again.
+
+### What the client gets
+
+- **Tools**: the same names, descriptions and input schemas the chat panel uses. Read-only tools are
+  marked `readOnlyHint`. `delete_objects`, `run_python`, `manage_document` and the tools that write
+  files (`export_file`, `export_2d`, `export_drawing`, `bill_of_materials`), which can overwrite them,
+  are marked `destructiveHint`.
+- **Resource** `freecad://context`: the summary of the document and your selection that the chat panel
+  attaches to every message. Clients don't receive it automatically, so the server's instructions ask
+  the model to read it first.
+- **Prompt** `cad_copilot`: the copilot's modelling guidance, including your custom instructions from
+  **Behaviour**.
+- **Protocol versions**: 2024-11-05 to 2025-11-25 (with the `initialize` handshake) and 2026-07-28
+  (stateless, with `server/discover`).
+
 ## Headless / CLI
 
 The core runs without the GUI, which is handy for scripting, batch generation and CI:
@@ -280,7 +415,8 @@ Interactive commands: `/new`, `/undo`, `/compact` (summarize the conversation so
 (tokens used and the size of the conversation), `/save file.FCStd`, `/export file.md|file.json`, `/quit`.
 `--yes` auto-approves `run_python`. `--resume conversation.json` continues a saved chat.
 Without the GUI, `capture_view` renders the model in software, so vision models can check their work
-here too. `serve` starts the [web app](#web-app-projects-uploads-3d-view-and-downloads).
+here too. `serve` starts the [web app](#web-app-projects-uploads-3d-view-and-downloads), and `mcp` starts the
+[MCP server](#use-from-an-mcp-client).
 
 ## Benchmark
 
@@ -331,7 +467,8 @@ cad_copilot/
   scene/      the model as triangles (tessellation with face/edge names), colours, software renderer + PNG
   web/        web app: project store, FreeCAD worker + chat turns, HTTP/SSE server, browser UI + WebGL viewer
   bench/      benchmark: tasks, checks, FreeCAD measuring, runner, cassettes, reports
-  cli.py      headless runner, `serve` and `bench`
+  mcp/        MCP server: protocol, stdio transport, Streamable HTTP for the GUI, --connect relay
+  cli.py      headless runner, `serve`, `bench` and `mcp`
 InitGui.py    FreeCAD add-on entry point
 bench/        benchmark tasks, fixtures, reference solutions, custom checks, cassettes
 ```
@@ -349,7 +486,8 @@ python -m pytest tests/freecad                      # integration tests, run wit
 CI (`.github/workflows/ci.yml`) runs the unit tests on Python 3.8 to 3.13. It also installs FreeCAD from
 conda-forge to run the headless integration suite (including every benchmark reference solution), a replay
 of the recorded benchmark cassettes, and a GUI smoke test. The smoke test drives the real chat panel under
-Xvfb, exports a drawing through TechDraw's GUI, and uploads screenshots as artifacts.
+Xvfb, exports a drawing through TechDraw's GUI, then lets an MCP client drive the same window, and uploads
+screenshots as artifacts. The MCP Inspector checks `cad-copilot mcp` as a reference client.
 `.github/workflows/bench.yml` runs the benchmark against real models when started by hand.
 
 ## License
