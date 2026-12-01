@@ -31,7 +31,8 @@
 | `scene` | `tools`; FreeCAD imported lazily | The model as named triangles, colours, software renderer, PNG |
 | `gui` | everything; Qt | Panel, settings, commands |
 | `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, browser UI |
-| `cli` | `agent`, `web` | Headless runner, `serve` |
+| `bench` | `agent`, `tools`; FreeCAD imported lazily | Benchmark tasks, checks, measuring, runner, cassettes, reports |
+| `cli` | `agent`, `web`, `bench` | Headless runner, `serve`, `bench` |
 
 Only `gui` imports Qt, and nothing imports FreeCAD at module import time. So everything except the GUI
 can be unit-tested with plain Python.
@@ -294,6 +295,37 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
   fonts may lack (⌴ ⌵ ↧) are drawn as lines.
 - **Context.** Pages appear in `<freecad_context>` and `get_document_info` as one line each
   ("A3 sheet, 1:1, 4 views, 12 dimensions"); their views, dimensions and templates are left out.
+
+## Benchmark
+
+```
+ cad-copilot bench ── plan: tasks x profiles x repeats (or one run per cassette)
+        │
+        ├─ per run, in a worker process (sys.executable -c ..., killed after timeout + grace)
+        │    fresh document (+ fixture) ─▶ create_agent() ─▶ Agent.run() per turn ─▶ save model.FCStd
+        │       provider.http: HttpClient | RecordingHttp (record) | ReplayHttp (replay, no keys)
+        │    measure.py (FreeCAD) ─▶ shape description ─▶ checks.py (plain data) ─▶ result.json
+        │
+        └─ report.py: results.json, report.md, report.html
+```
+
+- **Checks read plain data.** `bench/measure.py` turns the result (the visible top-level solids, as
+  `export_file` picks them) into a JSON *description*: solids, validity, exact bounding box, volume, area,
+  cylinders grouped by axis (hole or boss, through or not), PartDesign features, spreadsheet aliases, and the
+  exported files re-read from disk. Checks that need the document do their FreeCAD work up front: an
+  `expression_drives` check changes the alias, recomputes, describes the result and restores the value;
+  a `python` check runs its function from the suite's `checks.py`. `bench/checks.py` then evaluates the
+  description without FreeCAD, so every check type is unit-tested with hand-written descriptions.
+- **Isolation.** Each run is a separate process, so a crash or a tool call that never returns costs one
+  run. The agent's time limit cancels the turn through its `CancelToken`; the parent kills the worker if it
+  does not finish soon after. `--jobs` runs several workers at once.
+- **Same agent as users get.** Runs use `create_agent()` with a short "headless run" note in the system
+  prompt and without `manage_document`; the tool context's `file_root` keeps file tools in the run's folder.
+- **Cassettes** wrap the provider's `HttpClient` (`post_json`, `stream_sse`, `get_json`), so every adapter
+  is recorded and replayed the same way. Replay is sequential and checks only the URL and the number of
+  messages per request, because tool results may differ slightly between FreeCAD versions.
+- **Reference solutions** (`bench/solutions/<id>.py`) run through the same pipeline (`--solutions`) and must
+  pass their task's checks; a FreeCAD test enforces it.
 
 ## Adding a tool
 

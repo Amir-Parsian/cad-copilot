@@ -1,0 +1,171 @@
+{
+ "format": 1,
+ "task": "plate-4-holes",
+ "repeat": 1,
+ "label": "scripted",
+ "profile": {
+  "id": "scripted",
+  "name": "scripted",
+  "kind": "openai",
+  "model": "scripted-model",
+  "base_url": "http://127.0.0.1:45333/v1",
+  "preset": "custom",
+  "api_key_env": "",
+  "max_tokens": 4000,
+  "stream": true,
+  "timeout": 600.0,
+  "options": {
+   "max_tokens_param": "max_tokens"
+  }
+ },
+ "settings": {
+  "python": "allow",
+  "max_steps": 40,
+  "timeout": 600.0
+ },
+ "cad_copilot": "0.1.0",
+ "freecad": "1.0.0",
+ "result": {
+  "status": "done",
+  "steps": 4
+ },
+ "recorded": "2026-12-01T17:31:45",
+ "interactions": [
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 2,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_9207_0\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"box\\\", \\\"length\\\": 80, \\\"width\\\": 50, \\\"height\\\": 6, \\\"label\\\": \\\"Plate\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_9207_1\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"cylinder\\\", \\\"radius\\\": 2.5, \\\"height\\\": 6, \\\"position\\\": [8, 8, 0], \\\"label\\\": \\\"Hole\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 2, \"id\": \"call_9207_2\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"cylinder\\\", \\\"radius\\\": 2.5, \\\"height\\\": 6, \\\"position\\\": [72, 8, 0], \\\"label\\\": \\\"Hole\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 3, \"id\": \"call_9207_3\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"cylinder\\\", \\\"radius\\\": 2.5, \\\"height\\\": 6, \\\"position\\\": [8, 42, 0], \\\"label\\\": \\\"Hole\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 4, \"id\": \"call_9207_4\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"cylinder\\\", \\\"radius\\\": 2.5, \\\"height\\\": 6, \\\"position\\\": [72, 42, 0], \\\"label\\\": \\\"Hole\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 9207, \"completion_tokens\": 137}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 8,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_10019_0\", \"type\": \"function\", \"function\": {\"name\": \"boolean\", \"arguments\": \"{\\\"operation\\\": \\\"cut\\\", \\\"base\\\": \\\"Box\\\", \\\"tools\\\": [\\\"Cylinder\\\", \\\"Cylinder001\\\", \\\"Cylinder002\\\", \\\"Cylinder003\\\"], \\\"label\\\": \\\"Plate with holes\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 10019, \"completion_tokens\": 36}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 10,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_10206_0\", \"type\": \"function\", \"function\": {\"name\": \"check_geometry\", \"arguments\": \"{\\\"object\\\": \\\"Cut\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 10206, \"completion_tokens\": 9}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "http://127.0.0.1:45333/v1/chat/completions",
+   "messages": 12,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"The 80 x 50 x 6 mm plate\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" has four 5 mm through h\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"oles, 8 mm from each cor\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"ner.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-model\", \"choices\": [], \"usage\": {\"prompt_tokens\": 10339, \"completion_tokens\": 19}}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  }
+ ]
+}

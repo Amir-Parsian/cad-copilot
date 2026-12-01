@@ -1,0 +1,16 @@
+{
+  "id": "plate-4-holes",
+  "category": "holes",
+  "start": null,
+  "turns": [
+    "Make a 80 x 50 x 6 mm plate with four 5 mm through holes 8 mm from each corner."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [80, 50, 6], "tol": 0.01},
+    {"type": "volume", "value": 23528.76, "rel": 0.001},
+    {"type": "cyl_faces", "radius": 2.5, "count": 4, "through": true},
+    {"type": "python", "label": "holes 8 mm from the corners", "function": "hole_positions", "args": {"radius": 2.5, "positions": [[8, 8], [72, 8], [8, 42], [72, 42]]}}
+  ]
+}

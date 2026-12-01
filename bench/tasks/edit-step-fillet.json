@@ -1,0 +1,15 @@
+{
+  "id": "edit-step-fillet",
+  "category": "edit",
+  "start": "block.step",
+  "turns": [
+    "Round the four vertical edges of this part with a 6 mm radius."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [80, 50, 15]},
+    {"type": "volume", "value": 59536.46},
+    {"type": "cyl_faces", "radius": 6, "count": 4, "hole": false, "axis": "z"}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "id": "export-stl",
+  "category": "export",
+  "start": null,
+  "turns": [
+    "Make a cylinder 20 mm in diameter and 30 mm tall and export it for 3D printing as part.stl."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "volume", "value": 9424.78},
+    {"type": "file_exported", "path": "part.stl", "format": "stl", "checks": [{"type": "solids", "equals": 1}, {"type": "bbox", "size": [20, 20, 30], "tol": 0.1, "any_orientation": true}, {"type": "volume", "value": 9424.78, "rel": 0.02}]}
+  ]
+}
