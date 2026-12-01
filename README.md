@@ -22,12 +22,14 @@ installing anything.
 
 - **Chat panel inside FreeCAD.** It docks beside the 3D view and streams the model's replies. Each tool
   call shows as a line you can click to expand, and Stop cancels mid-reply.
-- **36 CAD tools**:
+- **37 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check
   - create: primitives, sketches with constraints, extrude/pad, pocket, revolve/groove, loft, sweep,
     PartDesign bodies
   - modify: booleans, fillet, chamfer, shell, linear/polar/mirror patterns, move/rotate, copy, delete
+  - holes: clearance, tapped, counterbored and countersunk holes for metric screws (M1.6 to M24), with
+    sizes from ISO tables. See [docs/holes.md](docs/holes.md).
   - parametric: parameter spreadsheets and expressions
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
   - view: screenshots for vision models
@@ -91,7 +93,8 @@ Type a request and press **Enter**. Some examples:
 
 - *"Make a 60 × 40 × 20 mm enclosure with 2 mm walls, open at the top, and 3 mm fillets on the outside
   vertical edges."*
-- *"Add four M3 mounting holes 5 mm from each corner of the base."*
+- *"Add four M3 mounting holes 5 mm from each corner of the base, counterbored for socket head screws."*
+- *"Add an M5 tapped hole, 10 mm deep, in the middle of the top face."*
 - *"Fillet the selected edges with 1.5 mm."* (select edges in the 3D view first)
 - *"Make the wall thickness a parameter so I can change it later."*
 - *"What is the volume and mass of this part in aluminium?"*
@@ -194,7 +197,8 @@ Interactive commands: `/new`, `/undo`, `/usage`, `/save file.FCStd`, `/export fi
 ```
 cad_copilot/
   llm/        provider-neutral messages + adapters (anthropic, openai_compat, gemini), stdlib HTTP/SSE
-  tools/      registry + schema validation, FreeCAD context (transactions/rollback), tool modules
+  tools/      registry + schema validation, FreeCAD context (transactions/rollback), tool modules,
+              standards.py (metric screw and hole size tables)
   agent/      agent loop, system prompt, <freecad_context> builder, session save/load
   gui/        Qt dock panel, settings dialog, main-thread executor, FreeCAD commands
   web/        web app: project store, FreeCAD worker + chat turns, HTTP/SSE server, browser UI

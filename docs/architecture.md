@@ -89,6 +89,26 @@ finishes. UI updates travel the other way through a queued Qt signal (`EventBrid
 - A refusal, an output cut off at `max_tokens`, or a cancelled turn always leaves a valid history.
   Tool calls in a truncated response are answered with an error instead of being run.
 
+### Holes and standard sizes
+- `tools/standards.py` holds the size tables as plain data, with their sources: coarse pitch, tap drills,
+  ISO 273 clearance fits, ISO 4762 counterbores and ISO 10642 countersinks. Tools look sizes up there
+  instead of letting the model guess them. Other fastener features (standard parts, drawing callouts) are
+  meant to share it.
+- `hole` (`tools/hole_tools.py`) follows its target's workflow. Inside a Body it adds a sketch on the face
+  with one fully constrained circle per position, plus a `PartDesign::Hole`. For a Part solid it revolves
+  one tool solid per hole, fuses them into a hidden `HoleTools` feature and cuts that with `Part::Cut`. Both
+  record the design intent as JSON in a `CopilotHoles` string property. `resolve_spec()` turns the
+  arguments into dimensions without FreeCAD, so the rules are unit-tested.
+- PartDesign Hole properties differ between releases: FreeCAD 1.0 says `ThreadSize = "M3"` with fits
+  `Standard/Close/Wide`, later releases `"M3x0.5"` with `Medium/Fine/Coarse`. The tool sets each
+  enumeration to the first matching value from `getEnumerationsOfProperty`, and optional properties
+  through `_set_if`, so one code path covers 0.21, 1.0 and later.
+- Positions must lie on the face, within 0.05 mm of its plane. Face names change after every feature,
+  and projecting points onto whatever face a stale name now means would drill the wrong place silently.
+- Results are checked. A hole that removes no material is an error (rolled back). The tool warns when it
+  finds fewer new cylindrical faces of the drill radius than holes, when a head breaks out of the face,
+  or when holes overlap.
+
 ## Web app
 
 ```
