@@ -1,0 +1,14 @@
+{
+  "id": "sweep-bent-rod",
+  "category": "revolve-loft-sweep",
+  "start": null,
+  "turns": [
+    "Sweep a 10 mm diameter circle along a path to make a bent rod. The path starts at the origin, runs 50 mm up along +Z, turns 90 degrees toward +X through an arc with a 20 mm bend radius, then runs 40 mm along +X."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [-5, -5, 0], "max": [60, 5, 75], "tol": 0.05},
+    {"type": "volume", "value": 9535.98, "rel": 0.002}
+  ]
+}

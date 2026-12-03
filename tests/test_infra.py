@@ -195,3 +195,72 @@ def test_cli_lists(capsys, tmp_path, monkeypatch):
     monkeypatch.setenv("CAD_COPILOT_ARGS", "--config %s config-path" % cfg)
     assert main() == 0
     assert capsys.readouterr().out.strip() == cfg
+
+
+def test_session_format_1_still_loads():
+    from cad_copilot.agent.session import read_session
+
+    v1 = json.dumps({"format": 1, "saved": "2026-01-01T00:00:00", "meta": {"project": "x"}, "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "make a box"}], "raw": None},
+        {"role": "assistant", "content": [{"type": "text", "text": "ok"}],
+         "raw": {"provider": "anthropic", "content": [{"type": "text", "text": "ok"}]}},
+    ]})
+    session = read_session(v1)
+    assert [m.role for m in session.messages] == ["user", "assistant"]
+    assert session.messages[1].raw["provider"] == "anthropic"
+    assert session.checkpoint.empty and session.meta == {"project": "x"}
+    assert messages_from_json(v1)[0].text == "make a box"
+
+
+def test_session_saves_the_compaction_checkpoint():
+    from cad_copilot.agent.compaction import Checkpoint
+    from cad_copilot.agent.session import FORMAT_VERSION, read_session
+
+    msgs = [Message.user("a"), Message.assistant("b"), Message.user("c"), Message.assistant("d")]
+    ck = Checkpoint(summary="We talked about a.", upto=2, images_upto=2, context_upto=2, results_upto=2, raw_from=3)
+    data = json.loads(messages_to_json(msgs, {"project": "p1"}, ck))
+    assert data["format"] == FORMAT_VERSION == 2 and data["meta"]["project"] == "p1"
+    session = read_session(json.dumps(data))
+    assert session.checkpoint == ck and len(session.messages) == 4  # the full history is kept
+    assert "checkpoint" not in json.loads(messages_to_json(msgs, None, Checkpoint()))["meta"]
+    # a checkpoint that does not fit the messages is not trusted
+    data["meta"]["checkpoint"].update(upto=1, raw_from=99)
+    bad = read_session(json.dumps(data)).checkpoint
+    assert bad.upto == 0 and bad.summary == "" and bad.raw_from == 4
+    data["meta"]["checkpoint"] = "nonsense"
+    assert read_session(json.dumps(data)).checkpoint.empty
+    data["format"] = 3
+    with pytest.raises(ValueError):
+        read_session(json.dumps(data))
+
+
+def test_context_window_settings(tmp_path):
+    from cad_copilot.copilot import agent_settings, summary_provider
+    from cad_copilot.llm.presets import known_context_window
+
+    assert known_context_window("claude-opus-5-5") == 1000000
+    assert known_context_window("anthropic/claude-sonnet-5-5") == 1000000
+    assert known_context_window("us.anthropic.claude-haiku-4-5") == 200000
+    assert known_context_window("models/gemini-2.5-pro") == 1048576
+    assert known_context_window("gpt-5-mini") == 272000 and known_context_window("gpt-5-chat-latest") == 128000
+    assert known_context_window("my-deployment") == 0
+    p = Profile.from_preset("ollama")
+    assert p.context_window == 0 and p.effective_context_window == 32768  # from the preset
+    p.context_window = 8192
+    assert p.effective_context_window == 8192
+    assert Profile.from_preset("custom").effective_context_window == 0  # unknown: the agent's default
+
+    s = Settings.default()
+    s.keep_recent_turns, s.compact_threshold, s.context_management = 3, 0.5, False
+    s.summary_profile = s.profiles[3].name  # Ollama needs no key
+    path = str(tmp_path / "c.json")
+    save_settings(s, path)
+    back = load_settings(path)
+    a = agent_settings(back, back.profiles[0])
+    assert (a.keep_recent_turns, a.compact_threshold, a.context_management, a.context_window) == (3, 0.5, False, 1000000)
+    back.compact_threshold = 80  # a percentage works too
+    assert agent_settings(back).compact_threshold == 0.8 and agent_settings(back).context_window == 0
+    provider, window = summary_provider(back)
+    assert provider is not None and provider.config.model == "qwen3:14b" and window == 32768
+    back.summary_profile = ""
+    assert summary_provider(back) == (None, 0)

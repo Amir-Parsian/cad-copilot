@@ -1,0 +1,14 @@
+{
+  "id": "hex-prism",
+  "category": "sketch",
+  "start": null,
+  "turns": [
+    "Sketch a regular hexagon measuring 20 mm across the flats on the XY plane, centered on the origin, with two flats parallel to the X axis, and pad it 15 mm upward."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [23.094, 20, 15], "center": [0, 0, 7.5]},
+    {"type": "volume", "value": 5196.15}
+  ]
+}

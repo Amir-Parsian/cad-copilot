@@ -1,5 +1,8 @@
 """Web app: project store, service and HTTP API, with a fake CAD backend (no FreeCAD needed)."""
 
+import base64
+import gzip
+import hashlib
 import json
 import os
 import threading
@@ -16,13 +19,16 @@ from cad_copilot.llm import ChatResponse, Message, ProviderConfig
 from cad_copilot.llm.base import Provider
 from cad_copilot.llm.http import CancelledError
 from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall, ToolResult
-from cad_copilot.tools import ToolContext, ToolError, ToolRegistry
+from cad_copilot.scene.model import Scene, SceneObject
+from cad_copilot.tools import ToolContext, ToolError, ToolRegistry, build_registry
 from cad_copilot.tools.io_tools import resolve_path
 from cad_copilot.tools.registry import string
 from cad_copilot.web.server import content_disposition, make_server
 from cad_copilot.web.service import (
     FreeCADWorker,
     ProjectService,
+    clean_camera,
+    clean_selection,
     download_name,
     transcript_entries,
 )
@@ -112,6 +118,34 @@ class FakeBackend:
         self.docs[self.active]["objects"].append(name)
         return {"imported": path, "count": 1, "objects": [{"name": "Part__Feature", "label": name}]}
 
+    def scene(self, ctx):
+        """Every object is a triangle with 6 named faces and 12 edges (in name only)."""
+        self.record()
+        self.scene_builds = getattr(self, "scene_builds", 0) + 1
+        objs = self.docs[self.active]["objects"]
+        scene = Scene(key=hashlib.sha1(repr(objs).encode()).hexdigest()[:16], max_triangles=1000)
+        for i, name in enumerate(objs):
+            o = SceneObject(name, name.upper(), "Part::Feature", key=name)
+            o.positions.extend([i, 0, 0, i + 1, 0, 0, i, 1, 0])
+            o.indices.extend([0, 1, 2])
+            o.face_tris.extend([0, 1, 1, 1, 1, 1, 1])
+            o.face_verts.extend([0, 3, 3, 3, 3, 3, 3])
+            o.edge_verts.extend([0] * 13)
+            scene.objects.append(o)
+        return scene
+
+    def check_selection(self, ctx, items):
+        self.record()
+        out = []
+        for item in items:
+            if item["object"] not in self.docs[self.active]["objects"]:
+                raise ToolError("%s is not in the model any more" % item["object"])
+            for e in item["elements"]:
+                if int("".join(c for c in e if c.isdigit())) > (6 if e.startswith("Face") else 12):
+                    raise ToolError("%s has no %s" % (item["object"], e))
+            out.append({"object": item["object"], "label": item["object"].upper(), "elements": item["elements"]})
+        return out
+
     def export(self, ctx, path):
         self.record()
         objs = self.docs[self.active]["objects"]
@@ -137,7 +171,8 @@ class Scripted(Provider):
         if callable(item):
             return item(request, on_event, cancel)
         if isinstance(item, str):
-            on_event(StreamEvent("text", item))
+            if on_event is not None:  # summary requests do not stream
+                on_event(StreamEvent("text", item))
             return ChatResponse(Message("assistant", [TextBlock(item)]), STOP_END)
         return ChatResponse(Message("assistant", list(item)), STOP_TOOL_USE)
 
@@ -185,6 +220,12 @@ class Client:
         except urllib.error.HTTPError as e:
             return e.code, e.headers, e.read()
 
+    def gzip_json(self, path, headers=None):
+        status, hdrs, raw = self.request("GET", path, headers=dict(headers or {}, **{"Accept-Encoding": "gzip"}))
+        if hdrs.get("Content-Encoding") == "gzip":
+            raw = gzip.decompress(raw)
+        return status, hdrs, (json.loads(raw) if raw else None)
+
     def json(self, method, path, body=None, **kw):
         status, _, raw = self.request(method, path, body, **kw)
         return status, (json.loads(raw) if raw else None)
@@ -213,8 +254,8 @@ class Client:
                     break
         return events
 
-    def chat(self, pid, text, on_event=None):
-        status, data = self.json("POST", "/api/projects/%s/chat" % pid, {"message": text})
+    def chat(self, pid, text, on_event=None, **extra):
+        status, data = self.json("POST", "/api/projects/%s/chat" % pid, dict({"message": text}, **extra))
         assert status == 202, data
         return self.stream(pid, data["turn"], on_event)
 
@@ -317,6 +358,28 @@ def test_upload_import_and_file_downloads(web):
     assert status == 200 and [f["name"] for f in res["files"]] == ["bracket.step"]
 
 
+def test_drawings_in_the_file_list(web):
+    c = web.client
+    pid = new_project(c)
+    folder = os.path.join(web.store.files_dir(pid), "drawings")
+    os.makedirs(folder)
+    for name, data in (("plate.svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>'), ("plate.dxf", b"0\nEOF\n"),
+                       ("plate.pdf", b"%PDF-1.4\n")):
+        with open(os.path.join(folder, name), "wb") as fh:  # as export_drawing writes them
+            fh.write(data)
+    files = {f["name"]: f for f in c.json("GET", "/api/projects/" + pid)[1]["files"]}
+    # DXF and SVG sheets are 2D files like uploaded ones (they can become sketches); a PDF is only a document
+    assert {n: f["kind"] for n, f in files.items()} == {
+        "drawings/plate.svg": "2d", "drawings/plate.dxf": "2d", "drawings/plate.pdf": "drawing"}
+    assert all(f["source"] == "copilot" for f in files.values())
+    status, headers, body = c.request("GET", "/api/projects/%s/files/drawings/plate.svg" % pid)
+    assert status == 200 and headers["Content-Type"] == "image/svg+xml" and body.startswith(b"<svg")
+    assert "sandbox" in headers["Content-Security-Policy"] and "attachment" in headers["Content-Disposition"]
+    c.json("POST", "/api/projects/%s/import?name=drawings/plate.dxf" % pid)
+    p = c.json("GET", "/api/projects/" + pid)[1]
+    assert p["primary_file"] == "" and p["default_format"] == "step"  # a drawing never names the download
+
+
 def test_upload_rejections(web):
     c = web.client
     pid = new_project(c)
@@ -347,6 +410,25 @@ def test_download_model(web):
     status, headers, body = c.request("GET", "/api/projects/%s/model?format=step" % pid)
     assert json.loads(urllib.parse.unquote(headers["X-Omitted-Meshes"])) == ["scan ü.stl"]
     assert c.json("GET", "/api/projects/%s/model?format=dwg" % pid)[0] == 400
+
+
+def test_drawing_uploads_never_become_the_primary_file(web):
+    c = web.client
+    status, info = c.json("GET", "/api/info")
+    assert {".dxf", ".svg"} <= set(info["upload_extensions"])
+    pid = new_project(c, "Laser plate")
+    status, res = c.upload(pid, "outline.dxf", b"0\nSECTION\n")
+    assert status == 201 and res["import_error"] is None and res["imported"]["objects"] == ["outline.dxf"]
+    status, res = c.upload(pid, "logo.SVG", b"<svg/>")
+    files = {f["name"]: f for f in res["files"]}
+    assert files["outline.dxf"]["kind"] == "2d" and files["logo.SVG"]["kind"] == "2d" and files["logo.SVG"]["imported"]
+    p = c.json("GET", "/api/projects/" + pid)[1]
+    assert p["primary_file"] == "" and p["default_format"] == "step"
+    c.upload(pid, "plate.stp", b"STEP")
+    p = c.json("GET", "/api/projects/" + pid)[1]
+    assert p["primary_file"] == "plate.stp"  # the first 3D model is the download default
+    status, headers, _ = c.request("GET", "/api/projects/%s/model?format=step" % pid)
+    assert 'filename="plate.stp"' in headers["Content-Disposition"]
 
 
 def test_download_names():
@@ -529,6 +611,48 @@ def test_undo_reset_and_restart(web):
     assert not os.path.exists(web.store.conversation_path(pid))
 
 
+def test_compact_conversation(web):
+    c = web.client
+    pid = new_project(c)
+    web.provider.script = [[ToolCall("t1", "add_object", {"name": "rib"})], "done", "second answer"]
+    c.chat(pid, "add a rib")
+    c.chat(pid, "anything else?")
+    web.provider.script = ["## Goal\nA bracket with a rib (tool:rib)."]
+    status, data = c.json("POST", "/api/projects/%s/compact" % pid)
+    assert status == 202
+    events = c.stream(pid, data["turn"])
+    assert events[0]["kind"] == "status" and events[0]["state"] == "compacting"
+    compacted = next(e for e in events if e["kind"] == "compacted")
+    assert compacted["changed"] and compacted["summarized_turns"] == 2 and compacted["error"] is None
+    assert events[-1]["kind"] == "done" and events[-1]["status"] == "done"
+
+    # saved in format 2 with the checkpoint; the transcript still shows the whole conversation
+    with open(web.store.conversation_path(pid)) as fh:
+        saved = json.load(fh)
+    assert saved["format"] == 2 and saved["meta"]["checkpoint"]["upto"] == 6 and len(saved["messages"]) == 6
+    transcript = c.json("GET", "/api/projects/" + pid)[1]["transcript"]
+    assert [e["kind"] for e in transcript] == ["user", "tool", "assistant", "user", "assistant"]
+
+    # the model now sees the summary instead of the earlier turns, also after a restart
+    for service in (web.service, web.new_service()):
+        web.httpd.app.service = service
+        web.provider.script = ["ok"]
+        web.provider.requests.clear()
+        c.chat(pid, "next")
+        first = web.provider.requests[0][0]
+        assert first.content[0].text.startswith("<conversation_summary>") and "tool:rib" in first.content[0].text
+        assert first.content[-1].text == "next"
+
+
+def test_compact_with_nothing_to_compact(web):
+    c = web.client
+    pid = new_project(c)
+    status, data = c.json("POST", "/api/projects/%s/compact" % pid)
+    events = c.stream(pid, data["turn"])
+    assert [e["kind"] for e in events] == ["compacted", "done"] and not events[0]["changed"]
+    assert not os.path.exists(web.store.conversation_path(pid))
+
+
 def test_missing_api_key_is_reported(web):
     c = web.client
     pid = new_project(c)
@@ -559,3 +683,155 @@ def test_cli_serve_needs_freecad(monkeypatch, capsys):
     monkeypatch.setattr(cli, "find_freecad", lambda: False)
     assert cli.main(["serve", "--port", "0"]) == 2
     assert "FreeCAD could not be imported" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------------
+# 3D view: mesh, selection, camera
+# ----------------------------------------------------------------------
+
+def test_mesh_endpoint_etag_gzip_and_updates(web):
+    c = web.client
+    pid = new_project(c)
+    status, headers, data = c.gzip_json("/api/projects/%s/mesh" % pid)
+    assert status == 200 and data["objects"] == [] and data["bounds"] is None
+    c.upload(pid, "bracket.step", b"STEP")
+    status, headers, data = c.gzip_json("/api/projects/%s/mesh" % pid)
+    assert status == 200 and headers["Content-Encoding"] == "gzip" and headers["Vary"] == "Accept-Encoding"
+    etag = headers["ETag"]
+    assert etag.startswith('"') and [o["name"] for o in data["objects"]] == ["bracket.step"]
+    assert data["objects"][0]["label"] == "BRACKET.STEP" and data["objects"][0]["faces"] == 6
+    # unchanged: 304 without a body; plain JSON without gzip
+    status, headers, raw = c.request("GET", "/api/projects/%s/mesh" % pid, headers={"If-None-Match": etag})
+    assert status == 304 and raw == b"" and headers["ETag"] == etag
+    status, headers, raw = c.request("GET", "/api/projects/%s/mesh" % pid)
+    assert headers.get("Content-Encoding") is None and json.loads(raw)["key"] == etag.strip('"')
+    # a turn that changes the model changes the mesh
+    web.provider.script = [[ToolCall("t1", "add_object", {"name": "rib"})], "done"]
+    c.chat(pid, "add a rib")
+    status, headers, data = c.gzip_json("/api/projects/%s/mesh" % pid, {"If-None-Match": etag})
+    assert status == 200 and headers["ETag"] != etag
+    assert [o["name"] for o in data["objects"]] == ["bracket.step", "tool:rib"]
+    assert c.request("GET", "/api/projects/%s/mesh" % pid, headers={"If-None-Match": headers["ETag"]})[0] == 304
+    # and undo changes it back
+    c.json("POST", "/api/projects/%s/undo" % pid)
+    assert c.request("GET", "/api/projects/%s/mesh" % pid, headers={"If-None-Match": etag})[0] == 304
+    assert web.backend.threads == {"cad-copilot-freecad"}
+    assert c.request("GET", "/api/projects/zzzzzzzzzzzz/mesh")[0] == 404
+
+
+def test_chat_with_selection_and_camera(web):
+    c = web.client
+    pid = new_project(c)
+    c.upload(pid, "bracket.step", b"STEP")
+    web.provider.script = ["Filleted."]
+    selection = [{"object": "bracket.step", "elements": ["Edge3", "Face1", "Edge3"]}]
+    camera = {"direction": [0, 0, 1], "up": [0, 1, 0], "center": [1, 2, 3], "height": 50}
+    events = c.chat(pid, "fillet these edges by 1 mm", selection=selection, camera=camera)
+    # the model sees what was picked, in the FreeCAD panel's format (with the label)
+    context = web.provider.requests[0][0].content[0].text
+    assert 'User selection: bracket.step "BRACKET.STEP": Edge3, Face1' in context
+    assert events[0]["selection"] == [{"object": "bracket.step", "label": "BRACKET.STEP", "elements": ["Edge3", "Face1"]}]
+    ctx = web.service._runtimes[pid].ctx
+    assert ctx.state["selection"][0]["elements"] == ["Edge3", "Face1"]
+    assert ctx.state["camera"] == {"direction": [0.0, 0.0, 1.0], "up": [0.0, 1.0, 0.0], "center": [1.0, 2.0, 3.0],
+                                   "height": 50.0}
+    # the saved transcript shows the selection with the message
+    entry = c.json("GET", "/api/projects/" + pid)[1]["transcript"][0]
+    assert entry["selection"] == [{"object": "bracket.step", "label": "BRACKET.STEP", "elements": ["Edge3", "Face1"]}]
+
+    # the next message without a selection clears it
+    web.provider.script = ["ok"]
+    c.chat(pid, "thanks")
+    assert ctx.state["selection"] == [] and "User selection" not in web.provider.requests[1][-1].content[0].text
+
+    # selections that do not match the model are refused before the turn starts
+    for bad, status in (([{"object": "bracket.step", "elements": ["Edge99"]}], 409),
+                        ([{"object": "gone", "elements": []}], 409),
+                        ([{"object": "bracket.step", "elements": ["Wire1"]}], 400),
+                        ({"object": "x"}, 400), ([{"elements": ["Face1"]}], 400)):
+        res = c.json("POST", "/api/projects/%s/chat" % pid, {"message": "go", "selection": bad})
+        assert res[0] == status, (bad, res)
+    res = c.json("POST", "/api/projects/%s/chat" % pid, {"message": "go", "selection": [{"object": "gone"}]})
+    assert "Pick the faces or edges again" in res[1]["error"]
+    assert c.json("POST", "/api/projects/%s/chat" % pid, {"message": "go", "camera": {"direction": [0, 0, 0],
+                                                                                      "up": [0, 0, 1]}})[0] == 400
+    assert c.json("GET", "/api/projects/" + pid)[1]["turn"] is None
+
+
+def test_clean_selection_and_camera():
+    assert clean_selection(None) == [] and clean_selection([]) == []
+    assert clean_selection([{"object": "A", "elements": ["Face1"]}, {"object": "A", "elements": ["Edge2", "Face1"]},
+                            {"object": " B "}]) == [{"object": "A", "elements": ["Face1", "Edge2"]},
+                                                    {"object": "B", "elements": []}]
+    for bad in ("Face1", [{"object": "A", "elements": "Face1"}], [{"object": "A", "elements": ["Face0"]}],
+                [{"object": "A", "elements": ["Edge1; rm"]}], [{"object": "x" * 201}],
+                [{"object": "A", "elements": ["Face%d" % i for i in range(1, 1100)]}]):
+        with pytest.raises(StoreError):
+            clean_selection(bad)
+    assert clean_camera(None) is None
+    assert clean_camera({"direction": [1, -1, 1], "up": [0, 0, 1]}) == {
+        "direction": [1.0, -1.0, 1.0], "up": [0.0, 0.0, 1.0], "center": None, "height": 0.0}
+    for bad in ("x", {"direction": [1, 0], "up": [0, 0, 1]}, {"direction": [1, 0, float("nan")], "up": [0, 0, 1]},
+                {"direction": [1, 0, 0], "up": [0, 0, 1], "height": -1}, {"direction": [True, 0, 0], "up": [0, 0, 1]}):
+        with pytest.raises(StoreError):
+            clean_camera(bad)
+
+
+def test_page_loads_the_viewer(web):
+    status, headers, body = web.client.request("GET", "/")
+    assert b'src="/static/viewer.js"' in body and b'id="viewer"' in body
+    status, headers, body = web.client.request("GET", "/static/viewer.js")
+    assert status == 200 and b"window.CopilotViewer" in body
+    # the strict policy stays: no remote scripts, no inline code, no eval
+    assert headers["Content-Security-Policy"].startswith("default-src 'self'")
+    assert "script-src 'self';" in headers["Content-Security-Policy"] and "unsafe" not in headers["Content-Security-Policy"]
+    assert b"http://" not in body and b"https://" not in body
+
+
+# ----------------------------------------------------------------------
+# view tools without a GUI
+# ----------------------------------------------------------------------
+
+class HeadlessCtx(ToolContext):
+    Gui = None
+
+    def __init__(self, browser=False):
+        super().__init__()
+        if browser:
+            self.state["browser_view"] = True
+
+
+def test_view_tools_without_gui(monkeypatch):
+    from cad_copilot.llm.types import ImageBlock
+    from cad_copilot.scene import tessellate
+    from cad_copilot.scene.png import decode_png
+    from cad_copilot.tools.document_tools import _selection
+    from tests.test_scene import cube
+
+    reg = build_registry()
+    # set_view needs a view the user looks at: the browser viewer counts, a bare headless session does not
+    assert "set_view" not in [t.name for t in reg.specs(gui_available=HeadlessCtx().view_available)]
+    assert "set_view" in [t.name for t in reg.specs(gui_available=HeadlessCtx(browser=True).view_available)]
+    res = reg.execute(ToolCall("v", "set_view", {"view": "top"}), HeadlessCtx())
+    assert res.is_error and "3D view" in res.text
+    ctx = HeadlessCtx(browser=True)
+    res = reg.execute(ToolCall("v", "set_view", {"view": "top"}), ctx)
+    assert not res.is_error and json.loads(res.text)["shown_in"] == "the user's browser"
+    assert ctx.state["camera"]["direction"] == [0.0, 0.0, 1.0] and ctx.state["camera"]["height"] == 0.0
+
+    # capture_view renders on the server
+    monkeypatch.setattr(tessellate, "require_scene", lambda ctx, *a: Scene([cube()], coarseness=4.0,
+                                                                           max_triangles=10))
+    res = reg.execute(ToolCall("c", "capture_view", {"view": "current", "width": 300, "height": 256}), ctx)
+    assert not res.is_error, res.text
+    data = json.loads(res.text)
+    assert data["rendered"] == "on the server" and "coarser" in data["notes"][0]
+    (image,) = res.images
+    assert isinstance(image, ImageBlock) and image.media_type == "image/png"
+    assert decode_png(base64.b64decode(image.data))[:2] == (300, 256)
+    res = reg.execute(ToolCall("c", "capture_view", {"view": "front", "keep_view": True}), ctx)
+    assert ctx.state["camera"]["direction"] == [0.0, -1.0, 0.0]
+
+    # get_selection returns what the browser sent
+    ctx.state["selection"] = [{"object": "Pad", "label": "Bracket", "elements": ["Edge3"]}]
+    assert _selection(ctx) == ctx.state["selection"] and _selection(HeadlessCtx()) == []

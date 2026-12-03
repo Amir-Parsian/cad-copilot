@@ -1,0 +1,15 @@
+{
+  "id": "edit-step-pocket",
+  "category": "edit",
+  "start": "block.step",
+  "turns": [
+    "Cut a rectangular pocket 40 x 20 mm and 5 mm deep into the center of the top face of this part, with the 40 mm side along X."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [80, 50, 15]},
+    {"type": "volume", "value": 56000},
+    {"type": "python", "label": "pocket floor at the center, 5 mm down", "function": "planar_face", "args": {"normal": "+z", "area": 800, "center": [40, 25, 10]}}
+  ]
+}

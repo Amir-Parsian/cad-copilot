@@ -7,9 +7,16 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from .http import CancelToken, HttpClient, HTTPStatusError
-from .types import ChatRequest, ChatResponse, StreamEvent
+from .types import ChatRequest, ChatResponse, Message, StreamEvent, ThinkingBlock
 
 StreamCallback = Callable[[StreamEvent], None]
+
+# Phrases providers use when a request does not fit the model's context window.
+_TOO_LONG = (
+    "context length", "context window", "context size", "context_length_exceeded", "too long",
+    "maximum context", "prompt is too long", "token limit", "maximum number of tokens", "input token count",
+    "input tokens exceed",
+)
 
 
 class ProviderError(Exception):
@@ -79,13 +86,23 @@ class Provider:
     def supports_images(self) -> bool:
         return bool(self.config.options.get("vision", True))
 
+    def detach(self, message: Message) -> Message:
+        """An earlier assistant message as it may be replayed after the history before it changed.
+
+        Context compaction rewrites older parts of the request (see ``agent/compaction.py``). Some
+        provider state is bound to the exact history that produced it - Anthropic thinking blocks are
+        rejected after any edit before them - so by default the message loses its raw payload and the
+        adapter rebuilds it from the neutral blocks (text and tool calls), without reasoning.
+        """
+        if message.raw is None and not any(isinstance(b, ThinkingBlock) for b in message.content):
+            return message
+        return Message(message.role, [b for b in message.content if not isinstance(b, ThinkingBlock)])
+
     # -- helpers -------------------------------------------------------
     def _wrap_http_error(self, exc: HTTPStatusError) -> ProviderError:
         message = exc.error_message()
         lowered = message.lower()
-        if exc.status in (400, 413) and any(
-            s in lowered for s in ("context length", "context window", "too long", "maximum context", "prompt is too long", "token limit")
-        ):
+        if exc.status in (400, 413) and any(s in lowered for s in _TOO_LONG):
             return ContextLengthError(message, exc.status)
         if exc.status in (401, 403):
             message = "authentication failed (%s). Check the API key for this profile." % message

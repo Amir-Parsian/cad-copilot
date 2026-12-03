@@ -1,0 +1,15 @@
+{
+  "id": "fillet-vertical-edges",
+  "category": "fillets",
+  "start": null,
+  "turns": [
+    "Make a 60 x 40 x 20 mm box (height along Z) and round only its four vertical edges with a 5 mm radius."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [60, 40, 20]},
+    {"type": "volume", "value": 47570.8},
+    {"type": "cyl_faces", "radius": 5, "count": 4, "hole": false, "axis": "z"}
+  ]
+}

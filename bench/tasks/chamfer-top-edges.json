@@ -1,0 +1,15 @@
+{
+  "id": "chamfer-top-edges",
+  "category": "fillets",
+  "start": null,
+  "turns": [
+    "Make a 50 x 50 x 20 mm block (height along Z) and put a 3 mm chamfer on the four edges of its top face only."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [50, 50, 20]},
+    {"type": "volume", "value": 49136},
+    {"type": "python", "label": "44 x 44 mm top face", "function": "planar_face", "args": {"normal": "+z", "area": 1936}}
+  ]
+}
