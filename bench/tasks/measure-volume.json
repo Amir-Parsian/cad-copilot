@@ -1,0 +1,13 @@
+{
+  "id": "measure-volume",
+  "category": "measure",
+  "start": "measure-part.step",
+  "turns": [
+    "What is the volume of this part in cubic millimetres?"
+  ],
+  "checks": [
+    {"type": "answer_number", "value": 34994.69, "rel": 0.002},
+    {"type": "solids", "equals": 1},
+    {"type": "volume", "value": 34994.69}
+  ]
+}

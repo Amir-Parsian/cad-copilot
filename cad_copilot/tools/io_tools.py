@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import math
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
-from .fc import FreeCADContext, global_placement
-from .registry import ToolError, ToolRegistry, array, boolean, num, string
+from ..drawing2d import DRAWING_FORMATS
+from .fc import FreeCADContext, global_placement, in_container
+from .registry import ToolError, ToolRegistry, array, boolean, enum, num, string, vec3
 
 MESH_FORMATS = {".stl", ".obj", ".ply", ".off", ".amf", ".3mf", ".smf"}
 CAD_FORMATS = {".step", ".stp", ".iges", ".igs", ".brep", ".brp"}
 GENERIC_STEP_LABEL = "Open CASCADE STEP translator"
+# Containers and links: exported with their structure (STEP) or as one placed compound (other formats).
+GROUP_TYPES = ("App::Part", "Assembly::AssemblyObject", "App::Link", "App::LinkGroup")
 
 
 def resolve_path(ctx: FreeCADContext, path: str) -> str:
@@ -59,17 +62,23 @@ def exportable_objects(ctx: FreeCADContext, mesh_format: bool = False) -> List[A
     """The visible top-level objects that make up the model.
 
     Solids first; if there are none, visible shapes with faces (surface models).
-    Mesh objects are included when exporting to a mesh format.
+    Mesh objects are included when exporting to a mesh format. Assemblies, App::Part
+    containers and links count as one object each; the parts inside them are not listed.
     """
     doc = ctx.active_doc()
     top = [
         o for o in doc.Objects
-        if getattr(o, "Visibility", True) and not o.TypeId.startswith(("Sketcher::", "App::"))
+        if getattr(o, "Visibility", True)
+        and (not o.TypeId.startswith(("Sketcher::", "App::")) or o.TypeId in GROUP_TYPES)
         and (ctx.body_of(o) is None or o.TypeId == "PartDesign::Body")
+        and not in_container(o)
     ]
 
     def shape(o):
-        s = getattr(o, "Shape", None)
+        try:
+            s = export_shape(o)
+        except Exception:
+            return None
         return s if s is not None and not s.isNull() else None
 
     objs = [o for o in top if shape(o) is not None and shape(o).Solids]
@@ -99,7 +108,7 @@ def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_defle
         try:
             import Import  # type: ignore
 
-            Import.export(objs, path)
+            _export_structured(ctx, Import.export, objs, path)
         except Exception:
             import Part  # type: ignore
 
@@ -107,7 +116,7 @@ def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_defle
     elif ext in (".brep", ".brp"):
         import Part  # type: ignore
 
-        shapes = [o.Shape for o in objs]
+        shapes = [export_shape(o) for o in objs]
         (shapes[0] if len(shapes) == 1 else Part.makeCompound(shapes)).exportBrep(path)
     else:
         import MeshPart  # type: ignore
@@ -117,11 +126,14 @@ def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_defle
             if o.TypeId.startswith("Mesh::"):
                 m = o.Mesh.copy()  # already in global coordinates
             else:
-                shape = o.Shape.copy()
-                try:
-                    shape.Placement = global_placement(o)
-                except Exception:
-                    pass
+                if o.TypeId in GROUP_TYPES:
+                    shape = export_shape(o)  # its parts, placed
+                else:
+                    shape = o.Shape.copy()
+                    try:
+                        shape.Placement = global_placement(o)
+                    except Exception:
+                        pass
                 m = MeshPart.meshFromShape(
                     Shape=shape,
                     LinearDeflection=float(linear_deflection),
@@ -136,13 +148,71 @@ def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_defle
     return os.path.getsize(path) if os.path.exists(path) else 0
 
 
-def import_path(ctx: FreeCADContext, path: str) -> Dict[str, Any]:
-    """Import a CAD, mesh or FreeCAD file into the active document (created if needed)."""
+def export_shape(obj):
+    """The shape an object contributes to an export, in document coordinates (for a top-level object).
+    Containers and links give a compound of their visible parts, each in place."""
+    if obj.TypeId in GROUP_TYPES:
+        import Part  # type: ignore
+
+        return Part.getShape(obj)
+    return getattr(obj, "Shape", None)
+
+
+def _export_structured(ctx: FreeCADContext, write, objs: List[Any], path: str) -> None:
+    """STEP/IGES export that keeps assemblies' structure (Import.export writes the hierarchy, with
+    shared parts as instances).
+
+    STEP readers ignore the placement of a top-level product, so an assembly that was moved as a
+    whole would come back at the origin. Such containers are exported inside a temporary App::Part
+    that carries the placement; the temporary objects are removed again.
+    """
+    doc = ctx.active_doc()
+    moved = [o for o in objs if o.TypeId in GROUP_TYPES and o.TypeId != "App::Link"
+             and not o.Placement.isIdentity()]
+    if not moved or getattr(doc, "HasPendingTransaction", False):
+        write(objs, path)
+        return
+    temp: List[str] = []
+    doc.openTransaction("Copilot: export")
+    try:
+        out = []
+        for o in objs:
+            if o not in moved:
+                out.append(o)
+                continue
+            wrapper = doc.addObject("App::Part", "CopilotExport")
+            temp.append(wrapper.Name)
+            wrapper.Label = o.Label
+            link = wrapper.newObject("App::Link", "CopilotExportLink")
+            temp.append(link.Name)
+            link.LinkedObject = o
+            link.Placement = o.Placement
+            out.append(wrapper)
+        write(out, path)
+    finally:
+        doc.abortTransaction()
+        for name in reversed(temp):  # if the document keeps no undo information
+            if doc.getObject(name) is not None:
+                doc.removeObject(name)
+
+
+def import_path(ctx: FreeCADContext, path: str, as_sketch: Optional[bool] = None, plane: str = "XY",
+                layers: Optional[Sequence[str]] = None, scale: Optional[float] = None, label: Optional[str] = None,
+                body: Optional[str] = None) -> Dict[str, Any]:
+    """Import a CAD, mesh, FreeCAD or 2D drawing file into the active document (created if needed).
+
+    The keyword options apply to 2D drawings (DXF, SVG) only; see :func:`io2d.import_drawing`.
+    """
     if not os.path.exists(path):
         raise ToolError("file not found: %s" % path)
+    ext = os.path.splitext(path)[1].lower()
+    if ext in DRAWING_FORMATS:
+        from .io2d import import_drawing
+
+        return import_drawing(ctx, path, as_sketch=as_sketch, plane=plane, layers=layers, scale=scale, label=label,
+                              body=body)
     doc = ctx.active_doc(create=True)
     before = {o.Name for o in doc.Objects}
-    ext = os.path.splitext(path)[1].lower()
     if ext in CAD_FORMATS:
         try:
             import Import  # type: ignore
@@ -162,6 +232,14 @@ def import_path(ctx: FreeCADContext, path: str) -> Dict[str, Any]:
         raise ToolError("unsupported file type %r" % ext)
     doc.recompute()
     new = [o for o in doc.Objects if o.Name not in before]
+    if ext == ".fcstd" and ctx.Gui is None:
+        # Without the GUI FreeCAD drops the colours saved in the file; keep them for the web viewer.
+        from ..scene.appearance import apply_fcstd_appearance
+
+        try:
+            apply_fcstd_appearance(path, new)
+        except Exception:  # colours are nice to have
+            pass
     stem = os.path.splitext(os.path.basename(path))[0]
     for o in new:
         # STEP files written by OpenCascade-based tools (FreeCAD itself, CadQuery, ...) carry no part
@@ -209,11 +287,81 @@ def register(reg: ToolRegistry) -> None:
 
     @reg.tool(
         "import_file",
-        "Import a CAD or mesh file (STEP, IGES, BREP, STL, OBJ, PLY, or another FreeCAD .FCStd) into the active document.",
-        {"path": string("File path.")},
+        """
+        Import a file into the active document: CAD (STEP, IGES, BREP), mesh (STL, OBJ, PLY), another
+        FreeCAD .FCStd, or a 2D drawing (DXF, SVG). A 2D drawing becomes a sketch on a base plane that
+        extrude and pocket can use directly (closed outlines become the outer profile and holes).
+        Its result gives the size, the unit assumed (check the size is plausible; 'scale' fixes it),
+        the file's layers, and closed and open contours with the location of small gaps.
+        """,
+        {
+            "path": string("File path."),
+            "as_sketch": boolean("DXF/SVG: create a sketch (default true; very large drawings default to a "
+                                 "shape). false creates a plain wire shape instead."),
+            "plane": enum("DXF/SVG: plane to put the drawing on (default XY). XY: x->X, y->Y; XZ: x->X, y->Z; "
+                          "YZ: x->Y, y->Z.", ["XY", "XZ", "YZ"], default="XY"),
+            "layers": array({"type": "string"}, "DXF/SVG: import only these layers (default: all visible layers)."),
+            "scale": num("DXF/SVG: millimetres per drawing unit, overriding the unit in the file "
+                         "(25.4 for inches, 0.3528 for 72 dpi SVGs).", minimum=1e-9),
+            "label": string("DXF/SVG: label of the new sketch or shape (default: the file name)."),
+            "body": string("DXF/SVG: PartDesign Body to put the sketch in (default: a free-standing sketch)."),
+        },
         required=["path"],
         mutates=True,
         category="io",
     )
     def import_file(ctx: FreeCADContext, a: Dict[str, Any]):
-        return import_path(ctx, resolve_path(ctx, a["path"]))
+        path = resolve_path(ctx, a["path"])
+        ext = os.path.splitext(path)[1].lower()
+        options = ("as_sketch", "layers", "scale", "label", "body")
+        if ext not in DRAWING_FORMATS and any(a.get(k) is not None for k in options):
+            raise ToolError("%s only apply to 2D drawings (DXF, SVG)" % ", ".join(k for k in options if a.get(k) is not None))
+        return import_path(ctx, path, as_sketch=a.get("as_sketch"), plane=a["plane"], layers=a.get("layers"),
+                           scale=a.get("scale"), label=a.get("label"), body=a.get("body"))
+
+    @reg.tool(
+        "export_2d",
+        """
+        Write a 2D profile as DXF or SVG for laser, waterjet, plasma or CNC-router cutting. DXF is R12
+        in millimetres with true LINE, ARC and CIRCLE entities (round holes stay circles); SVG is in
+        millimetres too. Modes:
+        - face: a planar face ('Pad:Face6'), a sketch or another flat object, as outer outline plus
+          holes, drawn in the face's own plane;
+        - section: the cut through the object at a plane ('origin', 'normal');
+        - projection: the outline seen along 'direction' (hidden edges optional).
+        The drawing is seen from outside: x to the right, y up (global Z, or global Y when looking
+        straight down). The result lists entity counts, circle diameters, size and open contours.
+        """,
+        {
+            "path": string("Target .dxf or .svg file, e.g. 'plate.dxf'."),
+            "source": string("Object, or one face as 'Object:FaceN' (find faces with get_topology)."),
+            "mode": enum("face, section or projection. Default: face for a face, sketch or flat object, "
+                         "else projection.", ["face", "section", "projection"]),
+            "origin": vec3("section: a point on the cutting plane (default: the object's bounding-box center)"),
+            "normal": vec3("section: normal of the cutting plane, pointing toward the viewer (default [0, 0, 1])"),
+            "direction": vec3("projection: view direction from the part toward the viewer (default [0, 0, 1], "
+                              "the top view; front [0, -1, 0], right [1, 0, 0])"),
+            "hidden_lines": boolean("projection: also draw hidden edges, dashed, on layer HIDDEN.", default=False),
+            "layer": string("Layer of the profile (default CUT).", default="CUT"),
+            "approximate_splines": boolean("Replace splines and ellipses with arcs within 'tolerance' (default "
+                                           "true, best for CAM). false keeps them as curves in SVG; DXF R12 has "
+                                           "no splines, so there they become fine polylines.", default=True),
+            "tolerance": num("Largest deviation (mm) when curves are approximated (default 0.01).", default=0.01,
+                             minimum=0.0001),
+            "move_to_origin": boolean("Put the drawing's lower-left corner at (0, 0) (default true). false keeps "
+                                      "the drawing plane's coordinates (a sketch's own coordinates).", default=True),
+            "overwrite": boolean("Replace an existing file.", default=False),
+        },
+        required=["path", "source"],
+        category="io",
+    )
+    def export_2d(ctx: FreeCADContext, a: Dict[str, Any]):
+        from .io2d import export_profile
+
+        path = resolve_path(ctx, a["path"])
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in DRAWING_FORMATS:
+            raise ToolError("export_2d writes .dxf or .svg files, not %r; use export_file for 3D formats" % (ext or path))
+        if os.path.exists(path) and not a["overwrite"]:
+            raise ToolError("%s already exists; set overwrite=true to replace it" % path)
+        return export_profile(ctx, path, a)

@@ -1,0 +1,15 @@
+{
+  "id": "open-box-shell",
+  "category": "shell",
+  "start": null,
+  "turns": [
+    "Make a 60 x 40 x 20 mm box (height along Z) and hollow it into an open-top tray with 2 mm walls and a 2 mm floor, keeping the outside dimensions."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [60, 40, 20]},
+    {"type": "volume", "value": 11712},
+    {"type": "python", "label": "2 mm floor", "function": "planar_face", "args": {"normal": "+z", "area": 2016}}
+  ]
+}

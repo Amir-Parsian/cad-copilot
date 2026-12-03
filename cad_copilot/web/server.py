@@ -15,9 +15,12 @@ JSON API (all paths under ``/api``)::
     POST   /projects/<id>/import?name=F       add a project file to the model
     GET    /projects/<id>/model?format=step   download the current model (step, stl, fcstd, ...);
                                            X-Omitted-Meshes lists meshes a CAD format cannot hold
-    POST   /projects/<id>/chat                {message} -> {turn}
+    GET    /projects/<id>/mesh                the model as triangles for the 3D viewer (JSON, see
+                                           cad_copilot/scene/model.py); ETag / If-None-Match, gzip
+    POST   /projects/<id>/chat                {message, selection?, camera?} -> {turn}
     GET    /projects/<id>/events?turn=T       Server-Sent Events of a turn (replayable)
     POST   /projects/<id>/stop | undo | reset
+    POST   /projects/<id>/compact             compact the conversation for the model -> {turn}
     POST   /projects/<id>/approve             {id, decision: run | always | deny}
 
 Requests that change something must carry the ``X-CAD-Copilot`` header. Browsers
@@ -69,11 +72,13 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("DELETE", r"/api/projects/%s/files/(?P<path>.+)" % _PID, "delete_file"),
         ("POST", r"/api/projects/%s/import" % _PID, "import_file"),
         ("GET", r"/api/projects/%s/model" % _PID, "download_model"),
+        ("GET", r"/api/projects/%s/mesh" % _PID, "mesh"),
         ("POST", r"/api/projects/%s/chat" % _PID, "chat"),
         ("GET", r"/api/projects/%s/events" % _PID, "events"),
         ("POST", r"/api/projects/%s/stop" % _PID, "stop"),
         ("POST", r"/api/projects/%s/undo" % _PID, "undo"),
         ("POST", r"/api/projects/%s/reset" % _PID, "reset"),
+        ("POST", r"/api/projects/%s/compact" % _PID, "compact"),
         ("POST", r"/api/projects/%s/approve" % _PID, "approve"),
     )
 ]
@@ -215,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
         extra.update(headers or {})
         if download_name is not None:
             extra["Content-Disposition"] = content_disposition(download_name)
+            # files are data: never let one run scripts, even an SVG opened directly
+            extra["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
         else:
             extra["Content-Security-Policy"] = _CSP
         ctype = ctype or mimetypes.guess_type(path)[0] or "application/octet-stream"
@@ -301,9 +308,23 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             shutil.rmtree(os.path.dirname(path), ignore_errors=True)
 
+    def h_mesh(self, pid: str) -> None:
+        mesh = self.svc.mesh(pid)
+        headers = {"Cache-Control": "no-cache", "ETag": mesh.etag, "Vary": "Accept-Encoding"}
+        if mesh.etag in [t.strip() for t in (self.headers.get("If-None-Match") or "").split(",")]:
+            self._headers(304, "application/json; charset=utf-8", None, headers)
+            return
+        body = mesh.body
+        if "gzip" in (self.headers.get("Accept-Encoding") or "").lower():
+            body = mesh.gzipped()
+            headers["Content-Encoding"] = "gzip"
+        self._headers(200, "application/json; charset=utf-8", len(body), headers)
+        self.wfile.write(body)
+
     def h_chat(self, pid: str) -> None:
         data = self._body_json()
-        self._json({"turn": self.svc.start_turn(pid, data.get("message"))}, 202)
+        self._json({"turn": self.svc.start_turn(pid, data.get("message"), data.get("selection"), data.get("camera"))},
+                   202)
 
     def h_events(self, pid: str) -> None:
         turn = self.svc.turn(pid, self.query.get("turn") or "")
@@ -339,6 +360,9 @@ class Handler(BaseHTTPRequestHandler):
     def h_reset(self, pid: str) -> None:
         self.svc.reset_chat(pid)
         self._json({"reset": True})
+
+    def h_compact(self, pid: str) -> None:
+        self._json({"turn": self.svc.start_compact(pid)}, 202)
 
     def h_approve(self, pid: str) -> None:
         data = self._body_json()

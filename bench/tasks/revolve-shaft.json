@@ -1,0 +1,16 @@
+{
+  "id": "revolve-shaft",
+  "category": "revolve-loft-sweep",
+  "start": null,
+  "turns": [
+    "Revolve a sketch profile around the Z axis to make a stepped shaft starting at Z = 0: 20 mm diameter for the first 30 mm, then 12 mm diameter for the next 20 mm."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [-10, -10, 0], "max": [10, 10, 50]},
+    {"type": "volume", "value": 11686.72},
+    {"type": "cyl_faces", "radius": 10, "count": 1, "hole": false, "axis": "z"},
+    {"type": "cyl_faces", "radius": 6, "count": 1, "hole": false, "axis": "z"}
+  ]
+}

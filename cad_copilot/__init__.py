@@ -8,6 +8,8 @@ The package is split into layers that only depend downwards:
 * ``cad_copilot.tools``  - the CAD tool registry and the FreeCAD tool set.
 * ``cad_copilot.agent``  - the agent loop, prompts and document context.
 * ``cad_copilot.gui``    - the Qt chat panel that lives inside FreeCAD.
+* ``cad_copilot.web``    - the web app: projects, CAD uploads and downloads.
+* ``cad_copilot.mcp``    - the MCP server, so MCP clients can use the CAD tools.
 * ``cad_copilot.cli``    - a headless runner (FreeCADCmd / plain Python).
 
 Nothing in this module imports FreeCAD, so the package can be imported (and
