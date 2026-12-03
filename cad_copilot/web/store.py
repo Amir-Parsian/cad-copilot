@@ -24,6 +24,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, BinaryIO, Callable, Dict, List, Optional
 
+from ..drawing2d import DRAWING_FORMATS
 from ..tools.io_tools import CAD_FORMATS, MESH_FORMATS
 
 PROJECT_FILE = "project.json"
@@ -32,7 +33,13 @@ CONVERSATION_FILE = "conversation.json"
 FILES_DIR = "files"
 
 FREECAD_FORMATS = {".fcstd"}
-UPLOAD_EXTENSIONS = sorted(CAD_FORMATS | MESH_FORMATS | FREECAD_FORMATS)
+UPLOAD_EXTENSIONS = sorted(CAD_FORMATS | MESH_FORMATS | FREECAD_FORMATS | DRAWING_FORMATS)
+# Kinds of model files: the first one imported becomes the project's primary file (the download
+# default). 2D drawings are imported as sketches and never become the primary file.
+MODEL_KINDS = ("freecad", "cad", "mesh")
+# PDF drawing sheets written by export_drawing: listed and downloaded, never imported. (Its DXF and
+# SVG sheets are 2D files like any other.)
+SHEET_FORMATS = {".pdf"}
 
 _ID = re.compile(r"^[0-9a-f]{12}$")
 _BAD_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
@@ -62,7 +69,7 @@ class Project:
     profile: str = ""  # provider profile id; "" uses the settings' active profile
     created: float = 0.0
     updated: float = 0.0
-    # The first uploaded model file: its name and format are the download defaults.
+    # The first imported 3D model file: its name and format are the download defaults.
     primary_file: str = ""
     # name (relative to files/) -> {"source": "upload", "added": time, "imported": bool}
     files: Dict[str, Dict[str, Any]] = field(default_factory=dict)
@@ -84,6 +91,10 @@ def file_kind(name: str) -> str:
         return "cad"
     if ext in MESH_FORMATS:
         return "mesh"
+    if ext in DRAWING_FORMATS:
+        return "2d"
+    if ext in SHEET_FORMATS:
+        return "drawing"
     return "other"
 
 

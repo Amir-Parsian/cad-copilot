@@ -1,0 +1,14 @@
+{
+  "id": "l-bracket",
+  "category": "sketch",
+  "start": null,
+  "turns": [
+    "Sketch the profile of an L bracket on the XZ plane and extrude it 40 mm: a horizontal leg 50 mm long along +X and a vertical leg 30 mm tall along +Z, both 5 mm thick, with the outer corner of the L at the origin."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [50, 40, 30]},
+    {"type": "volume", "value": 15000}
+  ]
+}

@@ -232,6 +232,26 @@ _PLANE_ROTATIONS: Dict[str, Tuple[Tuple[float, float, float], float]] = {
 }
 
 
+def plane_placement(ctx: FreeCADContext, plane: str, offset: float = 0.0):
+    """Placement of a free-standing sketch on a base plane (XY, XZ or YZ), offset along its normal."""
+    App = ctx.App
+    axis, angle = _PLANE_ROTATIONS[plane]
+    rot = App.Rotation(App.Vector(*axis), angle)
+    return App.Placement(rot.multVec(App.Vector(0, 0, offset)), rot)
+
+
+def place_on_plane(ctx: FreeCADContext, sk, plane: str, offset: float = 0.0, body=None) -> None:
+    """Put a new sketch on a base plane: attached to the Body's origin plane, or placed freely."""
+    App = ctx.App
+    if body is not None:
+        setattr(sk, _support_prop(sk), (ctx.origin_feature(body, plane + "_Plane"), [""]))
+        sk.MapMode = "FlatFace"
+        if offset:
+            sk.AttachmentOffset = App.Placement(App.Vector(0, 0, offset), App.Rotation())
+    else:
+        sk.Placement = plane_placement(ctx, plane, offset)
+
+
 def sketch_report(ctx: FreeCADContext, sk) -> Dict[str, Any]:
     d = sketch_details(ctx, sk)
     pl = global_placement(sk)
@@ -304,15 +324,8 @@ def register(reg: ToolRegistry) -> None:
             sk.MapMode = "FlatFace"
             if offset:
                 sk.AttachmentOffset = App.Placement(App.Vector(0, 0, offset), App.Rotation())
-        elif body is not None:
-            setattr(sk, sup, (ctx.origin_feature(body, a["plane"] + "_Plane"), [""]))
-            sk.MapMode = "FlatFace"
-            if offset:
-                sk.AttachmentOffset = App.Placement(App.Vector(0, 0, offset), App.Rotation())
         else:
-            axis, angle = _PLANE_ROTATIONS[a["plane"]]
-            rot = App.Rotation(App.Vector(*axis), angle)
-            sk.Placement = App.Placement(rot.multVec(App.Vector(0, 0, offset)), rot)
+            place_on_plane(ctx, sk, a["plane"], offset, body)
 
         geo = add_geometry(ctx, sk, a.get("geometry") or [])
         cons = add_constraints(ctx, sk, a.get("constraints") or [])

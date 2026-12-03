@@ -52,7 +52,7 @@ class Tool:
     func: ToolFunc
     mutates: bool = False  # changes the document: run in an undo transaction
     risky: bool = False  # needs user approval unless auto-approved
-    requires_gui: bool = False
+    requires_gui: bool = False  # needs a 3D view the user looks at (FreeCAD GUI or the web app's viewer)
     category: str = "general"
 
     def spec(self) -> ToolSpec:
@@ -70,6 +70,11 @@ class ToolContext:
 
     def __init__(self) -> None:
         self.state: Dict[str, Any] = {}
+
+    @property
+    def view_available(self) -> bool:
+        """Whether the user looks at a 3D view: the FreeCAD GUI, or the web app's viewer in a browser."""
+        return bool(self.gui_available or self.state.get("browser_view"))
 
     def invoke(self, tool: Tool, args: Dict[str, Any]) -> Any:
         return tool.func(self, args)
@@ -123,6 +128,7 @@ class ToolRegistry:
         return list(self._tools)
 
     def specs(self, gui_available: bool = True, include: Optional[Iterable[str]] = None) -> List[ToolSpec]:
+        """Tool specs to offer; ``gui_available`` is whether a 3D view exists (see ToolContext.view_available)."""
         allowed = set(include) if include is not None else None
         out = []
         for t in self._tools.values():
@@ -151,8 +157,8 @@ class ToolRegistry:
             if args is None:
                 args = self.prepare(call)
             tool = self._tools[call.name]
-            if tool.requires_gui and not ctx.gui_available:
-                raise ToolError("%s needs the FreeCAD GUI, which is not available in this session" % tool.name)
+            if tool.requires_gui and not getattr(ctx, "view_available", ctx.gui_available):
+                raise ToolError("%s needs a 3D view, which is not available in this session" % tool.name)
             out = ctx.invoke(tool, args)
             result = format_result(call, out)
         except ToolError as exc:

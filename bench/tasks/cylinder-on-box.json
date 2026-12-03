@@ -1,0 +1,15 @@
+{
+  "id": "cylinder-on-box",
+  "category": "primitives",
+  "start": null,
+  "turns": [
+    "Make a 50 x 50 x 10 mm base plate centered on the origin in X and Y, with its bottom face at Z = 0. Put a 15 mm diameter, 30 mm tall cylinder on the center of its top face and fuse both into one solid."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [-25, -25, 0], "max": [25, 25, 40]},
+    {"type": "volume", "value": 30301.44},
+    {"type": "cyl_faces", "radius": 7.5, "count": 1, "hole": false, "axis": "z"}
+  ]
+}
