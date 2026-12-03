@@ -1,0 +1,16 @@
+{
+  "id": "cup-shell",
+  "category": "shell",
+  "start": null,
+  "turns": [
+    "Make a cylindrical cup: 50 mm outside diameter, 60 mm tall, axis along Z, with a 2.5 mm wall and a 2.5 mm thick bottom, open at the top."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [50, 50, 60]},
+    {"type": "volume", "value": 26359.93},
+    {"type": "cyl_faces", "radius": 25, "count": 1, "hole": false},
+    {"type": "cyl_faces", "radius": 22.5, "count": 1, "hole": true, "through": false}
+  ]
+}

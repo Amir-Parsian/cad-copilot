@@ -172,3 +172,127 @@ def test_missing_key():
     cfg = ProviderConfig(kind="anthropic", model="claude-opus-5-5", api_key_env="CAD_COPILOT_TEST_UNSET_KEY")
     with pytest.raises(ProviderError):
         create_provider(cfg).generate(ChatRequest("", [Message.user("x")]))
+
+
+# ----------------------------------------------------------------------
+# compacted conversations
+# ----------------------------------------------------------------------
+
+def _stream(blocks, stop, tokens, model="claude-opus-5-5"):
+    """SSE events of a recorded response with these content blocks."""
+    events = [{"type": "message_start", "message": {"model": model, "usage": {"input_tokens": tokens, "output_tokens": 1}}}]
+    for i, b in enumerate(blocks):
+        if b["type"] == "thinking":
+            events += [{"type": "content_block_start", "index": i, "content_block": {"type": "thinking", "thinking": "", "signature": ""}},
+                       {"type": "content_block_delta", "index": i, "delta": {"type": "thinking_delta", "thinking": b["thinking"]}},
+                       {"type": "content_block_delta", "index": i, "delta": {"type": "signature_delta", "signature": b["signature"]}}]
+        elif b["type"] == "text":
+            events += [{"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}},
+                       {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": b["text"]}}]
+        else:
+            events += [{"type": "content_block_start", "index": i,
+                        "content_block": {"type": "tool_use", "id": b["id"], "name": b["name"], "input": {}}},
+                       {"type": "content_block_delta", "index": i,
+                        "delta": {"type": "input_json_delta", "partial_json": json.dumps(b["input"])}}]
+        events.append({"type": "content_block_stop", "index": i})
+    events += [{"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 40}},
+               {"type": "message_stop"}]
+    return sse(*events)
+
+
+def _without_thinking(messages):
+    return [{"role": m["role"], "content": [b for b in m["content"] if b.get("type") not in ("thinking", "redacted_thinking")]}
+            for m in messages]
+
+
+class RecordedClaude:
+    """Answers like Claude with thinking (a signed block per response) and checks every request the way
+    the API does: tool_use / tool_result pairing, and each replayed thinking block unchanged and preceded
+    by the exact history (and earlier thinking blocks) that produced it."""
+
+    def __init__(self):
+        self.produced = {}  # signature -> (block, history without thinking, previous signature, system, tools)
+        self.count = 0
+        self.replayed = 0
+        self.summaries = 0
+
+    def respond(self, body, tokens):
+        self.check(body)
+        self.count += 1
+        if not body.get("tools"):
+            self.summaries += 1
+            return _stream([{"type": "text", "text": "## Goal\nInspect the bracket each turn."}], "end_turn", tokens)
+        sig = "sig-%d" % self.count
+        thinking = {"type": "thinking", "thinking": "step %d" % self.count, "signature": sig}
+        previous = [b["signature"] for m in body["messages"] for b in m["content"] if b.get("type") == "thinking"]
+        self.produced[sig] = (thinking, _without_thinking(body["messages"]), previous[-1] if previous else None,
+                              body.get("system"), body["tools"])
+        if any(b.get("type") == "tool_result" for b in body["messages"][-1]["content"]):
+            return _stream([thinking, {"type": "text", "text": "Checked (%d)." % self.count}], "end_turn", tokens)
+        call = {"type": "tool_use", "id": "toolu_%d" % self.count, "name": "inspect", "input": {"n": self.count}}
+        return _stream([thinking, {"type": "text", "text": "Inspecting."}, call], "tool_use", tokens)
+
+    def check(self, body):
+        messages = body["messages"]
+        assert messages[0]["role"] == "user"
+        for i, m in enumerate(messages):
+            uses = [b["id"] for b in m["content"] if b.get("type") == "tool_use"] if m["role"] == "assistant" else []
+            results = [b["tool_use_id"] for b in m["content"] if b.get("type") == "tool_result"] if m["role"] == "user" else []
+            if uses:  # every tool_use is answered at the start of the next message
+                nxt = messages[i + 1]["content"]
+                assert [b.get("tool_use_id") for b in nxt[:len(uses)]] == uses
+            if results:
+                prev = messages[i - 1]
+                assert prev["role"] == "assistant"
+                assert results == [b["id"] for b in prev["content"] if b.get("type") == "tool_use"]
+            if i:
+                assert not (m["role"] == "assistant" == messages[i - 1]["role"])
+        present = []
+        for i, m in enumerate(messages):
+            for b in m["content"]:
+                if b.get("type") != "thinking":
+                    continue
+                block, history, previous, system, tools = self.produced[b["signature"]]
+                assert b == block, "thinking block altered"
+                assert _without_thinking(messages[:i]) == history, "history before %s changed" % b["signature"]
+                assert (body.get("system"), body["tools"]) == (system, tools)
+                # earlier blocks may only be removed from the front: the one before must still precede it
+                assert not present or present[-1] == previous, "thinking removed from the middle"
+                present.append(b["signature"])
+                self.replayed += 1
+
+
+def test_compacted_conversation_keeps_thinking_valid(scripted_http, long_conversation):
+    claude = RecordedClaude()
+    http = scripted_http(claude.respond, window=24000)
+    agent = long_conversation(provider(http, thinking_display="summarized"), turns=30, window=24000, compact_every=11)
+    assert claude.summaries >= 2 and claude.replayed > 30
+    assert not agent.checkpoint.empty and max(r["tokens"] for r in http.requests) <= 24000
+    # within a tool loop the thinking block of the call is replayed unchanged
+    last = http.requests[-1]["body"]["messages"]
+    assert last[-2]["role"] == "assistant" and last[-2]["content"][0]["type"] == "thinking"
+    # assistant turns from before the last compaction were sent without their thinking
+    first_kept = http.requests[-1]["body"]["messages"][1]
+    assert first_kept["role"] == "assistant" and all(b["type"] != "thinking" for b in first_kept["content"])
+
+
+def test_reactive_compaction_mid_tool_loop_drops_stale_thinking(scripted_http, long_conversation):
+    claude = RecordedClaude()
+    http = scripted_http(claude.respond, window=24000)
+    p = provider(http)
+    # the agent assumes a large window, so the provider's "too long" errors drive every compaction
+    agent = long_conversation(p, turns=4, window=10 ** 6)
+    agent.settings.context_window = 10 ** 6
+    mid_loop = 0
+    for i in range(4, 20):
+        events = []
+        assert agent.run("turn %d" % i, on_event=events.append).status == "done"
+        step = 0
+        for e in events:
+            if e.kind == "status" and e.data.get("step"):
+                step = e.data["step"]
+            elif e.kind == "compacted" and e.data["mode"] == "reactive" and step > 1:
+                mid_loop += 1  # compacted between a tool call and the next step
+    assert mid_loop >= 1
+    errors = [r for r in http.requests if r["tokens"] > 24000]
+    assert errors and agent.context_window() == 24000 and not agent.checkpoint.empty

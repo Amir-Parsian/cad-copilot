@@ -1,0 +1,13 @@
+{
+  "id": "measure-mass",
+  "category": "measure",
+  "start": "measure-part.step",
+  "turns": [
+    "If this part is machined from aluminium with a density of 2.70 g/cm³, what is its mass in grams?"
+  ],
+  "checks": [
+    {"type": "answer_number", "value": 94.486, "rel": 0.005},
+    {"type": "solids", "equals": 1},
+    {"type": "volume", "value": 34994.69}
+  ]
+}

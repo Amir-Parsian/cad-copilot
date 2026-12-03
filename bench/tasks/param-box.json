@@ -1,0 +1,19 @@
+{
+  "id": "param-box",
+  "category": "parametric",
+  "start": null,
+  "turns": [
+    "Create a box driven by a spreadsheet with the aliases length = 50 mm, width = 30 mm and height = 20 mm (length along X, width along Y, height along Z)."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [50, 30, 20]},
+    {"type": "parameter", "name": "length", "value": 50},
+    {"type": "parameter", "name": "width", "value": 30},
+    {"type": "parameter", "name": "height", "value": 20},
+    {"type": "expression_drives", "parameter": "length", "value": 80, "checks": [{"type": "bbox", "size": [80, 30, 20]}]},
+    {"type": "expression_drives", "parameter": "width", "value": 45, "checks": [{"type": "bbox", "size": [50, 45, 20]}]},
+    {"type": "expression_drives", "parameter": "height", "value": 5, "checks": [{"type": "bbox", "size": [50, 30, 5]}]}
+  ]
+}

@@ -95,8 +95,9 @@ def test_builtin_registry_is_portable():
                      "capture_view", "export_file"):
         assert required in names
     assert reg.get("run_python").risky
-    assert reg.get("capture_view").requires_gui
-    specs = reg.specs(gui_available=False)
-    assert "capture_view" not in [s.name for s in specs]
+    # capture_view renders on the server without a GUI; set_view needs a view the user looks at
+    assert not reg.get("capture_view").requires_gui and reg.get("set_view").requires_gui
+    names = [s.name for s in reg.specs(gui_available=False)]
+    assert "capture_view" in names and "set_view" not in names
     reg2 = build_registry(disabled=["run_python"])
     assert "run_python" not in reg2
