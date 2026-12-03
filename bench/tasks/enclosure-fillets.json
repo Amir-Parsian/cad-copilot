@@ -1,0 +1,16 @@
+{
+  "id": "enclosure-fillets",
+  "category": "shell",
+  "description": "The README example. Filleting before or after the shell are both accepted: the volume tolerance covers the rounded inner corners that shelling a filleted box produces.",
+  "start": null,
+  "turns": [
+    "Make a 60 x 40 x 20 mm enclosure with 2 mm walls, open at the top, and 3 mm fillets on the outside vertical edges."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [60, 40, 20], "any_orientation": true},
+    {"type": "volume", "value": 11565.21, "tol": 12},
+    {"type": "cyl_faces", "radius": 3, "count": 4, "hole": false}
+  ]
+}

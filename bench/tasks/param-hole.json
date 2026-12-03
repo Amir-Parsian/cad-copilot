@@ -1,0 +1,17 @@
+{
+  "id": "param-hole",
+  "category": "parametric",
+  "start": null,
+  "turns": [
+    "Make an 80 x 40 x 10 mm block (thickness along Z) with a vertical through hole at the center of the top face. Put the hole diameter in a spreadsheet parameter named hole_d = 10 mm and drive the hole from it."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [80, 40, 10]},
+    {"type": "volume", "value": 31214.6},
+    {"type": "cyl_faces", "radius": 5, "count": 1, "through": true},
+    {"type": "parameter", "name": "hole_d", "value": 10},
+    {"type": "expression_drives", "parameter": "hole_d", "value": 16, "checks": [{"type": "solids", "equals": 1}, {"type": "valid"}, {"type": "cyl_faces", "radius": 8, "count": 1, "through": true}, {"type": "volume", "value": 29989.38}]}
+  ]
+}

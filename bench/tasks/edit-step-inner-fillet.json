@@ -1,0 +1,15 @@
+{
+  "id": "edit-step-inner-fillet",
+  "category": "edit",
+  "start": "l-bracket.step",
+  "turns": [
+    "Add a 4 mm fillet to the inside corner of this L bracket, along the line where the wall meets the base."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [60, 40, 40]},
+    {"type": "volume", "value": 22697.35},
+    {"type": "cyl_faces", "radius": 4, "count": 1, "axis": "y"}
+  ]
+}

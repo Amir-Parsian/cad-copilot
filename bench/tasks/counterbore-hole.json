@@ -1,0 +1,17 @@
+{
+  "id": "counterbore-hole",
+  "category": "holes",
+  "start": null,
+  "turns": [
+    "Make a 40 x 40 x 12 mm block (thickness along Z) and add a counterbored hole for an M6 screw at the center of the top face: 6.6 mm through hole, 11 mm counterbore diameter, 6.5 mm counterbore depth."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [40, 40, 12]},
+    {"type": "volume", "value": 18394.12},
+    {"type": "cyl_faces", "radius": 3.3, "count": 1, "through": true},
+    {"type": "cyl_faces", "radius": 5.5, "count": 1, "hole": true, "through": false},
+    {"type": "python", "label": "hole at the center", "function": "hole_positions", "args": {"radius": 3.3, "positions": [[20, 20]]}}
+  ]
+}

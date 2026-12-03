@@ -1,0 +1,17 @@
+{
+  "id": "followup-taller",
+  "category": "multi-turn",
+  "description": "A scripted follow-up: the second turn changes the part built in the first.",
+  "start": null,
+  "turns": [
+    "Make a 40 x 40 x 10 mm block (thickness along Z) with a 10 mm diameter vertical through hole in the middle.",
+    "Make the block 10 mm taller. The hole must still go all the way through."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [40, 40, 20]},
+    {"type": "volume", "value": 30429.2},
+    {"type": "cyl_faces", "radius": 5, "count": 1, "through": true}
+  ]
+}
