@@ -1,8 +1,8 @@
 # Version history for web projects
 
 **Branch:** `feature/project-version-history` · **Area:** web app (store, service, server, UI) ·
-**Size:** medium · **Related:** `feature/design-variants` (variants are pinned versions),
-`feature/web-3d-viewer` (thumbnails), `feature/context-management` (rewinding the conversation)
+**Size:** medium · **Related:** `feature/design-variants` (variants are pinned versions), the web 3D
+viewer and context management (both on `main`)
 
 ## Problem
 
@@ -13,6 +13,25 @@
   after a server restart there's nothing to undo.
 - There's no way to go back several turns, recover from a bad change found later, compare two states
   or download an earlier version.
+
+## What's on `main` that this builds on
+
+- **Saving:** `_persist` saves the model, then the conversation with
+  `agent_to_json(rt.agent, ...)` (`cad_copilot/agent/session.py`, `FORMAT_VERSION = 2`). The saved
+  conversation now carries the compaction checkpoint (summary, plus how many messages it replaces) as
+  well as the messages.
+- **Rewinding:** `Agent.restore(messages, checkpoint)` (`cad_copilot/agent/agent.py`) loads a
+  conversation together with its checkpoint, so it's the call to use when rewinding.
+- **Undo is still in memory:** `undo_turn` still relies on `FreeCADContext.turn_transactions`
+  (`cad_copilot/tools/fc.py`), so it still does nothing after a server restart.
+- **The 3D viewer** fetches `GET /api/projects/<pid>/mesh`. The service caches the mesh in
+  `_Runtime.mesh`, keyed by the scene's key (it changes when a shape, placement or colour changes),
+  and keeps the viewer's selection and camera in
+  `rt.ctx.state["selection"]` and `rt.ctx.state["camera"]`.
+- **Headless thumbnails:** `render_png` (`cad_copilot/scene/raster.py`) with `require_scene`
+  (`cad_copilot/scene/tessellate.py`) renders the model without a GUI, with a time budget
+  (`RenderTimeout`).
+- **Routes:** `ROUTES` in `cad_copilot/web/server.py` now also has `/mesh` and `/compact`.
 
 ## Goal
 
@@ -28,7 +47,7 @@ pin any version. It survives restarts.
     000012/
         model.FCStd     # copy of the model after the change
         meta.json       # see below
-        thumb.png       # optional, when a renderer is available
+        thumb.png       # small iso view from render_png (skip it if rendering times out)
 ```
 
 `meta.json`: `seq`, `created`, `reason` (`turn`, `upload`, `import`, `undo`, `restore`, `manual`),
@@ -49,10 +68,15 @@ summary (object count, total volume, bounding box) for quick comparison.
 1. Refuse while a turn is running (`_busy_error`).
 2. Snapshot the current state first (`reason: restore`), so a restore can itself be undone.
 3. Close the document (`backend.close_document`), copy the version's file over `model.FCStd`, and
-   reopen it (the next `in_project()` call does that). Reset the turn's transaction list.
+   reopen it (the next `in_project()` call does that). Reset the turn's transaction list, drop
+   `rt.mesh`, and clear `ctx.state["selection"]`, because face and edge names may no longer exist.
 4. Conversation: by option, either keep it and append a note to the next user message ("The model
-   was restored to version 12: ...") so the model knows, or rewind it to `message_index` (truncate
-   the messages; prompt caches restart, which is acceptable).
+   was restored to version 12: ...") so the model knows, or rewind it to `message_index` with
+   `Agent.restore()`. When rewinding, keep the compaction checkpoint (`Checkpoint` in
+   `cad_copilot/agent/compaction.py`) only if its `upto` is within the kept messages; otherwise drop
+   it, so the summary never describes turns that were removed. Clamp its other indices
+   (`images_upto`, `context_upto`, `results_upto`, `raw_from`) to the new length. Prompt caches
+   restart, which is acceptable.
 
 After a restart, **Undo turn** can use this too: when the in-memory transactions are empty, offer to
 restore the version before the last turn.
@@ -69,8 +93,8 @@ restore the version before the last turn.
 
 ### UI
 
-A **History** panel or tab: a timeline list with time, reason, the request text, name and pin,
-thumbnail when available, and actions **Download ▾**, **Restore…** (a dialog with the conversation
+A **History** panel or tab, next to the 3D viewer: a timeline list with time, reason, the request
+text, name and pin, thumbnail, and actions **Download ▾**, **Restore…** (a dialog with the conversation
 option) and **Name / Pin**. Mark the current version.
 
 ## Acceptance criteria
@@ -98,20 +122,31 @@ download of an old version.
 
 ## Project conventions (apply to every PR on this branch)
 
+These follow how the features already on `main` were delivered (holes, materials, assemblies,
+drawings, DXF/SVG, the 3D viewer, context management, the MCP server and the benchmark).
+
 - `cad_copilot/` uses only the Python standard library, because it runs inside FreeCAD's bundled
   Python. It must keep working on Python 3.8.
 - Nothing imports FreeCAD at module import time. Tools reach it through `FreeCADContext`
   (`cad_copilot/tools/fc.py`), so everything except the GUI can be unit-tested with plain Python.
 - Tool schemas stay within the portable subset that `cad_copilot/tools/registry.py` enforces (no
-  union types, no free-form objects), so every provider accepts them. Tools return compact, factual
-  data the model can verify, and raise `ToolError` with a message that tells the model how to fix the
-  call.
+  union types, no free-form objects). Tools return compact, factual data the model can verify, and
+  raise `ToolError` with a message that tells the model how to fix the call.
 - Tools that change the document set `mutates=True`: each call becomes one undo step and is rolled
   back automatically if it fails or leaves invalid features. Anything that can cause harm outside the
-  document sets `risky=True`, so the user approves it.
+  document sets `risky=True`, so the user approves it. `requires_gui` now means "needs a 3D view the
+  user looks at" (the FreeCAD GUI or the web app's viewer). Headless rendering is available through
+  `cad_copilot/scene/` (as `capture_view` uses it).
+- The MCP server (`cad_copilot/mcp/server.py`) exposes every registered tool automatically. Check
+  the new tool's annotations there: `readOnlyHint`, `DESTRUCTIVE`, and `writes_files()` for tools that
+  write files.
+- Add the new tools to the guidance in `cad_copilot/agent/prompts.py`. Add benchmark tasks with
+  reference solutions (`bench/tasks/`, `bench/solutions/`; see "Adding a task" in
+  `docs/benchmark.md`).
 - Unit tests go in `tests/` and run without FreeCAD (use `FakeHttp` from `tests/conftest.py` and the
   fakes in `tests/test_web.py`). Integration tests go in `tests/freecad/`; CI runs them on FreeCAD 1.0
   and on the latest release. `python -m pyflakes cad_copilot InitGui.py` must pass.
-- Update `README.md` and `docs/architecture.md` for user-visible or architectural changes.
-- This file describes the work. In the PR that completes it, delete the file or turn it into user
-  documentation.
+- Documentation: a section in `README.md`, the design in `docs/architecture.md`, and a user guide
+  `docs/<topic>.md` (like `docs/holes.md` or `docs/materials.md`). In the PR that completes the work,
+  delete this proposal file; the guide replaces it.
+- Before you start, merge the latest `main` into this branch.
