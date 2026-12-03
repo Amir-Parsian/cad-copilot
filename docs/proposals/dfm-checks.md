@@ -1,8 +1,7 @@
 # Manufacturability checks for 3D printing, CNC and injection moulding
 
-**Branch:** `feature/dfm-checks` · **Area:** tools · **Size:** medium to large · **Related:**
-`feature/web-3d-viewer` (highlight problem faces), `feature/materials-mass` (process defaults per
-material)
+**Branch:** `feature/dfm-checks` · **Area:** tools, web viewer · **Size:** medium to large ·
+**Related:** the web 3D viewer and the materials table (both on `main`)
 
 ## Problem
 
@@ -16,6 +15,22 @@ material)
 
 Users ask exactly this ("is this printable?", "can this be machined?"). Today the model can only
 guess from bounding boxes.
+
+## What's on `main` that this builds on
+
+- **Per-face tessellation:** `cad_copilot/scene/tessellate.py` builds a `Scene`
+  (`cad_copilot/scene/model.py`) whose triangle ranges map back to `FaceN` names. It's cached per
+  shape, and the web viewer and the headless `capture_view` both use it. Sample wall thickness and
+  overhangs from it instead of building a second mesh.
+- **Headless screenshots:** `capture_view` works without the FreeCAD GUI
+  (`cad_copilot/scene/raster.py`), so after the check the model can look at the problem area in the
+  web app too.
+- **The web viewer** (`cad_copilot/web/static/viewer.js`) already tints selected faces and the
+  objects that changed in the last turn (`COLORS.selected`, `COLORS.changed`). There's no method yet
+  to highlight an arbitrary list of faces; this feature adds one.
+- **Materials** (`cad_copilot/tools/materials.py`) include the common print and moulding plastics
+  (PLA, PETG, ABS, ASA, PA12, PC, POM). `object_material(obj)` returns an object's assigned
+  material, which can pick a sensible default process and limits.
 
 ## Goal
 
@@ -46,10 +61,11 @@ Group issues by type and cap the list (for example 50, plus counts), to keep the
 
 ### Checks
 
-- **Wall thickness:** tessellate (`MeshPart.meshFromShape`), sample points on faces (area-weighted,
-  capped), and cast a ray inward along the negative normal to the first opposite hit (Mesh ray
-  queries, or `face.Surface` intersection for analytic faces). Report the minimum thickness, and
-  regions below `min_wall` with the faces involved.
+- **Wall thickness:** take the per-face tessellation from `cad_copilot/scene/tessellate.py`, sample
+  points on faces (area-weighted, capped), and cast a ray inward along the negative normal to the
+  first opposite hit (a simple bounding-volume hierarchy over the scene's triangles in pure Python,
+  or `face.Surface` intersection for analytic faces). Report the minimum thickness, and regions below
+  `min_wall` with the faces involved.
 - **Overhangs (FDM, SLA):** faces whose normal points downward relative to the build direction by
   more than the allowed angle, and that aren't on the build plate (lowest Z). Report their area.
 - **Draft and undercuts (moulding):** faces nearly parallel to the pull direction with
@@ -68,8 +84,16 @@ Report when results come from sampling. Run the analytic checks before the expen
 
 ### Integration
 
-With `feature/web-3d-viewer`, the web page can highlight `issues[].faces`. Add the tool to the
-prompt's verification guidance ("for parts meant for a process, run `check_manufacturability`").
+- **Web viewer:** add a method to `viewer.js` that tints a given list of faces (for example
+  `highlight({object: [faceIndexes]})`), and a way for the page to learn which faces to tint. For
+  example, add an `issues_faces` field to the `tool_end` event for `check_manufacturability`
+  (`event_json` in `cad_copilot/web/service.py`). Show a legend and a "clear" control.
+- **Defaults from the material:** when `process` is omitted, choose it from the assigned material
+  (PLA or PETG → `fdm`, PC or POM → `injection_molding`, metals → `cnc_3axis`), and say so in the
+  result.
+- **Prompt:** add to the verification guidance in `cad_copilot/agent/prompts.py`: "for parts meant
+  for a process, run `check_manufacturability`, fix what it reports, and run it again".
+- **Benchmark:** add tasks such as "thicken the walls of this part until it passes the FDM check".
 
 ## Acceptance criteria
 
@@ -91,20 +115,31 @@ tests for the angle, draft and ray helpers on plain vectors.
 
 ## Project conventions (apply to every PR on this branch)
 
+These follow how the features already on `main` were delivered (holes, materials, assemblies,
+drawings, DXF/SVG, the 3D viewer, context management, the MCP server and the benchmark).
+
 - `cad_copilot/` uses only the Python standard library, because it runs inside FreeCAD's bundled
   Python. It must keep working on Python 3.8.
 - Nothing imports FreeCAD at module import time. Tools reach it through `FreeCADContext`
   (`cad_copilot/tools/fc.py`), so everything except the GUI can be unit-tested with plain Python.
 - Tool schemas stay within the portable subset that `cad_copilot/tools/registry.py` enforces (no
-  union types, no free-form objects), so every provider accepts them. Tools return compact, factual
-  data the model can verify, and raise `ToolError` with a message that tells the model how to fix the
-  call.
+  union types, no free-form objects). Tools return compact, factual data the model can verify, and
+  raise `ToolError` with a message that tells the model how to fix the call.
 - Tools that change the document set `mutates=True`: each call becomes one undo step and is rolled
   back automatically if it fails or leaves invalid features. Anything that can cause harm outside the
-  document sets `risky=True`, so the user approves it.
+  document sets `risky=True`, so the user approves it. `requires_gui` now means "needs a 3D view the
+  user looks at" (the FreeCAD GUI or the web app's viewer). Headless rendering is available through
+  `cad_copilot/scene/` (as `capture_view` uses it).
+- The MCP server (`cad_copilot/mcp/server.py`) exposes every registered tool automatically. Check
+  the new tool's annotations there: `readOnlyHint`, `DESTRUCTIVE`, and `writes_files()` for tools that
+  write files.
+- Add the new tools to the guidance in `cad_copilot/agent/prompts.py`. Add benchmark tasks with
+  reference solutions (`bench/tasks/`, `bench/solutions/`; see "Adding a task" in
+  `docs/benchmark.md`).
 - Unit tests go in `tests/` and run without FreeCAD (use `FakeHttp` from `tests/conftest.py` and the
   fakes in `tests/test_web.py`). Integration tests go in `tests/freecad/`; CI runs them on FreeCAD 1.0
   and on the latest release. `python -m pyflakes cad_copilot InitGui.py` must pass.
-- Update `README.md` and `docs/architecture.md` for user-visible or architectural changes.
-- This file describes the work. In the PR that completes it, delete the file or turn it into user
-  documentation.
+- Documentation: a section in `README.md`, the design in `docs/architecture.md`, and a user guide
+  `docs/<topic>.md` (like `docs/holes.md` or `docs/materials.md`). In the PR that completes the work,
+  delete this proposal file; the guide replaces it.
+- Before you start, merge the latest `main` into this branch.
