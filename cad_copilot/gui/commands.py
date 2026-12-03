@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .. import ICON_PATH
 
-COMMANDS = ["CadCopilot_TogglePanel", "CadCopilot_NewChat", "CadCopilot_Settings"]
+COMMANDS = ["CadCopilot_TogglePanel", "CadCopilot_NewChat", "CadCopilot_Settings", "CadCopilot_McpServer"]
 _registered = False
 
 
@@ -52,6 +52,23 @@ class _Settings:
         return True
 
 
+class _McpServer:
+    def GetResources(self):  # noqa: N802
+        return {
+            "Pixmap": ICON_PATH,
+            "MenuText": "MCP server...",
+            "ToolTip": "Let MCP clients (Claude Desktop, Claude Code, Cursor, ...) model in this FreeCAD window",
+        }
+
+    def Activated(self):  # noqa: N802
+        from .mcp_listener import show_dialog
+
+        show_dialog()
+
+    def IsActive(self):  # noqa: N802
+        return True
+
+
 def register() -> None:
     global _registered
     if _registered:
@@ -61,6 +78,7 @@ def register() -> None:
     FreeCADGui.addCommand("CadCopilot_TogglePanel", _TogglePanel())
     FreeCADGui.addCommand("CadCopilot_NewChat", _NewChat())
     FreeCADGui.addCommand("CadCopilot_Settings", _Settings())
+    FreeCADGui.addCommand("CadCopilot_McpServer", _McpServer())
     _registered = True
 
 
@@ -98,3 +116,11 @@ def startup() -> None:
             show_panel()
     except Exception as exc:  # pragma: no cover - never break FreeCAD startup
         FreeCAD.Console.PrintWarning("CAD Copilot: startup failed: %s\n" % exc)
+    try:
+        from .mcp_listener import start_from_settings
+
+        url = start_from_settings()
+        if url:
+            FreeCAD.Console.PrintMessage("CAD Copilot: MCP server listening on %s\n" % url)
+    except Exception as exc:  # pragma: no cover - e.g. the port is taken by another FreeCAD
+        FreeCAD.Console.PrintWarning("CAD Copilot: the MCP server did not start: %s\n" % exc)

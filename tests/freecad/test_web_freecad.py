@@ -4,6 +4,7 @@ FreeCAD runs on the test's main thread (as it does in ``cad-copilot serve``); ch
 own threads and the test pumps the FreeCAD job queue until a turn is done.
 """
 
+import json
 import math
 import os
 import zipfile
@@ -27,8 +28,10 @@ class Scripted(Provider):
     def __init__(self):
         super().__init__(ProviderConfig(kind="fake", model="fake"))
         self.script = []
+        self.requests = []
 
     def generate(self, request, on_event=None, cancel=None):
+        self.requests.append(list(request.messages))
         step = self.script.pop(0)
         if isinstance(step, str):
             return ChatResponse(Message("assistant", [TextBlock(step)]), STOP_END)
@@ -199,3 +202,194 @@ def test_mesh_and_freecad_uploads(web, tmp_path, App):
         fh.write("this is not STEP")
     res = upload(svc, pid, bad)
     assert res["file"] == "broken.step" and (res["import_error"] or res["imported"]["count"] == 0)
+
+
+def test_materials_survive_a_server_restart(web, plate_step):
+    svc, worker, provider, new_service = web
+    pid = svc.create_project("Plate")["id"]
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    plate_g = BOX_VOLUME * 2700e-6  # 6061 at 2700 kg/m^3
+    provider.script = [
+        [ToolCall("a", "set_material", {"objects": [base], "material": "aluminium"})],
+        [ToolCall("b", "mass_properties", {"objects": [base]})],
+        "The plate is aluminium 6061-T6 and weighs 32.4 g.",
+    ]
+    events = chat(svc, worker, pid, "make it aluminium and weigh it")
+    ends = [e for e in events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok", "ok"], [e["result"] for e in ends]
+    assert abs(json.loads(ends[1]["result"])["mass_g"] - plate_g) < 1e-6
+
+    svc.worker.call(svc.backend.close_document, svc._runtimes[pid].doc_name)
+    fresh = new_service()
+    provider.script = [[ToolCall("c", "mass_properties", {"objects": [base]})], "Still 32.4 g."]
+    events = chat(fresh, worker, pid, "weigh it again")
+    result = json.loads([e for e in events if e["kind"] == "tool_end"][0]["result"])
+    assert result["material"] == "Aluminium 6061-T6" and result["density_source"] == "assigned"
+    assert abs(result["mass_g"] - plate_g) < 1e-6
+    rt = fresh._runtimes[pid]
+    assert "[Aluminium 6061-T6]" in fresh.in_project(rt, lambda: fresh.backend.describe(rt.ctx))
+
+
+def test_mesh_selection_and_fillet_of_picked_edges(web, plate_step):
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Plate")["id"]
+    empty = svc.mesh(pid)
+    assert json.loads(empty.body)["objects"] == []
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    mesh = svc.mesh(pid)
+    data = json.loads(mesh.body)
+    (obj,) = data["objects"]
+    assert obj["label"] == "plate" and obj["faces"] == 6 and obj["edges"] == 12 and obj["kind"] == "shape"
+    assert svc.mesh(pid) is mesh and mesh.gzipped()  # cached until the model changes
+    name = obj["name"]
+
+    # picked elements are checked against the model
+    for bad in ([{"object": name, "elements": ["Edge13"]}], [{"object": "Nope", "elements": []}]):
+        try:
+            svc.start_turn(pid, "fillet", bad)
+            raise AssertionError("accepted %r" % bad)
+        except StoreError as exc:
+            assert exc.status == 409
+
+    provider.script = [[ToolCall("f", "get_selection", {}),
+                        ToolCall("g", "fillet", {"object": name, "radius": 1, "edges": ["Edge1", "Edge3"]})], "Done."]
+    turn = svc.turn(pid, svc.start_turn(pid, "fillet these edges by 1 mm",
+                                         [{"object": name, "elements": ["Edge1", "Edge3"]}],
+                                         {"direction": [1, -1, 1], "up": [0, 0, 1]}))
+    worker.run(until=lambda: turn.done)
+    context = provider.requests[0][-1].content[0].text
+    assert 'User selection: %s "plate": Edge1, Edge3' % name in context
+    ends = [e for e in turn.events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok", "ok"], ends
+    assert json.loads(ends[0]["result"])["selection"][0]["elements"] == ["Edge1", "Edge3"]
+    changed = svc.mesh(pid)
+    assert changed.etag != mesh.etag
+    names = [o["name"] for o in json.loads(changed.body)["objects"]]
+    assert name not in names and len(names) == 1  # the fillet replaced the plate in the view
+    assert volume_of(svc.export_model(pid, "brep")[0]) < BOX_VOLUME - 1
+    assert svc.undo_turn(pid) == 1
+    assert svc.mesh(pid).etag != changed.etag
+
+
+def test_assembly_download_keeps_every_part_in_place(web, plate_step, tmp_path, App):
+    import Import
+    import Mesh
+    import Part
+
+    from cad_copilot.tools.fc import global_shape
+
+    svc, worker, provider, _ = web
+    pin_step = str(tmp_path / "pin.step")
+    Part.makeCylinder(3, 20).exportStep(pin_step)
+    pid = svc.create_project("Fixture")["id"]
+    plate = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    pin = upload(svc, pid, pin_step)["imported"]["objects"][0]
+    provider.script = [
+        [ToolCall("a", "create_assembly", {"label": "Fixture"})],
+        [ToolCall("b", "add_part", {"source": plate}),
+         ToolCall("c", "add_part", {"source": pin, "position": [10, 15, 10]}),
+         ToolCall("d", "add_part", {"source": pin, "position": [30, 15, 10]})],
+        [ToolCall("e", "check_interference", {}), ToolCall("f", "bill_of_materials", {"path": "bom.csv"})],
+        "Two pins on the plate.",
+    ]
+    events = chat(svc, worker, pid, "Put two pins on the plate")
+    ends = [e for e in events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok"] * 6, [e["result"] for e in ends]
+    assert json.loads(ends[4]["result"])["interferences"] == 0
+    files = {f["name"]: f for f in events[-1]["files"]}
+    assert files["bom.csv"]["source"] == "copilot"
+    with open(svc.file_path(pid, "bom.csv")) as fh:
+        assert "pin" in fh.read()
+
+    expected = sorted([[0, 0, 0, 40, 30, 10], [7, 12, 10, 13, 18, 30], [27, 12, 10, 33, 18, 30]])
+    # the viewer shows the assembly part by part, so a pick names the part ("pin_2: Face1")
+    rt = svc._runtimes[pid]
+    scene = svc.in_project(rt, lambda: svc.backend.scene(rt.ctx))
+    assert sorted(o.name for o in scene.objects) == ["pin_1", "pin_2", "plate_1"]
+    shown = sorted(o.bounds() for o in scene.objects)  # tessellated: round cylinders are polygons
+    assert all(abs(a - b) < 0.05 for got, want in zip(shown, expected) for a, b in zip(got, want)), shown
+    assert [o["name"] for o in json.loads(svc.mesh(pid).body)["objects"]] == [o.name for o in scene.objects]
+    assert svc.in_project(rt, lambda: svc.backend.check_selection(rt.ctx, [{"object": "pin_2", "elements": ["Face1"]}]))
+
+    path, name, omitted = svc.export_model(pid, "step")
+    assert name == "plate.step" and omitted == []
+    other = App.newDocument("Download")
+    try:
+        Import.insert(path, other.Name)
+        other.recompute()
+        boxes = []
+        for o in other.Objects:
+            if o.TypeId == "Part::Feature":
+                bb = global_shape(o).BoundBox  # placed by its container(s)
+                boxes.append([round(v, 6) for v in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)])
+        assert sorted(boxes) == expected
+        assert any(o.TypeId == "App::Part" for o in other.Objects)  # the assembly's structure
+    finally:
+        App.closeDocument(other.Name)
+    path = svc.export_model(pid, "stl")[0]
+    bb = Mesh.Mesh(path).BoundBox
+    assert [round(v, 3) for v in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)] == [0, 0, 0, 40, 30, 30]
+
+
+def test_dxf_upload_becomes_a_sketch_to_pad_and_cut(web):
+    from test_2d_freecad import PLATE_AREA, fixture
+
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Laser plate")["id"]
+    res = upload(svc, pid, fixture("plate.dxf"))
+    assert res["import_error"] is None and res["imported"]["objects"] == ["plate"]
+    p = svc.project(pid)
+    assert p["primary_file"] == "" and p["default_format"] == "step"  # a drawing is not the model's file
+    assert {f["name"]: f["kind"] for f in p["files"]} == {"plate.dxf": "2d"}
+    with pytest.raises(StoreError) as exc:
+        svc.export_model(pid, "step")
+    assert exc.value.status == 409 and "only 2D geometry" in str(exc.value)
+
+    provider.script = [
+        [ToolCall("a", "extrude", {"profile": "plate", "length": 3, "label": "Plate"})],
+        [ToolCall("b", "export_2d", {"path": "cut/plate.dxf", "source": "Plate"})],
+        "Padded the outline 3 mm and wrote cut/plate.dxf for the laser.",
+    ]
+    events = chat(svc, worker, pid, "Pad it 3 mm and give me a DXF for laser cutting")
+    ends = [e for e in events if e["kind"] == "tool_end"]
+    assert [e["state"] for e in ends] == ["ok", "ok"], [e["result"] for e in ends]
+    assert '"CIRCLE": 4' in ends[1]["result"]
+    files = {f["name"]: f for f in events[-1]["files"]}
+    assert files["cut/plate.dxf"]["kind"] == "2d" and files["cut/plate.dxf"]["source"] == "copilot"
+    path, name, _ = svc.export_model(pid, "step")
+    assert name == "Laser-plate.step" and abs(volume_of(path) - 3 * PLATE_AREA) < 1e-3
+
+
+def test_drawings_are_exported_into_the_project(web, plate_step):
+    import xml.etree.ElementTree as ET
+
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Plate")["id"]
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    provider.script = [
+        [ToolCall("a", "create_primitive",
+                  {"kind": "cylinder", "radius": 4, "height": 10, "position": [20, 15, 0], "label": "Hole"})],
+        [ToolCall("b", "boolean", {"operation": "cut", "base": base, "tools": ["Hole"], "label": "Plate"})],
+        [ToolCall("c", "create_drawing", {"sheet": "A4", "views": ["front", "top", "iso"],
+                                          "title_block": {"title": "Plate", "material": "S235"}})],
+        [ToolCall("d", "add_dimensions", {})],
+        [ToolCall("e", "export_drawing", {"path": "drawings/plate.svg"}),
+         ToolCall("f", "export_drawing", {"path": "drawings/plate.dxf"}),
+         ToolCall("g", "export_drawing", {"path": "drawings/plate.pdf"}),
+         ToolCall("h", "export_drawing", {"path": "/tmp/escape.pdf"})],
+        "Here is the drawing.",
+    ]
+    events = chat(svc, worker, pid, "Make an A4 drawing of the plate as SVG, DXF and PDF")
+    ends = {e["id"]: e for e in events if e["kind"] == "tool_end"}
+    assert [ends[k]["state"] for k in "abcdefg"] == ["ok"] * 7, [ends[k]["result"][:300] for k in "abcdefg"]
+    assert ends["h"]["state"] == "error" and "project folder" in ends["h"]["result"]
+    assert "Ø8 THRU" in ends["d"]["result"]
+    files = {f["name"]: f for f in events[-1]["files"]}
+    kinds = {"drawings/plate.svg": "2d", "drawings/plate.dxf": "2d", "drawings/plate.pdf": "drawing"}
+    for name, kind in kinds.items():
+        assert files[name]["kind"] == kind and files[name]["size"] > 1000, name
+    root = ET.parse(svc.file_path(pid, "drawings/plate.svg")).getroot()
+    texts = " ".join(t.text or "" for t in root.iter("{http://www.w3.org/2000/svg}text"))
+    assert "Plate" in texts and "S235" in texts and "Ø8 THRU" in texts
+    # the drawing is saved with the project and the model still downloads as STEP
+    assert svc.export_model(pid, "step")[1] == "plate.step"

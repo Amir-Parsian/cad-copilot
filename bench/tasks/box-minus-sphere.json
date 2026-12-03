@@ -1,0 +1,15 @@
+{
+  "id": "box-minus-sphere",
+  "category": "primitives",
+  "start": null,
+  "turns": [
+    "Make a 40 mm cube with one corner at the origin, in the positive octant. Subtract a sphere of radius 12 mm centered on the middle of the cube's top face."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [40, 40, 40]},
+    {"type": "volume", "value": 60380.89},
+    {"type": "python", "label": "one spherical face", "function": "surface_count", "args": {"surface": "Sphere", "count": 1}}
+  ]
+}

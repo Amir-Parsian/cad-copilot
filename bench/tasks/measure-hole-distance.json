@@ -1,0 +1,13 @@
+{
+  "id": "measure-hole-distance",
+  "category": "measure",
+  "start": "measure-part.step",
+  "turns": [
+    "How far apart are the centers of the two holes in this part, in mm?"
+  ],
+  "checks": [
+    {"type": "answer_number", "value": 59.237, "tol": 0.05},
+    {"type": "solids", "equals": 1},
+    {"type": "volume", "value": 34994.69}
+  ]
+}
