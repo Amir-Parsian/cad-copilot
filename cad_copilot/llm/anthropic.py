@@ -19,8 +19,12 @@ Options (``ProviderConfig.options``):
 ``betas``             extra ``anthropic-beta`` values.
 
 Assistant turns are stored with their raw content blocks and replayed
-unchanged, which keeps thinking blocks (and their signatures) valid. The
-conversation history is only ever appended to.
+unchanged, which keeps thinking blocks (and their signatures) valid. A
+thinking block is only valid after the exact history that produced it, so
+when context compaction rewrites older parts of the request, the assistant
+turns before the rewrite are sent rebuilt from their text and tool calls,
+without thinking (``Provider.detach``); between compactions the request only
+grows at the end.
 """
 
 from __future__ import annotations

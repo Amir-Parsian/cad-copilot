@@ -1,0 +1,16 @@
+{
+  "id": "grid-holes",
+  "category": "patterns",
+  "start": null,
+  "turns": [
+    "Make a 70 x 50 x 4 mm perforated plate (thickness along Z) with a 4 x 3 grid of 6 mm through holes: 4 columns along X and 3 rows along Y, 15 mm apart in both directions, with the grid centered on the plate."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [70, 50, 4]},
+    {"type": "volume", "value": 12642.83},
+    {"type": "cyl_faces", "radius": 3, "count": 12, "through": true},
+    {"type": "python", "label": "grid centered, 15 mm pitch", "function": "hole_positions", "args": {"radius": 3, "positions": [[12.5, 10], [27.5, 10], [42.5, 10], [57.5, 10], [12.5, 25], [27.5, 25], [42.5, 25], [57.5, 25], [12.5, 40], [27.5, 40], [42.5, 40], [57.5, 40]]}}
+  ]
+}

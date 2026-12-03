@@ -90,3 +90,54 @@ def test_safety_block(fake_http):
     events = [{"promptFeedback": {"blockReason": "SAFETY"}}]
     resp = provider(fake_http(events=events)).generate(ChatRequest("", [Message.user("x")]))
     assert resp.stop_reason == "refusal"
+
+
+# ----------------------------------------------------------------------
+# compacted conversations
+# ----------------------------------------------------------------------
+
+def check_pairing(body):
+    """Function calls answered in order by the next user content; signatures kept on every call."""
+    contents = body["contents"]
+    assert contents[0]["role"] == "user"
+    for i, c in enumerate(contents):
+        calls = [p["functionCall"]["name"] for p in c["parts"] if "functionCall" in p]
+        responses = [p["functionResponse"]["name"] for p in c["parts"] if "functionResponse" in p]
+        if i:
+            assert not (c["role"] == "model" == contents[i - 1]["role"])
+        if calls:
+            assert c["role"] == "model"
+            assert all("thoughtSignature" in p for p in c["parts"] if "functionCall" in p)
+            nxt = contents[i + 1]
+            assert nxt["role"] == "user"
+            assert [p["functionResponse"]["name"] for p in nxt["parts"][:len(calls)] if "functionResponse" in p] == calls
+        if responses:
+            prev = contents[i - 1]
+            assert c["role"] == "user" and prev["role"] == "model"
+            assert [p["functionCall"]["name"] for p in prev["parts"] if "functionCall" in p] == responses
+
+
+class FakeGemini:
+    def __init__(self):
+        self.count = self.summaries = 0
+
+    def respond(self, body, tokens):
+        check_pairing(body)
+        self.count += 1
+        usage = {"promptTokenCount": tokens, "candidatesTokenCount": 20}
+        if not body.get("tools"):
+            self.summaries += 1
+            return [cand([{"text": "## Goal\nInspect the bracket."}], finish="STOP", usage=usage)]
+        if any("functionResponse" in p for p in body["contents"][-1]["parts"]):
+            return [cand([{"text": "Checked.", "thoughtSignature": "t-%d" % self.count}], finish="STOP", usage=usage)]
+        call = {"functionCall": {"name": "inspect", "args": {"n": self.count}}, "thoughtSignature": "s-%d" % self.count}
+        return [cand([{"text": "Inspecting."}]), cand([call], finish="STOP", usage=usage)]
+
+
+def test_compacted_conversation_requests_are_well_formed(scripted_http, long_conversation):
+    fake = FakeGemini()
+    http = scripted_http(fake.respond, window=24000)
+    agent = long_conversation(provider(http), turns=30, window=24000, compact_every=11)
+    assert fake.summaries >= 2 and not agent.checkpoint.empty
+    assert max(r["tokens"] for r in http.requests) <= 24000
+    assert len(agent.messages) == 120

@@ -1,0 +1,17 @@
+{
+  "id": "fillet-cylinder-top",
+  "category": "fillets",
+  "start": null,
+  "turns": [
+    "Make a cylinder 40 mm in diameter and 25 mm tall standing on the XY plane, and round its top circular edge with a 4 mm fillet. Leave the bottom edge sharp."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [40, 40, 25]},
+    {"type": "volume", "value": 31003.72},
+    {"type": "cyl_faces", "radius": 20, "count": 1, "hole": false},
+    {"type": "python", "label": "one toroidal fillet face", "function": "surface_count", "args": {"surface": "Toroid", "count": 1}},
+    {"type": "python", "label": "full bottom face", "function": "planar_face", "args": {"normal": "-z", "area": 1256.6370614359173}}
+  ]
+}
