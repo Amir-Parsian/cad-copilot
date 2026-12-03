@@ -1,0 +1,370 @@
+999
+plate outline for laser cutting
+  0
+SECTION
+  2
+HEADER
+  9
+$ACADVER
+  1
+AC1015
+  9
+$INSUNITS
+ 70
+4
+  9
+$MEASUREMENT
+ 70
+1
+  9
+$EXTMIN
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+  9
+$EXTMAX
+ 10
+80.0
+ 20
+50.0
+ 30
+0.0
+  0
+ENDSEC
+  0
+SECTION
+  2
+TABLES
+  0
+TABLE
+  2
+LAYER
+  5
+2
+100
+AcDbSymbolTable
+ 70
+5
+  0
+LAYER
+  5
+101
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+0
+ 70
+0
+ 62
+7
+  6
+CONTINUOUS
+  0
+LAYER
+  5
+102
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+CUT
+ 70
+0
+ 62
+1
+  6
+CONTINUOUS
+  0
+LAYER
+  5
+103
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+HOLES
+ 70
+0
+ 62
+3
+  6
+CONTINUOUS
+  0
+LAYER
+  5
+104
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+ENGRAVE
+ 70
+0
+ 62
+5
+  6
+CONTINUOUS
+  0
+LAYER
+  5
+105
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+CONSTRUCTION
+ 70
+1
+ 62
+8
+  6
+CONTINUOUS
+  0
+ENDTAB
+  0
+ENDSEC
+  0
+SECTION
+  2
+BLOCKS
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+LWPOLYLINE
+  5
+106
+100
+AcDbEntity
+  8
+CUT
+100
+AcDbPolyline
+ 90
+8
+ 70
+1
+ 43
+0.0
+ 10
+5
+ 20
+0
+ 10
+75
+ 20
+0
+ 42
+0.41421356237309503
+ 10
+80
+ 20
+5
+ 10
+80
+ 20
+45
+ 42
+0.41421356237309503
+ 10
+75
+ 20
+50
+ 10
+5
+ 20
+50
+ 42
+0.41421356237309503
+ 10
+0
+ 20
+45
+ 10
+0
+ 20
+5
+ 42
+0.41421356237309503
+  0
+CIRCLE
+  5
+107
+100
+AcDbEntity
+  8
+HOLES
+100
+AcDbCircle
+ 10
+10
+ 20
+10
+ 30
+0.0
+ 40
+3.0
+  0
+CIRCLE
+  5
+108
+100
+AcDbEntity
+  8
+HOLES
+100
+AcDbCircle
+ 10
+70
+ 20
+10
+ 30
+0.0
+ 40
+3.0
+  0
+CIRCLE
+  5
+109
+100
+AcDbEntity
+  8
+HOLES
+100
+AcDbCircle
+ 10
+10
+ 20
+40
+ 30
+0.0
+ 40
+3.0
+  0
+CIRCLE
+  5
+10A
+100
+AcDbEntity
+  8
+HOLES
+100
+AcDbCircle
+ 10
+70
+ 20
+40
+ 30
+0.0
+ 40
+3.0
+  0
+LWPOLYLINE
+  5
+10B
+100
+AcDbEntity
+  8
+CUT
+100
+AcDbPolyline
+ 90
+4
+ 70
+1
+ 43
+0.0
+ 10
+30
+ 20
+21
+ 10
+50
+ 20
+21
+ 42
+1.0
+ 10
+50
+ 20
+29
+ 10
+30
+ 20
+29
+ 42
+1.0
+  0
+TEXT
+  5
+10C
+100
+AcDbEntity
+  8
+ENGRAVE
+100
+AcDbText
+ 10
+30
+ 20
+40
+ 30
+0
+ 40
+3.5
+  1
+PLATE-01
+  0
+LINE
+  5
+10D
+100
+AcDbEntity
+  8
+CONSTRUCTION
+100
+AcDbLine
+ 10
+0
+ 20
+25
+ 30
+0
+ 11
+80
+ 21
+25
+ 31
+0
+  0
+POINT
+  5
+10E
+100
+AcDbEntity
+  8
+0
+100
+AcDbPoint
+ 10
+40
+ 20
+25
+ 30
+0
+  0
+ENDSEC
+  0
+EOF

@@ -1,0 +1,16 @@
+{
+  "id": "blind-holes-row",
+  "category": "holes",
+  "start": null,
+  "turns": [
+    "Make a 100 x 20 x 10 mm bar (length along X, thickness along Z). Drill five 6 mm holes, 5 mm deep with flat bottoms, into the top face along the bar's center line: 15 mm apart, with the row centered along the bar."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [100, 20, 10]},
+    {"type": "volume", "value": 19293.14},
+    {"type": "cyl_faces", "radius": 3, "count": 5, "hole": true, "through": false},
+    {"type": "python", "label": "holes 15 mm apart, centered", "function": "hole_positions", "args": {"radius": 3, "positions": [[20, 10], [35, 10], [50, 10], [65, 10], [80, 10]]}}
+  ]
+}
