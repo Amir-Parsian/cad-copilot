@@ -57,6 +57,11 @@ jobs:
         run: freecadcmd --version || true
       - name: Headless integration tests
         run: python -m pytest -v tests/freecad
+      - name: Desktop app finds FreeCAD and starts it as its engine
+        if: ${{ !cancelled() }}
+        run: |
+          python -m cad_copilot --config "$RUNNER_TEMP/app-config.json" --data "$RUNNER_TEMP/app-projects" --check \
+            || { cat "$RUNNER_TEMP/app-projects/.app/engine.log"; exit 1; }
       - name: Benchmark replay (recorded cassettes, no API keys)
         if: ${{ !cancelled() }}
         run: python -m cad_copilot bench --replay bench/cassettes --out bench-replay --jobs 2 --min-pass-rate 1

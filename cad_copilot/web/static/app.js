@@ -1,4 +1,5 @@
-/* CAD Copilot web app: projects, CAD uploads, chat with the copilot, the 3D view and model downloads. */
+/* CAD Copilot: projects, CAD files, chat with the copilot, the 3D view and model downloads.
+ * The same page is the desktop app's interface (info.desktop) and the web app. */
 "use strict";
 
 (() => {
@@ -18,7 +19,8 @@
   }
 
   const state = {
-    info: { formats: [], upload_extensions: [], max_upload_bytes: 0 },
+    info: { formats: [], upload_extensions: [], max_upload_bytes: 0, desktop: false },
+    engine: { lost: false, quitting: false, timer: 0 },
     profiles: { default: "", profiles: [] },
     projects: [],
     project: null,
@@ -69,6 +71,9 @@
     selection: $("#selection"),
     selectionChips: $("#selection-chips"),
     selectionClear: $("#selection-clear"),
+    setupBanner: $("#setup-banner"),
+    quit: $("#quit-app"),
+    overlay: $("#overlay"),
   };
 
   // ------------------------------------------------------------------
@@ -346,7 +351,7 @@
       node.textContent = "";
       const verdict = { approved: "Approved.", denied: "Not run.", answered: "Answer sent…" }[e.state];
       const parts = [
-        h("div", {}, h("b", { text: "The copilot wants to run Python on the server. " }),
+        h("div", {}, h("b", { text: `The copilot wants to run Python on ${state.info.desktop ? "this computer" : "the server"}. ` }),
           document.createTextNode(e.description || "")),
         h("pre", { text: clip(e.code || "", 8000) }),
         verdict ? h("div", { class: "muted small", text: verdict }) : null,
@@ -815,6 +820,29 @@
     els.profile.value = state.project.profile || "";
   }
 
+  /** No model can be used yet (first start): point at Settings instead of failing on the first message. */
+  function renderSetup() {
+    const list = state.profiles.profiles;
+    const used = state.project && list.find((p) => p.id === state.project.profile);
+    const def = list.find((p) => p.id === state.profiles.default);
+    const ready = used ? used.ready : (def ? def.ready : list.some((p) => p.ready));
+    els.setupBanner.hidden = ready || !list.length;
+  }
+
+  async function loadProfiles() {
+    try {
+      state.profiles = await api("GET", "/api/profiles");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    if (state.project) renderProfiles();
+    renderSetup();
+  }
+
+  function openSettings(tab) {
+    if (window.CopilotSettings) window.CopilotSettings.open(tab);
+  }
+
   function showEmpty() {
     closeStream();
     resetViewer();
@@ -823,6 +851,7 @@
     els.empty.hidden = false;
     document.title = "CAD Copilot";
     renderProjects();
+    renderSetup();
   }
 
   async function openProject(pid) {
@@ -846,6 +875,7 @@
     state.usageText = "";
     renderHeader();
     renderProfiles();
+    renderSetup();
     renderDownload();
     renderFiles(p.files);
     clearTranscript();
@@ -1103,7 +1133,66 @@
     els.selectionClear.addEventListener("click", () => { if (state.viewer) state.viewer.clearSelection(); });
   }
 
+  // ------------------------------------------------------------------
+  // the desktop app: this page is the app's window, FreeCAD its engine in the background
+  // ------------------------------------------------------------------
+  function showOverlay(title, text) {
+    $("#overlay-title").textContent = title;
+    $("#overlay-text").textContent = text;
+    els.overlay.hidden = false;
+  }
+
+  async function quitApp() {
+    if (state.busy && !confirm("The copilot is still working. Quit anyway? The model is saved as it is now.")) return;
+    state.engine.quitting = true;
+    try {
+      await api("POST", "/api/quit");
+    } catch (err) {
+      state.engine.quitting = false;
+      toast(`Could not quit: ${err.message}`, "error");
+      return;
+    }
+    closeStream();
+    showOverlay("CAD Copilot has quit", "You can close this window.");
+  }
+
+  /** Each open page holds an event stream: the engine stops when the last one closes, and the stream
+   *  ending tells the page that the engine is gone (FreeCAD crashed; the app starts it again). */
+  function watchEngine() {
+    const es = new EventSource("/api/presence");
+    es.onopen = () => {
+      const e = state.engine;
+      clearTimeout(e.timer);
+      if (!e.lost) return;
+      e.lost = false;
+      els.overlay.hidden = true;
+      toast("The CAD engine was restarted. Your projects are as they were last saved.", "info", 10000);
+      loadProfiles();
+      loadProjects().then(() => { if (state.project) openProject(state.project.id); });
+    };
+    es.onerror = () => {
+      const e = state.engine;
+      if (e.quitting || e.lost) return;
+      e.lost = true;
+      // a moment's grace: reloading the page or quitting from another window also ends the stream
+      e.timer = setTimeout(() => {
+        closeStream();
+        setBusy(false);
+        showOverlay("The CAD engine stopped", "Starting it again. Your projects are saved after every turn…");
+        e.timer = setTimeout(() => showOverlay("CAD Copilot is not running",
+          "Close this window and start CAD Copilot again. Your projects are saved."), 45000);
+      }, 1500);
+    };
+    window.addEventListener("pagehide", () => {
+      fetch("/api/bye", { method: "POST", keepalive: true, headers: { "X-CAD-Copilot": "1" } }).catch(() => {});
+    });
+  }
+
   function wire() {
+    $("#open-settings").addEventListener("click", () => openSettings());
+    $("#setup-open").addEventListener("click", () => openSettings());
+    els.quit.addEventListener("click", quitApp);
+    if (window.CopilotSettings) window.CopilotSettings.init({ api, toast, h, onSaved: loadProfiles });
     $("#new-project").addEventListener("click", () => openDialog("create"));
     $("#empty-new").addEventListener("click", () => openDialog("create"));
     $("#pd-cancel").addEventListener("click", () => els.dialog.close());
@@ -1127,7 +1216,7 @@
     });
     document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || e.defaultPrevented || els.dialog.open) return;
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
       // Esc closes an open menu first, then clears the 3D selection
       if (!closeMenus() && state.viewer) state.viewer.clearSelection();
     });
@@ -1137,6 +1226,7 @@
       try {
         const p = await api("PATCH", projectUrl(pid), { profile: els.profile.value });
         state.project.profile = p.profile;
+        renderSetup();
       } catch (err) {
         toast(err.message, "error");
         els.profile.value = state.project.profile || "";
@@ -1187,11 +1277,14 @@
       const [info, profiles] = await Promise.all([api("GET", "/api/info"), api("GET", "/api/profiles")]);
       state.info = info;
       state.profiles = profiles;
-      $("#server-info").textContent = `CAD Copilot ${info.version}${info.freecad ? ` · FreeCAD ${info.freecad}` : ""}`;
+      $("#server-info").textContent = `CAD Copilot ${info.version}${info.freecad ? ` · engine: FreeCAD ${info.freecad}` : ""}`;
       els.fileInput.accept = info.upload_extensions.join(",");
+      els.quit.hidden = !info.desktop;
+      if (info.desktop) watchEngine();
     } catch (err) {
-      toast(`Cannot reach the CAD Copilot server: ${err.message}`, "error", 15000);
+      toast(`Cannot reach ${state.info.desktop ? "the CAD engine" : "the CAD Copilot server"}: ${err.message}`, "error", 15000);
     }
+    renderSetup();
     await loadProjects();
     const m = location.hash.match(/^#\/p\/([0-9a-f]{12})$/);
     const wanted = m && state.projects.find((p) => p.id === m[1]);

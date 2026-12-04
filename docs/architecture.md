@@ -31,10 +31,11 @@
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |
 | `scene` | `tools`; FreeCAD imported lazily | The model as named triangles, colours, software renderer, PNG |
 | `gui` | everything; Qt | Panel, settings, commands |
-| `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, browser UI |
+| `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, the interface (HTML/JS), settings |
+| `desktop` | stdlib; `config` for paths | The desktop app's launcher: finds FreeCAD, runs it as the engine, opens the window. Never imports FreeCAD |
 | `bench` | `agent`, `tools`; FreeCAD imported lazily | Benchmark tasks, checks, measuring, runner, cassettes, reports |
 | `mcp` | `agent` (context, prompt), `tools`; stdlib HTTP | MCP protocol, stdio transport, Streamable HTTP endpoint, `--connect` relay |
-| `cli` | `agent`, `web`, `bench`, `mcp` | Headless runner, `serve`, `bench`, `mcp` |
+| `cli` | `agent`, `web`, `desktop`, `bench`, `mcp` | `app` (the default), headless runner, `serve`, `bench`, `mcp` |
 
 Only `gui` imports Qt, and nothing imports FreeCAD at module import time. So everything except the GUI
 can be unit-tested with plain Python.
@@ -250,6 +251,67 @@ the code that reads and writes an object's material. `tools/material_tools.py` r
   global axes) is scaled by density to kg*mm^2; tensors are combined with the parallel-axis theorem
   and diagonalised with a Jacobi solver in plain Python, so all of it is unit-tested without FreeCAD.
 
+## Desktop app
+
+```
+ cad-copilot (any Python 3.8+)                       FreeCAD, no GUI (the engine)
+ desktop/launcher.py                                 freecadcmd desktop/engine_boot.py
+   finds FreeCAD (desktop/freecad.py) ── starts ──▶    cad_copilot.cli: serve --managed
+   holds the engine's stdin (lifeline)                  web/server.py on 127.0.0.1:<free port>
+   restarts it if it crashes                            session token from $CAD_COPILOT_TOKEN
+   opens the window (desktop/window.py)                      ▲
+        │                                                    │ HTTP + SSE, session cookie
+        ▼                                                    │
+   pywebview window │ Chrome/Edge app window │ browser tab ──┘     the interface: web/static
+```
+
+The app is two processes. The **launcher** is ordinary Python and never imports FreeCAD; the
+**engine** is FreeCAD without its GUI, running the web app's server ([below](#web-app)). The interface
+is the same page the web app serves, so there is one UI to maintain.
+
+- **Finding FreeCAD** (`desktop/freecad.py`). An `Engine` is a command that runs a script inside
+  FreeCAD: `freecadcmd script.py`, `FreeCAD -c script.py` (the GUI program or an AppImage in console
+  mode), or `python script.py` for a Python that can import FreeCAD. `candidates()` lists, in order,
+  the engine that worked last time, programs on `PATH`, an importable FreeCAD or `$FREECAD_LIB`, and
+  the usual installation places per platform. `--freecad` or `$CAD_COPILOT_FREECAD` narrow the search
+  to one path. The launcher starts the candidates in turn and keeps the first whose server answers;
+  that one is remembered in `<projects>/.app/freecad.json`.
+- **Starting it** (`desktop/engine.py`). FreeCAD runs `engine_boot.py`, which gets everything through
+  the environment (`CAD_COPILOT_ROOT`, `CAD_COPILOT_ENGINE_ARGS`, `CAD_COPILOT_TOKEN`), calls
+  `cli.main` and then leaves with `os._exit`, because `freecadcmd` would otherwise drop to its
+  interactive prompt. The engine's output goes to `<projects>/.app/engine.log`; the end of it is
+  shown when a start fails.
+- **Lifetime.** The launcher holds the engine's standard input as a lifeline: when the pipe closes
+  (the launcher stops it, or dies), the engine stops running turns, saves and exits, so FreeCAD
+  never keeps running unseen. The engine also exits (code 0) on **Quit** in the page
+  (`POST /api/quit`) and when the last page is closed: each page holds `GET /api/presence` open and
+  says `POST /api/bye` when it unloads, and the engine stops once a page has said bye and none has
+  been connected for 5 seconds. A dropped connection alone (sleep, a web view suspended) is not a
+  close, and a reload reconnects within the grace period. Exit code 0 ends the app; any other exit
+  is a crash, and the `Supervisor` starts the engine again on the same port with the same token, up
+  to 3 times in 2 minutes. The page notices through the presence stream and reloads its state;
+  projects are saved after every turn, so little is lost.
+- **Window** (`desktop/window.py`). `--window auto` tries pywebview (if installed), then a
+  Chromium-family browser in app mode with a profile of its own under `<projects>/.app/window`
+  (closing the window ends the browser process, which ends the app), then a tab in the default
+  browser. Window code runs on the launcher's main thread, which pywebview needs.
+- **One app per projects folder.** `<projects>/.app/instance.json` names the running app's port and
+  token. A second start finds it, opens another window on it and leaves, so two FreeCADs never write
+  the same projects.
+- **Session token.** The engine only listens on `127.0.0.1`, but other local users and programs can
+  reach that. The launcher makes a random token per start; every request needs it in a cookie
+  (`cad_copilot_<port>`, HttpOnly, SameSite=Strict), which `GET /login?token=...` sets. A browser is
+  not given that address on its command line, where other users could read it: it opens
+  `<projects>/.app/open.html`, a file only the user can read, which forwards to it. `serve` without
+  `--managed` has no token, as before.
+- **Settings without FreeCAD's dialogs.** `GET/PUT /api/settings` and the page's Settings dialog
+  (`static/settings.js`, `web/settings.py`) edit the same `config.json` the Qt dialog does. API keys
+  never leave the engine: the page sees `has_saved_key` and whether the profile's environment
+  variable is set; a saved profile without `api_key` keeps its key, an empty string removes it.
+  *Fetch models* and *Test connection* run in the engine with the draft profile. The app's settings
+  and projects live in the user's own config and data folders (`config_path(standalone=True)`), not
+  in FreeCAD's, so they survive a FreeCAD upgrade; the first start copies the add-on's settings.
+
 ## Web app
 
 ```
@@ -318,7 +380,7 @@ the code that reads and writes an object's material. `tools/material_tools.py` r
   view the user looks at: `ToolContext.view_available` is true with the GUI or when the web app marks
   the context as having a browser viewer, which then follows the tool's result. Without a GUI,
   `set_appearance` keeps colours in `CopilotColor` / `CopilotTransparency` properties, and FCStd
-  imports copy the desktop app's colours from `GuiDocument.xml` into them.
+  imports copy the colours FreeCAD's GUI saved in `GuiDocument.xml` into them.
 - **Drawing sheets** from `export_drawing` are project files like any export. DXF and SVG sheets have
   the file kind `2d`, as uploaded drawings do; a PDF has the kind `drawing`, which is listed and
   downloaded but never imported. The page previews SVG files through an `<img>`, so an SVG (uploaded

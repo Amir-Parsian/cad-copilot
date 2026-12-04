@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cad-copilot"
 version = "0.1.0"
-description = "AI copilot harness for FreeCAD with pluggable LLM providers"
+description = "AI CAD copilot: a desktop app with FreeCAD as its engine, and pluggable LLM providers"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.8"
@@ -13,9 +13,13 @@ dependencies = []  # standard library only, so it runs inside FreeCAD's bundled 
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+window = ["pywebview>=4"]  # optional: the desktop app in a native window instead of a browser app window
 
 [project.scripts]
 cad-copilot = "cad_copilot.cli:main"
+
+[project.gui-scripts]
+cad-copilot-app = "cad_copilot.desktop.launcher:main"  # the desktop app, without a console window on Windows
 
 [tool.setuptools.packages.find]
 include = ["cad_copilot*"]

@@ -31,6 +31,7 @@
     light: { top: [0.87, 0.9, 0.94], bottom: [0.97, 0.98, 0.99] },
     dark: { top: [0.1, 0.11, 0.14], bottom: [0.2, 0.22, 0.27] },
   };
+  const NO_WEBGL = "The 3D view needs WebGL, which is not available or is turned off here. Everything else works.";
   const FLASH_MS = 2600;
   const PICK_RADIUS = 6; // CSS pixels around the cursor in which edges win over faces
 
@@ -188,7 +189,7 @@
         || this.canvas.getContext("experimental-webgl", { antialias: true, alpha: false });
       this.gl = gl;
       if (!gl) {
-        this.showMessage("This browser cannot show the 3D view (WebGL is not available or turned off).");
+        this.showMessage(NO_WEBGL);
         return;
       }
       this.uint32 = !!gl.getExtension("OES_element_index_uint");
@@ -252,7 +253,8 @@
       const firstModel = !this.objects.length;
       this.disposeObjects();
       this.data = data;
-      if (!gl || this.lost) return;
+      if (!gl) { this.showMessage(NO_WEBGL); return; }  // not "Loading…" for ever
+      if (this.lost) return;
       if (!this.uint32 && (data.objects || []).some((o) => o.triangles * 3 > 65535)) {
         this.showMessage("This browser's WebGL cannot draw models this large.");
         return;

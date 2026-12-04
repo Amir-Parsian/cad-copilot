@@ -1,6 +1,12 @@
-"""Command line interface - chat with the copilot without the FreeCAD GUI.
+"""Command line interface.
 
-Run it with FreeCAD's own Python so ``import FreeCAD`` works:
+Without a command (or with ``app``) it starts the desktop app: CAD Copilot in its own window, with a
+FreeCAD it finds on the computer as the engine in the background. That works in any Python 3.8+:
+
+    cad-copilot                      # or: python -m cad_copilot
+    cad-copilot --freecad /path/to/FreeCAD
+
+The other commands that use FreeCAD run inside FreeCAD's own Python, so ``import FreeCAD`` works:
 
     freecadcmd -c "import cad_copilot.cli as c; c.main()"            # args via CAD_COPILOT_ARGS
     CAD_COPILOT_ARGS='chat --prompt "a 20 mm cube with 2 mm fillets" --save cube.FCStd' freecadcmd -c "..."
@@ -308,14 +314,22 @@ def cmd_chat(args) -> int:
     return status
 
 
+def cmd_app(args) -> int:
+    from .desktop.launcher import run
+
+    return run(args)
+
+
 def cmd_serve(args) -> int:
     if not find_freecad():
-        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
+        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB "
+              "(or start the desktop app instead: cad-copilot).", file=sys.stderr)
         return 2
     from .web.server import serve
 
     return serve(host=args.host, port=args.port, data_dir=args.data, open_browser=args.open,
-                 settings_path=args.config, allow_hosts=args.allow_host or (), max_upload_mb=args.max_upload_mb)
+                 settings_path=args.config, allow_hosts=args.allow_host or (), max_upload_mb=args.max_upload_mb,
+                 managed=args.managed)
 
 
 def cmd_bench(args) -> int:
@@ -434,10 +448,21 @@ def cmd_mcp(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="cad-copilot", description="AI copilot for FreeCAD")
+    ap = argparse.ArgumentParser(
+        prog="cad-copilot",
+        description="CAD Copilot: an AI copilot for CAD with FreeCAD as its engine. Without a command it starts "
+                    "the desktop app (the same as 'cad-copilot app').")
     ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
     ap.add_argument("--config", help="settings file (default: %s)" % "per-user config.json")
     sub = ap.add_subparsers(dest="command")
+
+    from .desktop.launcher import add_arguments as add_app_arguments
+
+    app = sub.add_parser("app", help="the desktop app: its own window, FreeCAD as the engine in the background",
+                         description="Start CAD Copilot as a desktop app. It finds FreeCAD on this computer, runs it "
+                                     "in the background as the CAD engine and shows the app in its own window.")
+    add_app_arguments(app)
+    app.set_defaults(func=cmd_app)
 
     chat = sub.add_parser("chat", help="chat with the copilot (needs FreeCAD)")
     chat.add_argument("--profile", help="profile name or id")
@@ -458,6 +483,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--allow-host", action="append", metavar="NAME",
                        help="extra host name the app may be reached by (repeatable)")
     serve.add_argument("--max-upload-mb", type=int, default=512, help="largest accepted upload (default: 512)")
+    serve.add_argument("--managed", action="store_true",
+                       help="run as the desktop app's engine: stop when standard input closes, when the page "
+                            "chooses Quit or when its last window is closed (set by 'cad-copilot app')")
     serve.set_defaults(func=cmd_serve)
 
     bench = sub.add_parser("bench", help="benchmark model profiles on CAD tasks with geometric checks (needs FreeCAD)")
@@ -517,11 +545,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         env = os.environ.get("CAD_COPILOT_ARGS")
         argv = shlex.split(env) if env else sys.argv[1:]
     parser = build_parser()
-    args = parser.parse_args(argv)
-    if not getattr(args, "func", None):
-        parser.print_help()
-        return 0
+    args = parser.parse_args(_default_to_app(list(argv)))
     return int(args.func(args) or 0)
+
+
+_COMMANDS = ("app", "chat", "serve", "bench", "mcp", "profiles", "tools", "config-path", "models")
+
+
+def _default_to_app(argv: List[str]) -> List[str]:
+    """Without a command, the command line starts the desktop app: put ``app`` where a command would be."""
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-h", "--help", "--version") or arg in _COMMANDS:
+            return argv
+        if arg == "--config":
+            i += 2
+        elif arg.startswith("--config="):
+            i += 1
+        else:
+            break
+    return argv[:i] + ["app"] + argv[i:]
 
 
 if __name__ == "__main__":  # pragma: no cover
