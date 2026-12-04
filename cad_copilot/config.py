@@ -1,8 +1,9 @@
 """Persistent settings: provider profiles and copilot behaviour.
 
-Stored as JSON in ``<FreeCAD user data>/cad_copilot/config.json`` when running
-inside FreeCAD, otherwise ``$XDG_CONFIG_HOME/cad-copilot/config.json``
-(``~/.config/...``). ``CAD_COPILOT_CONFIG`` overrides the path.
+Stored as JSON in ``$XDG_CONFIG_HOME/cad-copilot/config.json`` (``~/.config/...``,
+``%APPDATA%`` on Windows) for the desktop app and the CLI, and in
+``<FreeCAD user data>/cad_copilot/config.json`` when running inside FreeCAD
+(the add-on). ``CAD_COPILOT_CONFIG`` overrides the path.
 
 API keys can be stored in the file (it is written with owner-only
 permissions) or, preferably, read from an environment variable named in the
@@ -160,43 +161,73 @@ class Settings:
         return s
 
 
-def config_path() -> str:
-    env = os.environ.get("CAD_COPILOT_CONFIG")
-    if env:
-        return os.path.expanduser(env)
+def _user_base(kind: str) -> str:
+    """The per-user folder for ``kind`` ("config" or "data"), independent of FreeCAD."""
+    home = os.path.expanduser("~")
+    if os.name == "nt":
+        if kind == "config":
+            return os.environ.get("APPDATA") or os.path.join(home, ".config")
+        return os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or home
+    if kind == "config":
+        return os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    return os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+
+
+def _freecad_user_dir() -> Optional[str]:
     try:
         import FreeCAD  # type: ignore
 
-        base = FreeCAD.getUserAppDataDir()
-        return os.path.join(base, "cad_copilot", "config.json")
+        return FreeCAD.getUserAppDataDir()
     except Exception:
-        pass
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    if os.name == "nt":
-        base = os.environ.get("APPDATA") or base
-    return os.path.join(base, "cad-copilot", "config.json")
+        return None
 
 
-def data_dir() -> str:
+def config_path(standalone: bool = False) -> str:
+    """The settings file. ``standalone`` ignores FreeCAD's user data folder: the desktop app keeps
+    its settings in its own folder, so they survive a FreeCAD upgrade."""
+    env = os.environ.get("CAD_COPILOT_CONFIG")
+    if env:
+        return os.path.expanduser(env)
+    base = None if standalone else _freecad_user_dir()
+    if base:
+        return os.path.join(base, "cad_copilot", "config.json")
+    return os.path.join(_user_base("config"), "cad-copilot", "config.json")
+
+
+def data_dir(standalone: bool = False) -> str:
     """Where the web app keeps its projects.
 
     ``CAD_COPILOT_DATA`` overrides it. Otherwise ``<FreeCAD user data>/cad_copilot/projects`` when
     running inside FreeCAD, else ``$XDG_DATA_HOME/cad-copilot/projects`` (``~/.local/share/...``).
+    ``standalone`` always picks the latter (the desktop app).
     """
     env = os.environ.get("CAD_COPILOT_DATA")
     if env:
         return os.path.abspath(os.path.expanduser(env))
-    try:
-        import FreeCAD  # type: ignore
+    base = None if standalone else _freecad_user_dir()
+    if base:
+        return os.path.join(base, "cad_copilot", "projects")
+    return os.path.join(_user_base("data"), "cad-copilot", "projects")
 
-        return os.path.join(FreeCAD.getUserAppDataDir(), "cad_copilot", "projects")
-    except Exception:
-        pass
-    if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
-    else:
-        base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(base, "cad-copilot", "projects")
+
+def import_addon_settings(path: str) -> Optional[str]:
+    """First start of the desktop app: copy the FreeCAD add-on's settings (model profiles, keys) to
+    ``path`` if there are none there yet. Returns the file copied from, or None."""
+    if os.path.exists(path):
+        return None
+    base = _freecad_user_dir()
+    source = os.path.join(base, "cad_copilot", "config.json") if base else ""
+    if not source or not os.path.isfile(source) or os.path.abspath(source) == os.path.abspath(path):
+        return None
+    try:
+        with open(source, "r", encoding="utf-8") as fh:
+            settings = Settings.from_dict(json.load(fh))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not settings.profiles:
+        return None
+    save_settings(settings, path)
+    return source
 
 
 def load_settings(path: Optional[str] = None) -> Settings:

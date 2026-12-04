@@ -4,6 +4,13 @@ JSON API (all paths under ``/api``)::
 
     GET    /info                              version, FreeCAD version, upload and download formats
     GET    /profiles                          model profiles (never API keys)
+    GET    /settings                          model profiles and behaviour for the Settings dialog (never API keys)
+    PUT    /settings                          save them; a profile without api_key keeps its saved key
+    POST   /settings/models                   {profile} -> {models}: what the profile's endpoint offers
+    POST   /settings/test                     {profile} -> {ok, reply | error}: one short request to the model
+    POST   /quit                              stop the app (only as the desktop app's engine)
+    GET    /presence                          an event stream each open page holds (desktop app's engine)
+    POST   /bye                               a page is being closed; without pages left the app stops
     GET    /projects                          list projects
     POST   /projects                          {name, description?, profile?} -> project
     GET    /projects/<id>                     project with files and transcript
@@ -28,18 +35,27 @@ only send custom headers from pages on the same origin, so other web sites
 cannot drive the copilot through the user's browser. The ``Host`` header is
 checked too (against DNS rebinding) when the server listens on a loopback
 address.
+
+With a session token (the desktop app always sets one, ``serve`` on request),
+every request must carry the token in a cookie. ``GET /login?token=...`` sets
+the cookie; the app opens that address through a private file, so the token
+never shows in a process list.
 """
 
 from __future__ import annotations
 
+import hmac
+import html
 import json
 import mimetypes
 import os
 import re
 import shutil
+import signal
 import socket
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -61,7 +77,15 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("GET", r"/favicon\.svg", "favicon"),
         ("GET", r"/static/(?P<path>[\w.\-]+)", "static"),
         ("GET", r"/api/info", "info"),
+        ("GET", r"/login", "login"),
         ("GET", r"/api/profiles", "profiles"),
+        ("GET", r"/api/settings", "get_settings"),
+        ("PUT", r"/api/settings", "put_settings"),
+        ("POST", r"/api/settings/models", "settings_models"),
+        ("POST", r"/api/settings/test", "settings_test"),
+        ("POST", r"/api/quit", "quit"),
+        ("GET", r"/api/presence", "presence"),
+        ("POST", r"/api/bye", "bye"),
         ("GET", r"/api/projects", "list_projects"),
         ("POST", r"/api/projects", "create_project"),
         ("GET", r"/api/projects/%s" % _PID, "get_project"),
@@ -99,11 +123,53 @@ class WebApp:
     """Routes requests to a :class:`~cad_copilot.web.service.ProjectService`."""
 
     def __init__(self, service: Any, allowed_hosts: Optional[Iterable[str]] = None,
-                 max_upload: int = DEFAULT_MAX_UPLOAD, keepalive: float = 15.0) -> None:
+                 max_upload: int = DEFAULT_MAX_UPLOAD, keepalive: float = 15.0, token: Optional[str] = None,
+                 on_quit: Optional[Callable[[], None]] = None) -> None:
         self.service = service
         self.allowed_hosts = None if allowed_hosts is None else {h.lower() for h in allowed_hosts}
         self.max_upload = max_upload
         self.keepalive = keepalive
+        self.token = token or None
+        self.cookie_name = "cad_copilot"  # make_server adds the port: cookies are shared between ports
+        self.on_quit = on_quit
+        # open pages (desktop app): each holds a /api/presence stream and says /api/bye when it closes
+        self.presence_interval = 2.0
+        self._pages = 0
+        self._bye_at: Optional[float] = None
+        self._last_closed = 0.0
+        self._pages_lock = threading.Lock()
+
+    def page_opened(self) -> None:
+        with self._pages_lock:
+            self._pages += 1
+            self._bye_at = None  # a reload says bye and comes back
+
+    def page_closed(self) -> None:
+        with self._pages_lock:
+            self._pages -= 1
+            self._last_closed = time.monotonic()
+
+    def page_bye(self) -> None:
+        with self._pages_lock:
+            self._bye_at = time.monotonic()
+
+    def last_page_closed(self, grace: float = 5.0) -> bool:
+        """True when a page said it was closing and no page has been open for ``grace`` seconds.
+        A lost connection alone (sleep, a restart of the browser's network) is not a close."""
+        with self._pages_lock:
+            if self._pages > 0 or self._bye_at is None:
+                return False
+            return time.monotonic() - max(self._bye_at, self._last_closed) >= grace
+
+    def signed_in(self, cookie_header: Optional[str]) -> bool:
+        """True without a session token, or when the request's cookie carries it."""
+        if self.token is None:
+            return True
+        for part in (cookie_header or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == self.cookie_name and hmac.compare_digest(value.encode(), self.token.encode()):
+                return True
+        return False
 
     def host_allowed(self, host_header: Optional[str]) -> bool:
         if self.allowed_hosts is None:
@@ -144,6 +210,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(403, "this host name is not allowed; open the app via localhost")
             if method != "GET" and self.headers.get(CSRF_HEADER) is None:
                 raise HttpError(403, "missing %s header" % CSRF_HEADER)
+            if url.path != "/login" and not self.app.signed_in(self.headers.get("Cookie")):
+                if method == "GET" and url.path == "/":
+                    return self._page(401, "Not signed in", "This address belongs to a running CAD Copilot app, "
+                                      "and this browser is not signed in to it. Start CAD Copilot again to open it.")
+                raise HttpError(401, "not signed in to this CAD Copilot session; start the app again to open it")
             handler, params = self._route(method, url.path)
             handler(**params)
         except HttpError as exc:
@@ -191,6 +262,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": message}, status)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _page(self, status: int, title: str, text: str, headers: Optional[Dict[str, str]] = None,
+              head: str = "") -> None:
+        """A minimal HTML page (messages outside the app itself)."""
+        body = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>%s - CAD Copilot</title>%s"
+                "</head><body><h1>%s</h1><p>%s</p></body></html>"
+                % (html.escape(title), head, html.escape(title), text)).encode("utf-8")
+        extra = {"Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'"}
+        extra.update(headers or {})
+        self._headers(status, _CONTENT_TYPES[".html"], len(body), extra)
+        self.wfile.write(body)
 
     def _body_json(self) -> Dict[str, Any]:
         length = self._length()
@@ -251,7 +333,67 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "not found")
         self._send_file(full, ctype=_CONTENT_TYPES[ext], cache="no-cache")
 
+    def h_login(self) -> None:
+        """Exchange the session token for the cookie, then go to the app."""
+        app = self.app
+        if app.token is None:
+            self._headers(303, _CONTENT_TYPES[".html"], 0, {"Location": "/", "Cache-Control": "no-store"})
+            return
+        given = self.query.get("token") or ""
+        if not hmac.compare_digest(given.encode(), app.token.encode()):
+            return self._page(403, "This link has expired", "It belongs to an earlier CAD Copilot session. "
+                              "Start CAD Copilot again to open the app.")
+        # SameSite=Strict: the cookie is not sent on the navigation that brought the browser here (from a
+        # local file), so the page itself moves on to the app.
+        cookie = "%s=%s; Path=/; HttpOnly; SameSite=Strict" % (app.cookie_name, app.token)
+        self._page(200, "Opening CAD Copilot", "<a href=\"/\">Continue to CAD Copilot</a>",
+                   {"Set-Cookie": cookie, "Referrer-Policy": "no-referrer"},
+                   head="<meta http-equiv=\"refresh\" content=\"0;url=/\">")
+
     # -- api ------------------------------------------------------------------
+    def h_quit(self) -> None:
+        if self.app.on_quit is None:
+            raise HttpError(404, "not found")
+        self._json({"quitting": True})
+        self.app.on_quit()
+
+    def h_presence(self) -> None:
+        app = self.app
+        if app.on_quit is None:
+            raise HttpError(404, "not found")
+        self._headers(200, "text/event-stream; charset=utf-8", None,
+                      {"Cache-Control": "no-store", "X-Accel-Buffering": "no", "Connection": "close"})
+        self.close_connection = True
+        app.page_opened()
+        try:
+            self.wfile.write(b"retry: 1000\n\n")
+            while True:  # ends when the page is gone and a write fails
+                self.wfile.write(b": here\n\n")
+                self.wfile.flush()
+                time.sleep(app.presence_interval)
+        except OSError:
+            pass
+        finally:
+            app.page_closed()
+
+    def h_bye(self) -> None:
+        if self.app.on_quit is None:
+            raise HttpError(404, "not found")
+        self.app.page_bye()
+        self._json({"ok": True})
+
+    def h_get_settings(self) -> None:
+        self._json(self.svc.settings())
+
+    def h_put_settings(self) -> None:
+        self._json(self.svc.update_settings(self._body_json()))
+
+    def h_settings_models(self) -> None:
+        self._json(self.svc.list_models(self._body_json()))
+
+    def h_settings_test(self) -> None:
+        self._json(self.svc.test_profile(self._body_json()))
+
     def h_info(self) -> None:
         info = self.svc.info()
         info["max_upload_bytes"] = self.app.max_upload
@@ -387,56 +529,129 @@ def is_loopback(host: str) -> bool:
 
 
 def make_server(service: Any, host: str = "127.0.0.1", port: int = 8765, allow_hosts: Iterable[str] = (),
-                max_upload: int = DEFAULT_MAX_UPLOAD) -> ThreadingHTTPServer:
-    """An HTTP server for ``service``. Host checking is on when listening on a loopback address."""
+                max_upload: int = DEFAULT_MAX_UPLOAD, token: Optional[str] = None,
+                on_quit: Optional[Callable[[], None]] = None) -> ThreadingHTTPServer:
+    """An HTTP server for ``service``. Host checking is on when listening on a loopback address.
+    With ``token``, requests need the session cookie (see ``/login``); ``on_quit`` enables ``POST /api/quit``."""
     allowed: Optional[set] = None
     if is_loopback(host):
         allowed = set(LOOPBACK_NAMES) | {host.lower()} | {h.lower() for h in allow_hosts}
     elif allow_hosts:
         allowed = {h.lower() for h in allow_hosts}
-    app = WebApp(service, allowed, max_upload)
+    app = WebApp(service, allowed, max_upload, token=token, on_quit=on_quit)
     handler = type("CopilotHandler", (Handler,), {"app": app})
     ThreadingHTTPServer.allow_reuse_address = True
     httpd = ThreadingHTTPServer((host, port), handler)
+    app.cookie_name = "cad_copilot_%d" % httpd.server_address[1]
     httpd.daemon_threads = True
     httpd.app = app  # type: ignore[attr-defined]
     return httpd
 
 
+def _ignore_sigpipe() -> None:
+    """A browser that closes a connection mid-answer must not end the server. Python itself ignores
+    SIGPIPE (a write then raises BrokenPipeError), but FreeCAD's own programs start their Python
+    without that, and the signal would kill the process."""
+    if hasattr(signal, "SIGPIPE"):
+        try:
+            signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        except (ValueError, OSError):  # not the main thread
+            pass
+
+
+def _stop_when_stdin_closes(stop: threading.Event) -> None:
+    """The desktop app holds the engine's standard input open; when the app goes away, for whatever
+    reason, the pipe closes and the engine stops instead of running on unseen."""
+
+    def watch() -> None:
+        try:
+            while os.read(0, 4096):
+                pass
+        except OSError:
+            pass
+        stop.set()
+
+    threading.Thread(target=watch, name="cad-copilot-lifeline", daemon=True).start()
+
+
+def _stop_when_pages_closed(app: WebApp, stop: threading.Event) -> None:
+    """Closing the app's last window stops the app, also where the window's process cannot be watched."""
+
+    def watch() -> None:
+        while not stop.wait(0.5):
+            if app.last_page_closed():
+                stop.set()
+
+    threading.Thread(target=watch, name="cad-copilot-pages", daemon=True).start()
+
+
 def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = None, open_browser: bool = False,
-          settings_path: Optional[str] = None, allow_hosts: Iterable[str] = (), max_upload_mb: int = 512) -> int:
-    """Run the web app. FreeCAD must be importable; it runs on the calling (main) thread."""
+          settings_path: Optional[str] = None, allow_hosts: Iterable[str] = (), max_upload_mb: int = 512,
+          managed: bool = False, token: Optional[str] = None) -> int:
+    """Run the web app. FreeCAD must be importable; it runs on the calling (main) thread.
+
+    ``managed`` is how the desktop app (``cad-copilot app``) runs it as its engine: the server stops
+    when its standard input closes or the page asks it to quit. ``token`` (default:
+    ``$CAD_COPILOT_TOKEN``) makes every request need the session cookie.
+    """
+    from ..config import config_path, import_addon_settings, save_settings
     from ..config import data_dir as default_data_dir
     from ..config import load_settings
     from .service import FreeCADBackend, FreeCADWorker, ProjectService
     from .store import ProjectStore
 
+    token = token or os.environ.get("CAD_COPILOT_TOKEN") or None
+    config_file = settings_path or config_path()
+    _ignore_sigpipe()
+    if managed:
+        imported = import_addon_settings(config_file)
+        if imported:
+            print("Imported the model profiles from the FreeCAD add-on (%s)." % imported)
+    stop = threading.Event()
     worker = FreeCADWorker()
     worker.bind()
     store = ProjectStore(data_dir or default_data_dir())
-    service = ProjectService(store, FreeCADBackend(), worker, settings_loader=lambda: load_settings(settings_path))
-    httpd = make_server(service, host, port, allow_hosts, max_upload_mb * 1024 * 1024)
+    service = ProjectService(store, FreeCADBackend(), worker, settings_loader=lambda: load_settings(config_file),
+                             settings_saver=lambda new: save_settings(new, config_file), settings_path=config_file,
+                             desktop=managed)
+    # answer the page before stopping
+    on_quit = (lambda: threading.Timer(0.3, stop.set).start()) if managed else None
+    httpd = make_server(service, host, port, allow_hosts, max_upload_mb * 1024 * 1024, token=token, on_quit=on_quit)
     shown = "localhost" if is_loopback(host) else host
     url = "http://%s:%d/" % (shown if ":" not in shown else "[%s]" % shown, httpd.server_address[1])
-    print("CAD Copilot web app %s (FreeCAD %s)" % (__version__, service.freecad_version() or "?"))
+    print("CAD Copilot %s (FreeCAD %s)" % (__version__, service.freecad_version() or "?"))
+    print("Settings: %s" % config_file)
     print("Projects: %s" % store.root)
-    print("Open %s  (Ctrl+C to stop)" % url)
-    if not is_loopback(host):
+    if token and not managed:
+        url += "login?token=" + urllib.parse.quote(token, safe="")
+    if not managed:
+        print("Open %s  (Ctrl+C to stop)" % url)
+    if not is_loopback(host) and not token:
         print("WARNING: listening on %s without authentication. Anyone who can reach this address can use the "
               "copilot, your API keys and the projects. Put it behind an authenticating proxy." % host, file=sys.stderr)
     sys.stdout.flush()
     thread = threading.Thread(target=httpd.serve_forever, name="cad-copilot-http", daemon=True)
     thread.start()
+    if managed:
+        _stop_when_stdin_closes(stop)
+        _stop_when_pages_closed(httpd.app, stop)  # type: ignore[attr-defined]
     if open_browser:
         import webbrowser
 
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:
-        worker.run()  # FreeCAD jobs run here, on the main thread
+        worker.run(until=stop.is_set)  # FreeCAD jobs run here, on the main thread
     except KeyboardInterrupt:
         print("\nStopping.")
-    finally:
+    try:
+        # Stop running turns and let them save their project: that needs this thread for FreeCAD.
         service.shutdown()
+        deadline = time.monotonic() + 15
+        worker.run(until=lambda: not service.any_busy() or time.monotonic() > deadline)
+    except KeyboardInterrupt:
+        pass
+    finally:
         httpd.shutdown()
         httpd.server_close()
+    sys.stdout.flush()
     return 0

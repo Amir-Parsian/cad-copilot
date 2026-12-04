@@ -1,0 +1,352 @@
+"""``cad-copilot`` / ``cad-copilot app``: start the engine, open the window, stop both together.
+
+Everything a running app needs besides the projects lives in ``<projects folder>/.app``:
+
+    instance.json     the running app (process id, port, session token), so a second start opens a
+                      window on it instead of a second engine on the same projects
+    open.html         the page a browser is sent to first; it signs the browser in and moves on
+    freecad.json      the FreeCAD that worked last time, tried first next time
+    engine.log        what the engine printed
+    window/           the app window's browser profile
+
+The folder is private to the user (mode 0700): ``instance.json`` and ``open.html`` hold the session token.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import secrets
+import signal
+import sys
+import time
+import urllib.parse
+import webbrowser
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from .. import __version__
+from ..config import config_path, data_dir
+from . import freecad
+from .engine import EngineError, EngineProcess, describe, fetch_info, free_port
+from .freecad import Engine
+from .window import MODES, WindowError, open_window
+
+MAX_RESTARTS = 3  # within RESTART_WINDOW seconds, before giving up on a crashing engine
+RESTART_WINDOW = 120.0
+
+
+def add_arguments(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--freecad", metavar="PATH",
+                    help="the FreeCAD to use as the engine: its program (freecadcmd, FreeCADCmd.exe, FreeCAD, an "
+                         "AppImage), installation folder or macOS app bundle (default: search; or $%s)" % freecad.ENV_VAR)
+    ap.add_argument("--window", choices=MODES, default="auto",
+                    help="how to show the app: native (pywebview), app (a Chrome/Edge app window), browser (a tab in "
+                         "the default browser), none (print the address). Default: the first that is available")
+    ap.add_argument("--data", metavar="DIR", help="folder for projects (default: per-user data folder, or $CAD_COPILOT_DATA)")
+    ap.add_argument("--port", type=int, default=0, help="local port for the engine (default: any free port)")
+    ap.add_argument("--max-upload-mb", type=int, default=512, help="largest file that can be added (default: 512)")
+    ap.add_argument("--check", action="store_true",
+                    help="find FreeCAD, start the engine once, report what works and exit")
+
+
+# ----------------------------------------------------------------------
+# the app's private folder
+# ----------------------------------------------------------------------
+
+class AppFolder:
+    def __init__(self, data: str) -> None:
+        self.root = os.path.join(data, ".app")
+        os.makedirs(self.root, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(self.root, 0o700)
+        except OSError:  # pragma: no cover - e.g. Windows
+            pass
+        self.instance = os.path.join(self.root, "instance.json")
+        self.page = os.path.join(self.root, "open.html")
+        self.remembered = os.path.join(self.root, "freecad.json")
+        self.log = os.path.join(self.root, "engine.log")
+        self.profile = os.path.join(self.root, "window")
+        self.problem = os.path.join(self.root, "problem.html")
+
+    def write(self, path: str, text: str) -> None:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read_json(self, path: str) -> Any:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except (OSError, ValueError):
+            return None
+
+    def remove(self, *paths: str) -> None:
+        for path in paths:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def trim_log(self, keep: int = 512 * 1024) -> None:
+        try:
+            if os.path.getsize(self.log) > 4 * keep:
+                with open(self.log, "rb") as fh:
+                    fh.seek(-keep, os.SEEK_END)
+                    tail = fh.read()
+                with open(self.log, "wb") as fh:
+                    fh.write(tail)
+        except OSError:
+            pass
+
+
+def login_url(port: int, token: str) -> str:
+    return "http://127.0.0.1:%d/login?token=%s" % (port, urllib.parse.quote(token, safe=""))
+
+
+def open_page(url: str) -> str:
+    """The local page a browser opens first. The address with the session token is inside this
+    private file, not on a command line that other users of the computer could read."""
+    target = html.escape(url, quote=True)
+    return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>CAD Copilot</title>"
+            "<meta http-equiv=\"refresh\" content=\"0;url=%s\"></head>"
+            "<body><p>Opening CAD Copilot… <a href=\"%s\">Continue</a></p></body></html>" % (target, target))
+
+
+# ----------------------------------------------------------------------
+# messages
+# ----------------------------------------------------------------------
+
+def say(text: str = "") -> None:
+    try:
+        print(text)
+        sys.stdout.flush()
+    except (OSError, ValueError, AttributeError):  # started without a console
+        pass
+
+
+def problem(folder: Optional[AppFolder], title: str, text: str, show_page: bool) -> None:
+    """Report something that stops the app. Started without a console (from a desktop shortcut), a
+    message on stderr would never be seen, so it also opens as a page."""
+    try:
+        print("%s\n%s" % (title, text), file=sys.stderr)
+    except (OSError, ValueError, AttributeError):
+        pass
+    if show_page and folder is not None and not _has_console():
+        page = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>CAD Copilot</title></head>"
+                "<body style=\"font: 16px system-ui, sans-serif; max-width: 44em; margin: 3em auto\">"
+                "<h1>%s</h1><pre style=\"white-space: pre-wrap; font: inherit\">%s</pre></body></html>"
+                % (html.escape(title), html.escape(text)))
+        try:
+            folder.write(folder.problem, page)
+            from pathlib import Path
+
+            webbrowser.open(Path(folder.problem).as_uri())
+        except OSError:
+            pass
+
+
+def _has_console() -> bool:
+    try:
+        return sys.stderr is not None and sys.stderr.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+# ----------------------------------------------------------------------
+# starting the engine
+# ----------------------------------------------------------------------
+
+def start_engine(engines: List[Engine], port: int, token: str, config: str, data: str, log: str,
+                 extra_args: List[str], on_try: Callable[[Engine], None] = lambda e: None
+                 ) -> Tuple[Optional[EngineProcess], List[Tuple[Engine, str]]]:
+    """Try the engines in order. Returns the first that answers and why the earlier ones did not."""
+    failures: List[Tuple[Engine, str]] = []
+    for engine in engines:
+        on_try(engine)
+        proc = EngineProcess(engine, port, token, config, data, log, extra_args)
+        try:
+            proc.start()
+            proc.wait_ready()
+            return proc, failures
+        except EngineError as exc:
+            failures.append((engine, str(exc)))
+            proc.stop(timeout=2)
+    return None, failures
+
+
+def _failure_text(failures: List[Tuple[Engine, str]], log: str) -> str:
+    parts = ["%s (%s):\n%s" % (e.label, e.source, reason) for e, reason in failures]
+    return "\n\n".join(parts) + "\n\nThe engine's full output is in %s" % log
+
+
+def _running_instance(folder: AppFolder) -> Optional[Dict[str, Any]]:
+    """The app already running on this projects folder, if it answers."""
+    data = folder.read_json(folder.instance)
+    if not isinstance(data, dict) or not isinstance(data.get("port"), int) or not isinstance(data.get("token"), str):
+        return None
+    return data if fetch_info(data["port"], data["token"], timeout=2.0) is not None else None
+
+
+# ----------------------------------------------------------------------
+# the app
+# ----------------------------------------------------------------------
+
+def run(args: argparse.Namespace) -> int:
+    config = os.path.abspath(os.path.expanduser(args.config)) if getattr(args, "config", None) else config_path(standalone=True)
+    data = os.path.abspath(os.path.expanduser(args.data)) if args.data else data_dir(standalone=True)
+    try:
+        folder = AppFolder(data)
+    except OSError as exc:
+        problem(None, "CAD Copilot cannot use its projects folder", "%s: %s" % (data, exc), False)
+        return 2
+    show_pages = args.window != "none" and not args.check
+
+    running = None if args.check else _running_instance(folder)
+    if running is not None:
+        say("CAD Copilot is already running on these projects; opening a window on it.")
+        return _open_only(args.window, folder, running["port"], running["token"])
+
+    engines = freecad.candidates(args.freecad, Engine.from_json(folder.read_json(folder.remembered)))
+    if not engines:
+        problem(folder, "FreeCAD was not found", freecad.not_found_message(args.freecad), show_pages)
+        return 2
+
+    port = args.port or free_port()
+    token = secrets.token_urlsafe(32)
+    extra = ["--max-upload-mb", str(args.max_upload_mb)]
+    folder.trim_log()
+    say("CAD Copilot %s" % __version__)
+    proc, failures = start_engine(engines, port, token, config, data, folder.log, extra,
+                                  on_try=lambda e: say("Starting the CAD engine: %s ..." % e.label))
+    if args.check:
+        for engine, reason in failures:
+            say("  does not work: %s (%s)\n%s" % (engine.label, engine.source, reason))
+        if proc is not None:
+            say("  works: %s, found %s" % (describe(proc.engine, proc.info), proc.engine.source))
+            proc.stop()
+        return 0 if proc is not None else 2
+    if proc is None:
+        problem(folder, "The CAD engine did not start",
+                "CAD Copilot found FreeCAD but could not start it as its engine.\n\n" + _failure_text(failures, folder.log),
+                show_pages)
+        return 2
+
+    folder.write(folder.remembered, json.dumps(proc.engine.to_json()))
+    folder.write(folder.instance, json.dumps({"pid": os.getpid(), "port": port, "token": token}))
+    folder.write(folder.page, open_page(login_url(port, token)))
+    say("Engine: %s" % describe(proc.engine, proc.info))
+    say("Settings: %s" % config)
+    say("Projects: %s" % data)
+
+    status = 0
+    try:
+        try:
+            window = open_window(args.window, folder.page, login_url(port, token), folder.profile)
+        except WindowError as exc:
+            problem(folder, "CAD Copilot could not open its window", str(exc), False)
+            return 2
+        if window.kind == "none":
+            say("Open %s" % login_url(port, token))
+        else:
+            say("Showing the app in %s." % window.description)
+        say("Close the window or choose Quit in the app to stop." if window.tracks_close
+            else "Choose Quit in the app, or press Ctrl+C here, to stop.")
+        supervisor = Supervisor(proc)
+        _stop_on_termination()
+        try:
+            window.run(supervisor.alive)
+        except KeyboardInterrupt:
+            say("\nStopping.")
+        window.close()
+        if supervisor.gave_up:
+            status = 1
+            problem(folder, "The CAD engine keeps stopping",
+                    "FreeCAD stopped and could not be kept running, so CAD Copilot closed. Your projects are as "
+                    "last saved.\n\n%s\n\nThe engine's full output is in %s" % (proc.log_tail(), folder.log), True)
+    finally:
+        proc.stop()
+        folder.remove(folder.instance, folder.page)
+    return status
+
+
+def _stop_on_termination() -> None:
+    """Being told to end (logging out, closing the terminal, kill) stops the app like Ctrl+C does,
+    so the engine saves and the app's files are tidied up."""
+
+    def stop(signum: int, frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        if hasattr(signal, name):
+            try:
+                signal.signal(getattr(signal, name), stop)
+            except (ValueError, OSError):  # not the main thread
+                pass
+
+
+class Supervisor:
+    """Keeps the engine running while the window is open: FreeCAD can crash on bad geometry, and the
+    app should survive that. The projects are saved after every turn, so a restart loses little."""
+
+    def __init__(self, proc: EngineProcess, clock: Callable[[], float] = time.monotonic) -> None:
+        self.proc = proc
+        self.clock = clock
+        self.crashes: List[float] = []
+        self.gave_up = False
+
+    def alive(self) -> bool:
+        code = self.proc.poll()
+        if code is None:
+            return True
+        if code == 0:  # Quit in the app, or its last window was closed
+            return False
+        now = self.clock()
+        self.crashes = [t for t in self.crashes if now - t < RESTART_WINDOW] + [now]
+        if len(self.crashes) > MAX_RESTARTS:
+            self.gave_up = True
+            return False
+        say("The CAD engine stopped unexpectedly (exit code %s); starting it again." % code)
+        try:
+            self.proc.start()
+            self.proc.wait_ready()
+        except EngineError as exc:
+            if self.proc.poll() == 0:  # told to quit while it was starting again
+                return False
+            say(str(exc))
+            self.gave_up = True
+            return False
+        return True
+
+
+def _open_only(mode: str, folder: AppFolder, port: int, token: str) -> int:
+    """A second start: show the running app and leave."""
+    if not os.path.isfile(folder.page):
+        folder.write(folder.page, open_page(login_url(port, token)))
+    # This process leaves at once, so the window must live in a browser, not in a web view of ours.
+    errors = []
+    for kind in (("app", "browser") if mode in ("auto", "native") else (mode,)):
+        try:
+            window = open_window(kind, folder.page, login_url(port, token), folder.profile)
+        except WindowError as exc:
+            errors.append(str(exc))
+            continue
+        if window.kind == "none":
+            say("Open %s" % login_url(port, token))
+        return 0
+    problem(folder, "CAD Copilot could not open its window", "; ".join(errors), False)
+    return 2
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Entry point of the ``cad-copilot-app`` launcher (no console window on Windows)."""
+    ap = argparse.ArgumentParser(prog="cad-copilot-app", description="CAD Copilot: the desktop app")
+    ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
+    ap.add_argument("--config", help="settings file (default: per-user config.json)")
+    add_arguments(ap)
+    return run(ap.parse_args(argv))
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

@@ -7,6 +7,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/viewer.js" defer></script>
+  <script src="/static/settings.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -17,10 +18,22 @@
     <nav aria-label="Projects">
       <ul id="project-list" class="project-list"></ul>
     </nav>
-    <p id="server-info" class="muted small"></p>
+    <div class="sidebar-foot">
+      <button type="button" id="open-settings" class="btn block" title="Models, API keys and how the copilot behaves">Settings</button>
+      <button type="button" id="quit-app" class="btn block" hidden title="Stop CAD Copilot and its CAD engine">Quit</button>
+      <p id="server-info" class="muted small"></p>
+    </div>
   </aside>
 
   <main class="main">
+    <div id="setup-banner" class="setup-banner" role="status" hidden>
+      <div>
+        <strong>Choose a model to get started.</strong>
+        <span>CAD Copilot works with Claude, OpenAI, Gemini and other providers, or with a local model. Add an API
+          key, or pick a local model, in Settings.</span>
+      </div>
+      <button type="button" id="setup-open" class="btn primary">Set up a model</button>
+    </div>
     <section id="empty" class="empty" hidden>
       <h1>Start a project</h1>
       <p>A project holds one model: upload STEP, IGES, STL, OBJ, FreeCAD, DXF or SVG files, ask the copilot to
@@ -148,6 +161,114 @@
   </div>
   <div class="preview-body"><img id="preview-img" alt=""></div>
 </dialog>
+
+<dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+  <form method="dialog" id="settings-form" class="settings-form" novalidate>
+    <header class="settings-head">
+      <h2 id="settings-title">Settings</h2>
+      <div class="tabs" role="tablist" aria-label="Settings sections">
+        <button type="button" role="tab" id="st-tab-models" aria-controls="st-panel-models" aria-selected="true">Models</button>
+        <button type="button" role="tab" id="st-tab-behaviour" aria-controls="st-panel-behaviour" aria-selected="false"
+                tabindex="-1">Behaviour</button>
+      </div>
+    </header>
+
+    <div class="settings-body">
+      <section id="st-panel-models" role="tabpanel" aria-labelledby="st-tab-models" class="st-models">
+        <div class="st-side">
+          <ul id="st-profiles" class="st-profiles" aria-label="Model profiles"></ul>
+          <div class="st-side-buttons">
+            <div class="split">
+              <button type="button" id="st-add" class="btn" aria-haspopup="menu" aria-expanded="false">Add ▾</button>
+              <ul id="st-add-menu" class="menu st-add-menu" role="menu" hidden></ul>
+            </div>
+            <button type="button" id="st-duplicate" class="btn">Duplicate</button>
+            <button type="button" id="st-remove" class="btn">Remove</button>
+          </div>
+        </div>
+
+        <div class="st-fields">
+          <label>Name <input id="st-name" maxlength="80" autocomplete="off"></label>
+          <label>Provider protocol
+            <select id="st-kind"></select></label>
+          <label>Base URL <input id="st-url" type="url" maxlength="500" autocomplete="off" spellcheck="false"></label>
+          <label for="st-model">Model</label>
+          <div class="st-row">
+            <input id="st-model" list="st-model-list" maxlength="200" autocomplete="off" spellcheck="false">
+            <datalist id="st-model-list"></datalist>
+            <button type="button" id="st-fetch" class="btn" title="List the models this endpoint offers">Fetch models</button>
+          </div>
+          <label for="st-key">API key</label>
+          <div class="st-row">
+            <input id="st-key" type="password" maxlength="2000" autocomplete="off" spellcheck="false">
+            <button type="button" id="st-key-remove" class="btn" hidden>Remove key</button>
+          </div>
+          <p id="st-key-note" class="muted small"></p>
+
+          <details class="st-advanced">
+            <summary>Advanced</summary>
+            <label>Read the key from this environment variable when none is saved
+              <input id="st-key-env" maxlength="100" autocomplete="off" spellcheck="false" placeholder="for example ANTHROPIC_API_KEY"></label>
+            <div class="st-pair">
+              <label>Max output tokens <input id="st-max-tokens" type="number" min="256" max="1000000" step="1024"></label>
+              <label>Context window <span class="muted small">(tokens; 0 = automatic)</span>
+                <input id="st-window" type="number" min="0" max="10000000" step="8192"></label>
+            </div>
+            <label class="check"><input id="st-stream" type="checkbox"> Stream responses</label>
+            <label>Provider options <span class="muted small">(JSON)</span>
+              <textarea id="st-options" rows="4" spellcheck="false"></textarea></label>
+            <label>Extra HTTP headers <span class="muted small">(JSON)</span>
+              <input id="st-headers" autocomplete="off" spellcheck="false" placeholder='{"HTTP-Referer": "https://example.com"}'></label>
+          </details>
+
+          <div class="st-row st-actions">
+            <button type="button" id="st-test" class="btn">Test connection</button>
+            <label class="check"><input id="st-default" type="radio" name="st-default"> Use this model by default</label>
+          </div>
+          <p id="st-result" class="small" role="status"></p>
+          <p id="st-note" class="muted small"></p>
+        </div>
+      </section>
+
+      <section id="st-panel-behaviour" role="tabpanel" aria-labelledby="st-tab-behaviour" class="st-behaviour" hidden>
+        <label class="check"><input id="st-auto" type="checkbox"> Run Python code from the copilot without asking</label>
+        <label class="check"><input id="st-context" type="checkbox"> Send a summary of the model and the selection with each message</label>
+        <label>Model calls allowed per request
+          <input id="st-steps" type="number" min="1" max="500"></label>
+        <label>Custom instructions <span class="muted small">(added to every conversation)</span>
+          <textarea id="st-instructions" rows="4" maxlength="20000"
+                    placeholder="House rules, for example: Always use PartDesign. Default wall thickness 2 mm."></textarea></label>
+
+        <h3>Long conversations</h3>
+        <label class="check"><input id="st-compact" type="checkbox"> Compact long conversations to stay within the model's context window</label>
+        <div class="st-pair">
+          <label>Recent turns kept in full <input id="st-keep" type="number" min="1" max="50"></label>
+          <label>Compact at <span class="muted small">(% of the context window)</span>
+            <input id="st-threshold" type="number" min="20" max="95"></label>
+        </div>
+        <label>Summarize with <select id="st-summary"></select></label>
+
+        <h3 id="st-tools-title">Tools the copilot may use</h3>
+        <ul id="st-tools" class="st-tools" aria-labelledby="st-tools-title"></ul>
+      </section>
+    </div>
+
+    <footer class="settings-foot">
+      <p id="st-error" class="error small" role="alert" hidden></p>
+      <span id="st-path" class="muted small"></span>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="st-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="st-save">Save</button>
+    </footer>
+  </form>
+</dialog>
+
+<div id="overlay" class="overlay" role="alertdialog" aria-labelledby="overlay-title" aria-describedby="overlay-text" hidden>
+  <div class="overlay-card">
+    <h2 id="overlay-title"></h2>
+    <p id="overlay-text"></p>
+  </div>
+</div>
 
 <div id="toasts" class="toasts" aria-live="assertive"></div>
 </body>

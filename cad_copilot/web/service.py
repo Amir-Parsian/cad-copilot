@@ -36,15 +36,27 @@ from ..config import Settings, load_settings
 from ..llm.http import CancelToken
 from ..llm.types import Message, TextBlock, ToolResult
 from ..tools.registry import ToolError, truncate
+from .settings import apply_update, profile_from_json, public_settings
 from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
 
 # One project is one document, which the server opens and saves itself.
 WEB_DISABLED_TOOLS = ("manage_document",)
 
-ENVIRONMENT_PROMPT = """\
+_INTRO_WEB = """\
 # Web project
 You are running in the CAD Copilot web app. FreeCAD runs on a server without its GUI; the user \
-sees the model in a 3D viewer on the web page, which updates after your changes. The active \
+sees the model in a 3D viewer on the web page, which updates after your changes. """
+
+_INTRO_DESKTOP = """\
+# Project
+You are running in the CAD Copilot desktop app. FreeCAD is its CAD engine: it runs in the \
+background on the user's computer without a window of its own, so the user never sees FreeCAD's \
+interface (do not point them to its menus, workbenches or panels). The user sees the model in the \
+app's 3D viewer, which updates after your changes. "The web page" below is the app's window, and \
+"the server" is the user's computer. """
+
+_PROMPT_BODY = """\
+The active \
 document is the project's model. It is saved automatically after every turn, and the user \
 downloads it from the web page in the format they choose (STEP, STL, FCStd, ...), so never save, \
 open or switch documents yourself. Files the user uploads are imported into the model and kept in \
@@ -63,6 +75,9 @@ The user can pick faces and edges in the viewer. Picked elements arrive as "User
 capture_view renders the model on the server (view "current" is the user's camera when they sent \
 the message), and set_view turns the user's viewer. set_appearance colours show in the viewer.
 """
+
+ENVIRONMENT_PROMPT = _INTRO_WEB + _PROMPT_BODY
+DESKTOP_PROMPT = _INTRO_DESKTOP + _PROMPT_BODY
 
 # (id, label, extension) of the formats the model can be downloaded in
 DOWNLOAD_FORMATS: List[Tuple[str, str, str]] = [
@@ -432,6 +447,15 @@ class _ProjectExecutor:
         return self.service.in_project(self.rt, lambda: fn(*args, **kwargs))
 
 
+def _probe_provider(profile: Any) -> Any:
+    """The provider for "Fetch models" and "Test connection": one quick attempt, no retries."""
+    from ..llm import create_provider
+
+    cfg = profile.to_provider_config()
+    cfg.timeout, cfg.max_retries = 30.0, 0
+    return create_provider(cfg)
+
+
 def _busy_error() -> StoreError:
     return StoreError("The copilot is still working on this project. Wait for it to finish or press Stop.", 409)
 
@@ -445,7 +469,14 @@ class ProjectService:
         settings_loader: Optional[Callable[[], Settings]] = None,
         provider_factory: Optional[Callable[[Any], Any]] = None,
         registry_factory: Optional[Callable[[List[str]], Any]] = None,
+        settings_saver: Optional[Callable[[Settings], Any]] = None,
+        settings_path: str = "",
+        probe_factory: Optional[Callable[[Any], Any]] = None,
+        desktop: bool = False,
     ) -> None:
+        """``settings_saver`` makes the settings editable from the page (None: read-only).
+        ``probe_factory`` builds the provider for "Fetch models" and "Test connection".
+        ``desktop`` says the server is the desktop app's engine, on the user's own computer."""
         from ..copilot import make_provider
         from ..tools import build_registry
 
@@ -453,8 +484,13 @@ class ProjectService:
         self.backend = backend
         self.worker = worker
         self.load_settings = settings_loader or load_settings
+        self.save_settings = settings_saver
+        self.settings_path = settings_path
         self.provider_factory = provider_factory or make_provider
+        self.probe_factory = probe_factory or _probe_provider
         self.registry_factory = registry_factory or build_registry
+        self.desktop = desktop
+        self._settings_lock = threading.Lock()
         self._runtimes: Dict[str, _Runtime] = {}
         self._lock = threading.Lock()
         self._version: Optional[str] = None
@@ -499,6 +535,11 @@ class ProjectService:
             if rt.busy:
                 rt.turn.cancel.cancel()
 
+    def any_busy(self) -> bool:
+        """True while a turn is running (or still saving) in any project."""
+        with self._lock:
+            return any(rt.busy for rt in self._runtimes.values())
+
     # ------------------------------------------------------------------
     # general
     # ------------------------------------------------------------------
@@ -506,6 +547,8 @@ class ProjectService:
         return {
             "version": __version__,
             "freecad": self.freecad_version(),
+            "desktop": self.desktop,
+            "settings_writable": self.save_settings is not None,
             "data_dir": self.store.root,
             "upload_extensions": UPLOAD_EXTENSIONS,
             "formats": [{"id": f, "label": label, "ext": ext} for f, label, ext in DOWNLOAD_FORMATS],
@@ -522,6 +565,53 @@ class ProjectService:
                 for p in settings.profiles
             ],
         }
+
+    # ------------------------------------------------------------------
+    # settings (model profiles, keys, behaviour), edited in the page
+    # ------------------------------------------------------------------
+    def _tools(self) -> List[Any]:
+        return [t for t in self.registry_factory([]) if t.name not in WEB_DISABLED_TOOLS]
+
+    def settings(self) -> Dict[str, Any]:
+        return public_settings(self.load_settings(), self._tools(), self.settings_path,
+                               self.save_settings is not None)
+
+    def update_settings(self, data: Any) -> Dict[str, Any]:
+        if self.save_settings is None:
+            raise StoreError("The settings are read-only here; edit the settings file instead.", 403)
+        with self._settings_lock:
+            new = apply_update(self.load_settings(), data, [t.name for t in self._tools()])
+            self.save_settings(new)
+        return self.settings()
+
+    def _draft_profile(self, data: Any) -> Any:
+        """A profile as edited in the page but not saved yet; the saved one supplies its API key."""
+        draft = data.get("profile") if isinstance(data, dict) else None
+        if not isinstance(draft, dict):
+            raise StoreError("expected {profile: {...}}")
+        saved = {p.id: p for p in self.load_settings().profiles}
+        return profile_from_json(draft, saved.get(draft.get("id")))
+
+    def list_models(self, data: Any) -> Dict[str, Any]:
+        profile = self._draft_profile(data)
+        try:
+            models = [str(m) for m in self.probe_factory(profile).list_models()]
+        except Exception as exc:
+            raise StoreError("Could not list the models: %s" % (exc or type(exc).__name__), 502)
+        return {"models": models}
+
+    def test_profile(self, data: Any) -> Dict[str, Any]:
+        """One short request to the model. Failures are reported in the result, not raised."""
+        from ..llm.types import ChatRequest
+
+        profile = self._draft_profile(data)
+        try:
+            resp = self.probe_factory(profile).generate(
+                ChatRequest("", [Message.user("Reply with the single word OK.")], [], 1024))
+        except Exception as exc:
+            return {"ok": False, "error": truncate(str(exc) or type(exc).__name__, 1000)}
+        reply = resp.message.text.strip() or "(no text, stop reason %s)" % resp.raw_stop_reason
+        return {"ok": True, "model": resp.model or profile.model, "reply": truncate(reply, 500)}
 
     # ------------------------------------------------------------------
     # projects
@@ -762,13 +852,14 @@ class ProjectService:
         settings = self.load_settings()
         profile = (settings.get_profile(project.profile) if project.profile else None) or settings.active()
         if profile is None:
-            raise StoreError("No model profile is configured. Add one in the copilot settings (config.json).")
+            raise StoreError("No model is set up yet. Add one in Settings.")
         if profile.needs_key and not profile.has_key:
-            hint = "set %s before starting the server, or " % profile.api_key_env if profile.api_key_env else ""
-            raise StoreError("The model profile '%s' has no API key: %sadd the key in the copilot settings "
-                             "(FreeCAD panel or config.json)." % (profile.name, hint))
+            hint = (" (or set %s before starting CAD Copilot)" % profile.api_key_env) if profile.api_key_env else ""
+            raise StoreError("The model profile '%s' has no API key. Add the key in Settings%s."
+                             % (profile.name, hint))
         registry = self.registry_factory(list(settings.disabled_tools) + list(WEB_DISABLED_TOOLS))
-        system = build_system_prompt(self.freecad_version(), settings.custom_instructions, ENVIRONMENT_PROMPT)
+        system = build_system_prompt(self.freecad_version(), settings.custom_instructions,
+                                     DESKTOP_PROMPT if self.desktop else ENVIRONMENT_PROMPT)
         provider = self.provider_factory(profile)
         if rt.agent is None:
             ctx = self.in_project(rt, lambda: rt.ctx)
