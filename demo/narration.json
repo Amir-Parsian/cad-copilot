@@ -1,0 +1,52 @@
+[
+  {
+    "scene": "title",
+    "text": "Meet CAD Copilot: an AI assistant for mechanical design, with FreeCAD as its engine. Describe a part in plain English, and it builds real, editable CAD.",
+    "say": "Meet Cad Copilot: an AI assistant for mechanical design, with Free cad as its engine. Describe a part in plain English, and it builds real, editable cad."
+  },
+  {
+    "scene": "tour",
+    "text": "It's a desktop app: projects on the left, the conversation in the middle, and a live 3D view on the right. FreeCAD runs in the background; you never have to open it.",
+    "say": "It's a desktop app: projects on the left, the conversation in the middle, and a live three D view on the right. Free cad runs in the background; you never have to open it."
+  },
+  {
+    "scene": "build",
+    "text": "Let's ask for an enclosure: 90 by 60 by 35 millimetres, with 2.5 millimetre walls and rounded corners. The copilot works through real CAD tools: a box, then a fillet on the vertical edges it found by querying the topology, then a shell that opens the top. Each change is one undo step, and a failed feature is rolled back, so the model can try again. Finally, it checks its own work.",
+    "say": "Let's ask for an enclosure: ninety by sixty by thirty-five millimeters, with two and a half millimeter walls, and rounded corners. The copilot works through real cad tools: a box, then a fillet on the vertical edges it found by querying the topology, then a shell that opens the top. Each change is one undo step, and a failed feature is rolled back, so the model can try again. Finally, it checks its own work."
+  },
+  {
+    "scene": "standoffs",
+    "text": "Next, four PCB standoffs with M2.5 tapped holes. Hole sizes come from built-in ISO tables: clearance, tapped, counterbored and countersunk, from M1.6 up to M24. So the tap drill and the thread are right, without you looking anything up. From the top, you can see all four.",
+    "say": "Next, four P C B standoffs, with M two point five tapped holes. Hole sizes come from built-in ISO tables: clearance, tapped, counterbored and countersunk, from M one point six, up to M twenty-four. So the tap drill and the thread are right, without you looking anything up. From the top, you can see all four."
+  },
+  {
+    "scene": "selection",
+    "text": "You can also point at geometry. Click a face in the 3D view, and just say \"this face\". Here: a 12 millimetre hole for a cable gland, in the middle of the front wall.",
+    "say": "You can also point at geometry. Click a face in the three D view, and just say, this face. Here: a twelve millimeter hole for a cable gland, in the middle of the front wall."
+  },
+  {
+    "scene": "mass",
+    "text": "Assign a material, and ask engineering questions. Mass, centre of mass and inertia are computed from the real geometry, not guessed. In ABS, this enclosure weighs about 39 grams.",
+    "say": "Assign a material, and ask engineering questions. Mass, center of mass, and inertia, are computed from the real geometry, not guessed. In A.B.S., this enclosure weighs about thirty-nine grams."
+  },
+  {
+    "scene": "drawing",
+    "text": "Need a drawing for the shop? It lays out an A3 sheet with projected views and an isometric, adds dimensions, hole callouts and positions, and fills in the title block. The callouts come straight from the hole features: four M2.5 tapped holes, 6 deep, and the 12 millimetre through hole. Export as PDF, SVG or DXF.",
+    "say": "Need a drawing for the shop? It lays out an A3 sheet with projected views and an isometric, adds dimensions, hole callouts and positions, and fills in the title block. The callouts come straight from the hole features: four M two point five tapped holes, six deep, and the twelve millimeter through hole. Export it as P D F, S V G, or D X F."
+  },
+  {
+    "scene": "export",
+    "text": "And when it's ready to make: STEP for machining, STL for 3D printing, and a DXF of the rim for a laser-cut gasket. Every file lands in the project, ready to download, or download the whole model in the format you need.",
+    "say": "And when it's ready to make: STEP for machining, S T L for three D printing, and a D X F of the rim, for a laser-cut gasket. Every file lands in the project, ready to download. Or download the whole model, in the format you need."
+  },
+  {
+    "scene": "models",
+    "text": "Bring your own model: Claude, OpenAI, Gemini, OpenRouter, DeepSeek and more, or stay fully local with Ollama or LM Studio. You can even switch models in the middle of a conversation.",
+    "say": "Bring your own model: Claude, Open A I, Gemini, Open Router, Deep Seek, and more. Or stay fully local, with Oh-llama, or L M Studio. You can even switch models in the middle of a conversation."
+  },
+  {
+    "scene": "outro",
+    "text": "CAD Copilot also runs as a panel inside FreeCAD, and as an MCP server, so Claude Desktop, Claude Code or Cursor can use the same 50 CAD tools. It's open source, under the MIT license. Just describe the part, and CAD Copilot builds it.",
+    "say": "Cad Copilot also runs as a panel inside Free cad, and as an M C P server, so Claude Desktop, Claude Code, or Cursor, can use the same fifty cad tools. It's open source, under the M I T license. Just describe the part, and Cad Copilot builds it."
+  }
+]

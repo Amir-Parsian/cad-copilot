@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="card.css">
+<style>
+  .wrap { position: absolute; left: 140px; right: 140px; top: 96px; bottom: 80px; }
+  .brand { display: flex; align-items: center; gap: 22px; animation: rise .8s ease-out .1s both; }
+  .brand img { width: 76px; height: 76px; }
+  .brand span { font: 800 60px/1 "Inter Display", Inter, sans-serif; letter-spacing: -0.03em; }
+  .lead { font: 500 34px/1.35 Inter, sans-serif; color: #c9d6ff; margin: 26px 0 50px; animation: rise .8s ease-out .35s both; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+  .tile { border-radius: 16px; padding: 24px 26px 26px; background: rgba(255,255,255,.075);
+    border: 1px solid rgba(255,255,255,.14); animation: rise .7s ease-out both; }
+  .tile b { display: block; font: 700 28px/1.2 Inter, sans-serif; margin-bottom: 10px; }
+  .tile span { font: 400 21px/1.4 Inter, sans-serif; color: #c3cdea; }
+  .foot { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 26px;
+    animation: rise .8s ease-out 3.6s both; }
+  .code { font: 500 27px/1 "JetBrains Mono", monospace; font-variant-ligatures: none; color: #fff; background: rgba(0,0,0,.35);
+    border: 1px solid rgba(255,255,255,.18); padding: 19px 24px; border-radius: 12px; }
+  .code i { font-style: normal; color: #7fb0ff; }
+  .meta { font: 500 25px/1.45 Inter, sans-serif; color: #c9d6ff; }
+  .meta b { color: #fff; font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="grid"></div>
+  <div class="wrap">
+    <div class="brand"><img src="copilot.svg" alt=""><span>CAD Copilot</span></div>
+    <div class="lead">An AI CAD copilot with its own app, FreeCAD as the engine, and the model of your choice.</div>
+    <div class="tiles">
+      <div class="tile" style="animation-delay:.7s"><b>50 CAD tools</b><span>Sketch, pad, pocket, revolve, loft, sweep, fillet, shell, patterns, booleans</span></div>
+      <div class="tile" style="animation-delay:.9s"><b>Standard holes</b><span>Clearance, tapped, counterbored and countersunk, M1.6 to M24 (ISO)</span></div>
+      <div class="tile" style="animation-delay:1.1s"><b>Materials and mass</b><span>Metals, plastics and woods; mass, centre of mass, inertia</span></div>
+      <div class="tile" style="animation-delay:1.3s"><b>Assemblies</b><span>Parts, joints, collision and clearance checks, bill of materials</span></div>
+      <div class="tile" style="animation-delay:1.5s"><b>Drawings</b><span>Dimensioned ISO sheets with hole callouts: PDF, SVG, DXF</span></div>
+      <div class="tile" style="animation-delay:1.7s"><b>Files</b><span>STEP, IGES, BREP, STL, OBJ, 3MF; DXF and SVG for cutting</span></div>
+      <div class="tile" style="animation-delay:1.9s"><b>Any model</b><span>Claude, OpenAI, Gemini, OpenRouter, DeepSeek; Ollama and LM Studio</span></div>
+      <div class="tile" style="animation-delay:2.1s"><b>Safe by design</b><span>One undo step per change; failed features roll back</span></div>
+      <div class="tile" style="animation-delay:2.4s"><b>Inside FreeCAD</b><span>The same copilot as a chat panel in FreeCAD itself</span></div>
+      <div class="tile" style="animation-delay:2.6s"><b>MCP server</b><span>The tools in Claude Desktop, Claude Code, Cursor and more</span></div>
+      <div class="tile" style="animation-delay:2.8s"><b>Benchmark</b><span>33 CAD tasks with geometric checks, to compare models</span></div>
+      <div class="tile" style="animation-delay:3.0s"><b>No extra installs</b><span>Python standard library only; runs in FreeCAD's own Python</span></div>
+    </div>
+    <div class="foot">
+      <div class="code"><i>$</i> pip install git+https://github.com/Amir-Parsian/cad-copilot</div>
+      <div class="meta"><b>Open source</b> · MIT license<br>github.com/Amir-Parsian/cad-copilot</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

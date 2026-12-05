@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="card.css">
+<style>
+  .left { position: absolute; left: 150px; top: 0; bottom: 0; width: 820px; display: flex; flex-direction: column;
+    justify-content: center; }
+  .logo { width: 128px; height: 128px; animation: pop 0.9s cubic-bezier(.2,.9,.3,1.2) 0.15s both; }
+  h1 { font: 800 118px/1 "Inter Display", Inter, sans-serif; letter-spacing: -0.035em; margin: 34px 0 0;
+    animation: rise 0.9s ease-out 0.45s both; }
+  .tagline { font: 500 42px/1.3 Inter, sans-serif; color: #c9d6ff; margin-top: 26px;
+    animation: rise 0.9s ease-out 0.8s both; }
+  .chips { display: flex; gap: 14px; margin-top: 44px; animation: rise 0.9s ease-out 1.15s both; }
+  .chip { font: 600 24px/1 Inter, sans-serif; color: #e8eeff; padding: 13px 20px; border-radius: 999px;
+    background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.16); }
+  .hero { position: absolute; right: 140px; top: 120px; width: 680px; height: 608px; border-radius: 22px;
+    overflow: hidden; background: linear-gradient(#eef1f6, #dde4ef); box-shadow: 0 40px 90px rgba(0,0,0,.45);
+    animation: slide 1.1s cubic-bezier(.2,.8,.2,1) 1.4s both; }
+  .hero img { width: 100%; height: 100%; object-fit: contain; }
+  .sheet { position: absolute; right: 560px; top: 690px; width: 470px; border-radius: 12px; background: #fff;
+    padding: 8px; box-shadow: 0 30px 70px rgba(0,0,0,.5); transform: rotate(-4deg);
+    animation: sheet 1.1s cubic-bezier(.2,.8,.2,1) 2.3s both; }
+  .sheet img { display: block; width: 100%; }
+  @keyframes pop { from { opacity: 0; transform: scale(.6) rotate(-8deg); } to { opacity: 1; transform: none; } }
+  @keyframes slide { from { opacity: 0; transform: translateX(80px) scale(.97); } to { opacity: 1; transform: none; } }
+  @keyframes sheet { from { opacity: 0; transform: translateY(60px) rotate(-4deg); } to { opacity: 1; transform: rotate(-4deg); } }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="grid"></div>
+  <div class="hero"><img src="hero.png" alt=""></div>
+  <div class="sheet"><img src="drawing.png" alt=""></div>
+  <div class="left">
+    <img class="logo" src="copilot.svg" alt="">
+    <h1>CAD Copilot</h1>
+    <div class="tagline">Describe a part in plain English.<br>Get real, editable CAD.</div>
+    <div class="chips"><span class="chip">AI copilot</span><span class="chip">FreeCAD engine</span><span class="chip">Any model</span></div>
+  </div>
+</div>
+</body>
+</html>

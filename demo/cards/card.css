@@ -1,0 +1,13 @@
+html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; }
+.stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; color: #fff;
+  background: radial-gradient(1200px 800px at 25% 30%, #1f3b7a 0%, #12224a 45%, #0a1330 100%); }
+/* faint isometric grid */
+.grid { position: absolute; inset: -200px; opacity: .085;
+  background-image:
+    repeating-linear-gradient(30deg, #fff 0 1px, transparent 1px 64px),
+    repeating-linear-gradient(150deg, #fff 0 1px, transparent 1px 64px),
+    repeating-linear-gradient(90deg, #fff 0 1px, transparent 1px 64px);
+  animation: drift 20s linear both; }
+@keyframes drift { from { transform: translate(0, 0); } to { transform: translate(-74px, -42px); } }
+@keyframes rise { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
