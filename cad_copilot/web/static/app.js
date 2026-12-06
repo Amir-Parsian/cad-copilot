@@ -32,6 +32,8 @@
     usageText: "",
     viewer: null,
     mesh: { pid: null, etag: null, loading: false, again: null, timer: 0 },
+    // the design tree of the open project; ``toggled``: per project, nodes opened or closed by hand
+    tree: { pid: null, etag: null, data: null, error: "", loading: false, again: false, toggled: new Map(), hidden: false },
   };
 
   const els = {
@@ -74,6 +76,7 @@
     setupBanner: $("#setup-banner"),
     quit: $("#quit-app"),
     overlay: $("#overlay"),
+    tree: h("div", { id: "design-tree", class: "design-tree" }),  // moves with the open project in the sidebar
   };
 
   // ------------------------------------------------------------------
@@ -508,7 +511,7 @@
         setStatus(state.usageText);
         if (ev.files) renderFiles(ev.files);
         loadProjects();
-        refreshMesh("turn");
+        refreshModel("turn");
         break;
       default:
         break;
@@ -560,7 +563,7 @@
     try {
       const { undone } = await api("POST", projectUrl(state.project.id, "/undo"));
       addEntry({ kind: "notice", text: undone ? `Undid ${undone} change(s) from the last turn.` : "Nothing to undo." });
-      if (undone) refreshMesh("undo");
+      if (undone) refreshModel("undo");
     } catch (err) {
       toast(err.message, "error");
     }
@@ -664,7 +667,7 @@
         if (res.import_error) {
           toast(`${res.file} was uploaded but could not be added to the model: ${res.import_error}`, "error", 10000);
         } else if (res.imported) {
-          if (state.project && state.project.id === pid) refreshMesh("upload");
+          if (state.project && state.project.id === pid) refreshModel("upload");
           const n = res.imported.count;
           toast(`Added ${res.file} to the model (${n} object${n === 1 ? "" : "s"}).`, "ok");
         } else {
@@ -687,7 +690,7 @@
       if (res.import_error) toast(`Could not add ${name} to the model: ${res.import_error}`, "error", 10000);
       else {
         toast(`Added ${name} to the model (${res.imported.count} object${res.imported.count === 1 ? "" : "s"}).`, "ok");
-        refreshMesh("upload");
+        refreshModel("upload");
       }
       renderFiles(res.files);
       refreshMeta(pid);
@@ -784,14 +787,25 @@
   // projects
   // ------------------------------------------------------------------
   function renderProjects() {
+    // the tree moves into the new list as it is; keep the keyboard focus in it
+    const focused = els.tree.contains(document.activeElement) ? document.activeElement : null;
     els.projectList.textContent = "";
     for (const p of state.projects) {
       const current = state.project && state.project.id === p.id;
-      els.projectList.append(h("li", {},
+      const li = h("li", { class: current ? "current" : null },
         h("a", { href: `#/p/${p.id}`, "aria-current": current ? "page" : null, title: p.description || p.name },
           document.createTextNode(p.name),
-          p.busy ? h("span", { class: "busy-dot", title: "The copilot is working", text: "●" }) : null)));
+          p.busy ? h("span", { class: "busy-dot", title: "The copilot is working", text: "●" }) : null));
+      if (current) {
+        const open = !state.tree.hidden;
+        li.append(h("button", { type: "button", class: "tree-toggle", "aria-controls": "design-tree",
+          "aria-expanded": String(open), title: open ? "Hide the design tree" : "Show the design tree",
+          "aria-label": "Design tree", onclick: () => setTreeHidden(open) }, svgIcon(CHEVRON)));
+        if (open) li.append(els.tree);
+      }
+      els.projectList.append(li);
     }
+    if (focused && els.tree.isConnected) focused.focus({ preventScroll: true });
   }
 
   async function loadProjects() {
@@ -847,6 +861,7 @@
     closeStream();
     resetViewer();
     state.project = null;
+    resetTree();
     els.project.hidden = true;
     els.empty.hidden = false;
     document.title = "CAD Copilot";
@@ -868,7 +883,7 @@
     }
     const switched = !state.project || state.project.id !== pid;
     state.project = p;
-    if (switched) resetViewer(true);
+    if (switched) { resetViewer(true); resetTree(); }
     if (location.hash !== `#/p/${pid}`) history.replaceState(null, "", `#/p/${pid}`);
     els.empty.hidden = true;
     els.project.hidden = false;
@@ -888,7 +903,7 @@
     setBusy(false);
     renderProjects();
     if (p.turn) listen(pid, p.turn.id);
-    refreshMesh(switched ? "open" : "reload");
+    refreshModel(switched ? "open" : "reload");
     els.input.focus({ preventScroll: true });
   }
 
@@ -962,7 +977,7 @@
         clearTranscript();
         showHints();
         setStatus("");
-        refreshMesh("reset");
+        refreshModel("reset");
       } catch (err) { toast(err.message, "error"); }
     } else if (action === "delete") {
       if (!confirm(`Delete the project "${p.name}" with its model, files and conversation? This cannot be undone.`)) return;
@@ -1046,6 +1061,7 @@
       m.etag = res.headers.get("ETag");
       v.load(data, { highlightChanges: same && reason !== "open" && reason !== "reload" });
       renderObjectsMenu();
+      renderTree();  // which nodes are shown in the 3D view (their eye buttons)
     } catch (err) {
       if (state.project && state.project.id === pid && !m.etag) v.showMessage(`The model could not be shown: ${err.message}`);
       else toast(`The 3D view could not be updated: ${err.message}`, "error");
@@ -1061,7 +1077,7 @@
     if (v && name === "set_view") v.setView(args.view || "fit", args.fit !== false);
     if (v && name === "capture_view" && args.keep_view && args.view && args.view !== "current") v.setView(args.view);
     clearTimeout(state.mesh.timer);
-    state.mesh.timer = setTimeout(() => refreshMesh("live"), 300);
+    state.mesh.timer = setTimeout(() => refreshModel("live"), 300);
   }
 
   function describeSelection(items) {
@@ -1081,6 +1097,10 @@
           onclick: () => state.viewer.deselectObject(s.object) })));
     }
     els.selection.hidden = !items.length;
+    const picked = new Set(items.map((s) => s.object));
+    for (const item of els.tree.querySelectorAll("[role=treeitem]")) {
+      item.setAttribute("aria-selected", String(picked.has(item.dataset.name)));
+    }
   }
 
   function renderObjectsMenu() {
@@ -1094,7 +1114,7 @@
     for (const o of list) {
       const box = h("input", { type: "checkbox" });
       box.checked = o.visible;
-      box.addEventListener("change", () => state.viewer.setVisible(o.name, box.checked));
+      box.addEventListener("change", () => { state.viewer.setVisible(o.name, box.checked); renderTree(); });
       const swatch = h("span", { class: "swatch" });
       swatch.style.background = `rgb(${o.color.map((c) => Math.round(c * 255)).join(",")})`;
       menu.append(h("label", { title: o.name }, box, swatch, h("span", { class: "oname", text: o.label })));
@@ -1131,6 +1151,255 @@
     });
     els.objectsMenu.addEventListener("click", (e) => e.stopPropagation());
     els.selectionClear.addEventListener("click", () => { if (state.viewer) state.viewer.clearSelection(); });
+  }
+
+  /** The 3D view and the design tree follow the model. */
+  function refreshModel(reason) {
+    refreshTree();
+    refreshMesh(reason);
+  }
+
+  // ------------------------------------------------------------------
+  // design tree: the open project's objects in the sidebar, nested as in FreeCAD's model tree
+  // (a Body holds its features, a Pad its sketch, a Cut its base and tool). Clicking a node selects
+  // the whole object for the next message, the way picking a face in the 3D view does.
+  // ------------------------------------------------------------------
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const CHEVRON = '<path d="M6 3.5 10.5 8 6 12.5"/>';
+  const EYE = '<path d="M1.5 8S3.9 3.6 8 3.6 14.5 8 14.5 8 12.1 12.4 8 12.4 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>';
+  const EYE_OFF = `${EYE}<path d="M2.6 13.4 13.4 2.6"/>`;
+  const CUBE = '<path d="M8 1.8 14 5v6l-6 3.2L2 11V5z"/><path d="M2 5l6 3.2L14 5M8 8.2v6"/>';
+  // one per icon name from cad_copilot/scene/tree.py; constant markup, 16 x 16
+  const TREE_ICONS = {
+    body: CUBE,
+    part: '<path d="M1.8 8.2h5.4v5.9H1.8zM8.8 8.2h5.4v5.9H8.8zM5.3 2h5.4v6.2H5.3z"/>',
+    folder: '<path d="M1.8 4.3c0-.6.4-1 1-1h3.3l1.6 1.6h5.5c.6 0 1 .4 1 1v6.8c0 .6-.4 1-1 1H2.8c-.6 0-1-.4-1-1z"/>',
+    sketch: '<path d="M2 12.2 5.6 5l3.6 4.3 4.7-6.8"/><path d="M2 14.3h12"/>',
+    add: '<path d="M2.5 9.6h11v4.6h-11zM8 7.4V1.8M5.6 4.2 8 1.8l2.4 2.4"/>',
+    cut: '<path d="M1.8 4h4.1v3.8h4.2V4h4.1v10.1H1.8z"/>',
+    boolean: '<circle cx="6" cy="8" r="4.2"/><circle cx="10" cy="8" r="4.2"/>',
+    dressup: '<path d="M2.5 14V9a6.5 6.5 0 0 1 6.5-6.5h5"/><path d="M6.2 14v-3.7a4 4 0 0 1 4-4H14" opacity=".5"/>',
+    pattern: '<path d="M2.3 2.3h4.4v4.4H2.3zM9.3 2.3h4.4v4.4H9.3zM2.3 9.3h4.4v4.4H2.3zM9.3 9.3h4.4v4.4H9.3z"/>',
+    primitive: CUBE,
+    solid: `<path class="fill" d="M8 1.8 14 5v6l-6 3.2L2 11V5z"/>${CUBE}`,
+    mesh: '<path d="M8 1.8 14.2 13.6H1.8zM4.9 7.7h6.2M8 13.6 4.9 7.7M8 13.6l3.1-5.9"/>',
+    link: '<path d="M6.6 9.4 9.4 6.6M7.2 4.5l1.3-1.3a2.7 2.7 0 0 1 3.8 3.8L11 8.3M8.8 11.5l-1.3 1.3a2.7 2.7 0 0 1-3.8-3.8L5 7.7"/>',
+    drawing: '<path d="M3.5 1.8h6l3 3v9.4h-9z"/><path d="M9.5 1.8v3h3M5.6 8.4h4.8M5.6 11h4.8"/>',
+    sheet: '<path d="M2 3h12v10H2zM2 6.4h12M2 9.7h12M6 3v10M10 3v10"/>',
+    datum: '<path d="M4.6 3.8h9.6l-2.8 8.4H1.8z"/>',
+    joint: '<circle cx="4.6" cy="11.4" r="2.4"/><circle cx="11.4" cy="4.6" r="2.4"/><path d="M6.3 9.7l3.4-3.4"/>',
+    object: '<circle cx="8" cy="8" r="3.2"/>',
+  };
+
+  function svgIcon(markup, cls = "") {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    if (cls) svg.setAttribute("class", cls);
+    svg.innerHTML = markup; // constants above, never model data
+    return svg;
+  }
+
+  function resetTree() {
+    Object.assign(state.tree, { pid: null, etag: null, data: null, error: "" });
+    renderTree();
+  }
+
+  function setTreeHidden(hidden) {
+    state.tree.hidden = hidden;
+    try { localStorage.setItem("cad-copilot.tree-hidden", hidden ? "1" : ""); } catch (_) { /* private mode */ }
+    renderProjects();
+  }
+
+  /** Fetch the design tree when it changed (the server answers 304 otherwise). */
+  async function refreshTree() {
+    const t = state.tree;
+    if (!state.project) return;
+    const pid = state.project.id;
+    if (t.loading) { t.again = true; return; }
+    t.loading = true;
+    try {
+      const headers = {};
+      if (t.etag && t.pid === pid) headers["If-None-Match"] = t.etag;
+      const res = await fetch(projectUrl(pid, "/tree"), { headers, cache: "no-store" });
+      if (!state.project || state.project.id !== pid || res.status === 304) return;
+      let data = null;
+      if ((res.headers.get("Content-Type") || "").includes("json")) data = await res.json();
+      if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
+      if (!state.project || state.project.id !== pid) return;
+      Object.assign(t, { pid, etag: res.headers.get("ETag"), data, error: "" });
+      pruneSelection();
+      renderTree();
+    } catch (err) {
+      // keep showing the last tree; say so only when there is none yet
+      if (state.project && state.project.id === pid && t.pid !== pid) { t.error = err.message; renderTree(); }
+    } finally {
+      t.loading = false;
+      if (t.again) { t.again = false; refreshTree(); }
+    }
+  }
+
+  function walkTree(fn) {
+    const walk = (list) => { for (const n of list) { fn(n); walk(n.children || []); } };
+    walk((state.tree.data && state.tree.data.objects) || []);
+  }
+
+  function treeNode(name) {
+    let found = null;
+    walkTree((n) => { if (!found && n.name === name) found = n; });
+    return found;
+  }
+
+  /** Objects picked in the tree stay selected while they exist; drop the ones that were deleted. */
+  function pruneSelection() {
+    const v = state.viewer;
+    if (!v || !state.tree.data) return;
+    const names = new Set(v.list().map((o) => o.name));
+    walkTree((n) => names.add(n.name));
+    for (const s of v.selection()) if (!names.has(s.object)) v.deselectObject(s.object);
+  }
+
+  function treeExpanded(node) {
+    const toggled = state.tree.toggled.get(state.tree.pid);
+    return !!node.group !== !!(toggled && toggled.has(node.name)); // containers start open, features closed
+  }
+
+  function renderTree() {
+    const box = els.tree;
+    const focused = box.contains(document.activeElement) ? document.activeElement.closest("[role=treeitem]") : null;
+    const focusName = focused ? focused.dataset.name : null;
+    box.textContent = "";
+    const t = state.tree;
+    if (!state.project) return;
+    if (t.pid !== state.project.id || !t.data || !t.data.objects.length) {
+      const text = t.pid === state.project.id ? "No objects yet."
+        : t.error ? `The design tree could not be loaded: ${t.error}` : "Loading…";
+      box.append(h("p", { class: "tree-note muted small", text }));
+      return;
+    }
+    const v = state.viewer;
+    const shown = new Map(v ? v.list().map((o) => [o.name, o.visible]) : []);
+    const picked = new Set(v ? v.selection().map((s) => s.object) : []);
+    const tree = h("ul", { class: "tree", role: "tree", "aria-label": `Design tree of ${state.project.name}`,
+      "aria-multiselectable": "true" });
+    const build = (nodes, parent, depth) => {
+      for (const n of nodes) {
+        const kids = n.children || [];
+        const open = kids.length > 0 && treeExpanded(n);
+        const notes = [n.visible ? "" : "hidden", n.error ? "has an error" : ""].filter(Boolean);
+        const row = h("div", { class: `tree-row${n.visible ? "" : " off"}${n.error ? " error" : ""}`,
+          title: `${n.label}${n.label !== n.name ? ` (${n.name})` : ""} · ${n.type}${notes.length ? ` · ${notes.join(", ")}` : ""}` },
+        kids.length ? svgIcon(CHEVRON, "twisty") : h("span", { class: "twisty" }),
+        svgIcon(TREE_ICONS[n.icon] || TREE_ICONS.object, `ticon ti-${n.icon in TREE_ICONS ? n.icon : "object"}`),
+        h("span", { class: "tlabel", text: n.label }),
+        n.error ? h("span", { class: "tbadge", text: "!" }) : null);
+        row.style.paddingLeft = `${2 + depth * 14}px`;
+        if (shown.has(n.name)) {
+          const on = shown.get(n.name);
+          row.append(h("button", { type: "button", class: "teye", tabindex: "-1", "aria-pressed": String(on),
+            title: on ? "Hide in the 3D view (the model does not change)" : "Show in the 3D view",
+            "aria-label": `Show ${n.label} in the 3D view` }, svgIcon(on ? EYE : EYE_OFF)));
+        }
+        const item = h("li", { role: "treeitem", tabindex: "-1", "data-name": n.name, "aria-level": String(depth + 1),
+          "aria-expanded": kids.length ? String(open) : null, "aria-selected": String(picked.has(n.name)) }, row);
+        if (open) {
+          const group = h("ul", { role: "group" });
+          build(kids, group, depth + 1);
+          item.append(group);
+        }
+        parent.append(item);
+      }
+    };
+    build(t.data.objects, tree, 0);
+    box.append(tree);
+    // one item takes part in the Tab order: the focused one, else the first selected, else the first
+    const items = [...tree.querySelectorAll("[role=treeitem]")];
+    const target = items.find((x) => x.dataset.name === focusName)
+      || items.find((x) => x.getAttribute("aria-selected") === "true") || items[0];
+    target.tabIndex = 0;
+    if (focused) target.focus({ preventScroll: true });
+  }
+
+  function toggleTreeNode(name) {
+    const t = state.tree;
+    let toggled = t.toggled.get(t.pid);
+    if (!toggled) t.toggled.set(t.pid, (toggled = new Set()));
+    if (!toggled.delete(name)) toggled.add(name);
+    renderTree();
+  }
+
+  function treeSelect(name, additive) {
+    if (!state.viewer) return;
+    const n = treeNode(name);
+    state.viewer.selectObject(name, n ? n.label : name, additive);
+  }
+
+  function toggleTreeEye(name) {
+    const v = state.viewer;
+    const o = v && v.list().find((x) => x.name === name);
+    if (!o) return;
+    v.setVisible(name, !o.visible);
+    renderTree();
+  }
+
+  function focusTreeItem(item) {
+    for (const x of els.tree.querySelectorAll('[role=treeitem][tabindex="0"]')) x.tabIndex = -1;
+    item.tabIndex = 0;
+    item.focus();
+    item.scrollIntoView({ block: "nearest" });
+  }
+
+  /** Keys of the WAI-ARIA tree pattern; Enter or Space selects (with Shift or Ctrl: adds). */
+  function treeKey(e) {
+    const item = e.target.closest("[role=treeitem]");
+    if (!item || e.altKey) return;
+    const items = [...els.tree.querySelectorAll("[role=treeitem]")]; // closed nodes' children are not rendered
+    const i = items.indexOf(item);
+    const name = item.dataset.name;
+    const expanded = item.getAttribute("aria-expanded");
+    let next = null;
+    switch (e.key) {
+      case "ArrowDown": next = items[i + 1]; break;
+      case "ArrowUp": next = items[i - 1]; break;
+      case "Home": next = items[0]; break;
+      case "End": next = items[items.length - 1]; break;
+      case "ArrowRight":
+        if (expanded === "false") { e.preventDefault(); toggleTreeNode(name); return; }
+        if (expanded === "true") next = items[i + 1];
+        break;
+      case "ArrowLeft":
+        if (expanded === "true") { e.preventDefault(); toggleTreeNode(name); return; }
+        next = item.parentElement.closest("[role=treeitem]");
+        break;
+      case "Enter":
+      case " ":
+        e.preventDefault();
+        treeSelect(name, e.shiftKey || e.ctrlKey || e.metaKey);
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    if (next) focusTreeItem(next);
+  }
+
+  function wireTree() {
+    try { state.tree.hidden = localStorage.getItem("cad-copilot.tree-hidden") === "1"; } catch (_) { /* ignore */ }
+    els.tree.addEventListener("click", (e) => {
+      const item = e.target.closest("[role=treeitem]");
+      if (!item) return;
+      const name = item.dataset.name;
+      if (e.target.closest(".teye")) toggleTreeEye(name);
+      else if (e.target.closest(".twisty") && item.hasAttribute("aria-expanded")) toggleTreeNode(name);
+      else treeSelect(name, e.shiftKey || e.ctrlKey || e.metaKey);
+    });
+    els.tree.addEventListener("keydown", treeKey);
+    // pointing at a node lights its object up in the 3D view
+    els.tree.addEventListener("mouseover", (e) => {
+      const item = e.target.closest("[role=treeitem]");
+      if (state.viewer) state.viewer.hoverObject(item ? item.dataset.name : null);
+    });
+    els.tree.addEventListener("mouseleave", () => { if (state.viewer) state.viewer.hoverObject(null); });
   }
 
   // ------------------------------------------------------------------
@@ -1272,6 +1541,7 @@
   async function init() {
     wire();
     wireViewer();
+    wireTree();
     createViewer();
     try {
       const [info, profiles] = await Promise.all([api("GET", "/api/info"), api("GET", "/api/profiles")]);

@@ -95,6 +95,60 @@ a.btn { text-decoration: none; display: inline-block; }
 .project-list a:hover { background: var(--sunken); }
 .project-list a[aria-current="page"] { background: var(--accent-soft); font-weight: 600; }
 .project-list .busy-dot { color: var(--accent); margin-left: 4px; }
+.project-list li.current { position: relative; }
+.project-list li.current > a { padding-right: 34px; }
+
+/* design tree of the open project, under its name ---------------------- */
+.tree-toggle {
+  position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 5px;
+  background: transparent; color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.tree-toggle:hover { color: var(--text); background: var(--sunken); }
+.tree-toggle svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; transition: transform 0.12s; }
+.tree-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.design-tree { margin: 2px 0 6px 10px; padding-left: 2px; border-left: 1px solid var(--border); }
+.tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+.tree-note { margin: 4px 8px; }
+[role="treeitem"] { outline: none; }
+.tree-row {
+  display: flex; align-items: center; gap: 5px; min-height: 26px; padding-right: 4px; border-radius: 5px;
+  font-size: 13px; cursor: pointer; user-select: none; -webkit-user-select: none;
+}
+.tree-row:hover { background: var(--sunken); }
+[role="treeitem"][aria-selected="true"] > .tree-row { background: rgba(40, 184, 61, 0.16); }  /* the 3D view's selection green */
+[role="treeitem"]:focus-visible > .tree-row { box-shadow: inset 0 0 0 2px var(--accent); }
+.tree-row .twisty { width: 12px; height: 12px; flex: none; fill: none; stroke: var(--muted); stroke-width: 1.8; transition: transform 0.12s; }
+[role="treeitem"][aria-expanded="true"] > .tree-row .twisty { transform: rotate(90deg); }
+.ticon {
+  width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.3;
+  stroke-linejoin: round; stroke-linecap: round;
+}
+.ticon .fill { fill: currentColor; fill-opacity: 0.2; stroke: none; }
+.tlabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-row.off .tlabel, .tree-row.off .ticon { opacity: 0.5; }  /* hidden in the model, as FreeCAD greys it */
+.tree-row.error .tlabel { color: var(--danger); }
+.tbadge {
+  flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--danger); color: var(--panel);
+  font-size: 10px; font-weight: 700; line-height: 14px; text-align: center;
+}
+.teye {
+  flex: none; display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: transparent;
+  color: var(--muted); cursor: pointer; visibility: hidden;
+}
+.teye svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+.teye:hover { color: var(--text); background: var(--panel); }
+.tree-row:hover .teye, [role="treeitem"]:focus > .tree-row .teye, .teye[aria-pressed="false"] { visibility: visible; }
+.ti-body, .ti-cut { color: #3d7fe0; }
+.ti-part, .ti-folder { color: #c98a1e; }
+.ti-sketch { color: #d9534a; }
+.ti-add, .ti-primitive { color: #c9a114; }
+.ti-boolean { color: #2a9fb8; }
+.ti-dressup { color: #2c9f82; }
+.ti-pattern, .ti-joint { color: #8a63d2; }
+.ti-solid, .ti-object, .ti-datum { color: var(--muted); }
+.ti-mesh, .ti-sheet { color: #3a9a5b; }
+.ti-link { color: #2a9fb8; }
+.ti-drawing { color: var(--drawing); }
 #server-info { margin: 0; padding: 0 4px; }
 .sidebar-foot { display: flex; flex-direction: column; gap: 8px; }
 
@@ -344,7 +398,9 @@ dialog.settings-dialog[open] { display: flex; }
 }
 @media (max-width: 720px) {
   .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: 30vh; }
+  /* room for the project list and the open project's design tree, which scroll inside */
+  .sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: 45vh; }
+  .sidebar nav { min-height: 120px; }
   .project-head { flex-wrap: wrap; }
 }
 

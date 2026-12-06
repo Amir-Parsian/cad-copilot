@@ -68,6 +68,11 @@ installing anything else.
   copilot to change them, and download the changed model as STEP, STL, FCStd and more. The 3D view
   follows every change, and you can pick faces and edges there to tell the copilot what "these edges"
   are.
+- **Design tree.** Under the open project's name, the sidebar shows the model's features the way
+  FreeCAD's model tree does (a Body with its Pads and Pockets, each with its sketch; a Cut with the
+  shapes it was made from) and follows every change. Click an object to select it for your next
+  message ("make this sketch 5 mm wider"), point at it to light it up in the 3D view, and hide it in
+  the view with the eye button.
 - **Also a FreeCAD add-on and a web server.** The same copilot docks as a chat panel inside FreeCAD,
   and the app's interface can be served to browsers from a server.
 - **Benchmark.** 33 CAD tasks with geometric checks show which models actually build correct parts, and

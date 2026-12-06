@@ -20,6 +20,7 @@ from cad_copilot.llm.base import Provider
 from cad_copilot.llm.http import CancelledError
 from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall, ToolResult
 from cad_copilot.scene.model import Scene, SceneObject
+from cad_copilot.scene.tree import design_tree
 from cad_copilot.tools import ToolContext, ToolError, ToolRegistry, build_registry
 from cad_copilot.tools.io_tools import resolve_path
 from cad_copilot.tools.registry import string
@@ -133,6 +134,16 @@ class FakeBackend:
             o.edge_verts.extend([0] * 13)
             scene.objects.append(o)
         return scene
+
+    def tree(self, ctx):
+        """Every object at the top level; a tool's object holds the upload before it (a stand-in for a feature)."""
+        self.record()
+        doc = SimpleNamespace(Objects=[])
+        for name in self.docs[self.active]["objects"]:
+            base = doc.Objects[-1] if name.startswith("tool:") and doc.Objects else None
+            doc.Objects.append(SimpleNamespace(Name=name, Label=name.upper(), TypeId="Part::Feature", Visibility=True,
+                                               State=[], InList=[], Base=base, Shape="a shape"))
+        return design_tree(doc)
 
     def check_selection(self, ctx, items):
         self.record()
@@ -717,6 +728,34 @@ def test_mesh_endpoint_etag_gzip_and_updates(web):
     assert c.request("GET", "/api/projects/%s/mesh" % pid, headers={"If-None-Match": etag})[0] == 304
     assert web.backend.threads == {"cad-copilot-freecad"}
     assert c.request("GET", "/api/projects/zzzzzzzzzzzz/mesh")[0] == 404
+
+
+def test_tree_endpoint_etag_and_updates(web):
+    c = web.client
+    pid = new_project(c)
+    status, headers, raw = c.request("GET", "/api/projects/%s/tree" % pid)
+    data = json.loads(raw)
+    assert status == 200 and data["objects"] == [] and data["count"] == 0
+    assert headers["ETag"] == '"%s"' % data["key"] and headers["Cache-Control"] == "no-cache"
+    c.upload(pid, "bracket.step", b"STEP")
+    status, data = c.json("GET", "/api/projects/%s/tree" % pid)
+    assert status == 200 and [(n["name"], n["label"], n["icon"], n["visible"]) for n in data["objects"]] == \
+        [("bracket.step", "BRACKET.STEP", "solid", True)]
+    etag = '"%s"' % data["key"]
+    status, headers, raw = c.request("GET", "/api/projects/%s/tree" % pid, headers={"If-None-Match": etag})
+    assert status == 304 and raw == b"" and headers["ETag"] == etag
+    # a turn that adds a feature: it holds the upload it was made from
+    web.provider.script = [[ToolCall("t1", "add_object", {"name": "rib"})], "done"]
+    c.chat(pid, "add a rib")
+    status, data = c.json("GET", "/api/projects/%s/tree" % pid)
+    assert '"%s"' % data["key"] != etag and data["count"] == 2
+    assert [n["name"] for n in data["objects"]] == ["tool:rib"]
+    assert [n["name"] for n in data["objects"][0]["children"]] == ["bracket.step"]
+    # undo brings the first tree back
+    c.json("POST", "/api/projects/%s/undo" % pid)
+    assert c.request("GET", "/api/projects/%s/tree" % pid, headers={"If-None-Match": etag})[0] == 304
+    assert web.backend.threads == {"cad-copilot-freecad"}
+    assert c.request("GET", "/api/projects/zzzzzzzzzzzz/tree")[0] == 404
 
 
 def test_chat_with_selection_and_camera(web):

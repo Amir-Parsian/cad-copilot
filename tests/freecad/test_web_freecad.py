@@ -271,6 +271,56 @@ def test_mesh_selection_and_fillet_of_picked_edges(web, plate_step):
     assert svc.mesh(pid).etag != changed.etag
 
 
+def test_design_tree_follows_the_model(web, plate_step):
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Plate")["id"]
+    assert svc.tree(pid)["objects"] == []
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    first = svc.tree(pid)
+    assert [(n["label"], n["icon"], n["type"]) for n in first["objects"]] == [(base, "solid", "Part::Feature")]
+
+    provider.script = [
+        [ToolCall("a", "create_primitive",
+                  {"kind": "cylinder", "radius": 5, "height": 10, "position": [20, 15, 0], "label": "Hole"})],
+        [ToolCall("b", "boolean", {"operation": "cut", "base": base, "tools": ["Hole"], "label": "Plate with hole"})],
+        [ToolCall("c", "fillet", {"object": "Plate with hole", "radius": 1, "edges": ["Edge1"], "label": "Rounded"})],
+        "Done.",
+    ]
+    events = chat(svc, worker, pid, "Drill a hole and round an edge")
+    assert [e["state"] for e in events if e["kind"] == "tool_end"] == ["ok", "ok", "ok"]
+    tree = svc.tree(pid)
+    assert tree["key"] != first["key"] and tree["count"] == 4
+
+    def outline(nodes, depth=0):
+        out = []
+        for n in nodes:
+            out.append("%s%s [%s]%s" % ("  " * depth, n["label"], n["icon"], "" if n["visible"] else " hidden"))
+            out.extend(outline(n.get("children", []), depth + 1))
+        return out
+
+    # as in FreeCAD's model tree: each feature holds the shapes it was made from, which are hidden
+    assert outline(tree["objects"]) == [
+        "Rounded [dressup]",
+        "  Plate with hole [cut] hidden",
+        "    plate [solid] hidden",
+        "    Hole [primitive] hidden",
+    ]
+    assert svc.tree(pid)["key"] == tree["key"]
+
+    # a node picked in the tree reaches the copilot as a whole object, even one the 3D view does not show
+    hole = tree["objects"][0]["children"][0]["children"][1]["name"]
+    assert hole not in [o["name"] for o in json.loads(svc.mesh(pid).body)["objects"]]
+    provider.script = ["It is the 10 mm cylinder that was cut out."]
+    turn = svc.turn(pid, svc.start_turn(pid, "what is this?", [{"object": hole, "elements": []}]))
+    worker.run(until=lambda: turn.done)
+    assert 'User selection: %s "Hole"' % hole in provider.requests[-1][-1].content[0].text
+
+    assert svc.undo_turn(pid) == 0  # the question changed nothing
+    provider.script = [[ToolCall("d", "delete_objects", {"objects": ["Rounded"]})], "Deleted."]
+    chat(svc, worker, pid, "remove the fillet")
+    assert [n["label"] for n in svc.tree(pid)["objects"]] == ["Plate with hole"]
+
+
 def test_assembly_download_keeps_every_part_in_place(web, plate_step, tmp_path, App):
     import Import
     import Mesh

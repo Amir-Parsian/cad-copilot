@@ -24,6 +24,8 @@ JSON API (all paths under ``/api``)::
                                            X-Omitted-Meshes lists meshes a CAD format cannot hold
     GET    /projects/<id>/mesh                the model as triangles for the 3D viewer (JSON, see
                                            cad_copilot/scene/model.py); ETag / If-None-Match, gzip
+    GET    /projects/<id>/tree                the design tree: objects nested as in FreeCAD's model tree
+                                           (cad_copilot/scene/tree.py); ETag / If-None-Match
     POST   /projects/<id>/chat                {message, selection?, camera?} -> {turn}
     GET    /projects/<id>/events?turn=T       Server-Sent Events of a turn (replayable)
     POST   /projects/<id>/stop | undo | reset
@@ -97,6 +99,7 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("POST", r"/api/projects/%s/import" % _PID, "import_file"),
         ("GET", r"/api/projects/%s/model" % _PID, "download_model"),
         ("GET", r"/api/projects/%s/mesh" % _PID, "mesh"),
+        ("GET", r"/api/projects/%s/tree" % _PID, "tree"),
         ("POST", r"/api/projects/%s/chat" % _PID, "chat"),
         ("GET", r"/api/projects/%s/events" % _PID, "events"),
         ("POST", r"/api/projects/%s/stop" % _PID, "stop"),
@@ -460,6 +463,17 @@ class Handler(BaseHTTPRequestHandler):
         if "gzip" in (self.headers.get("Accept-Encoding") or "").lower():
             body = mesh.gzipped()
             headers["Content-Encoding"] = "gzip"
+        self._headers(200, "application/json; charset=utf-8", len(body), headers)
+        self.wfile.write(body)
+
+    def h_tree(self, pid: str) -> None:
+        tree = self.svc.tree(pid)
+        etag = '"%s"' % tree["key"]
+        headers = {"Cache-Control": "no-cache", "ETag": etag}
+        if etag in [t.strip() for t in (self.headers.get("If-None-Match") or "").split(",")]:
+            self._headers(304, "application/json; charset=utf-8", None, headers)
+            return
+        body = json.dumps(tree, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self._headers(200, "application/json; charset=utf-8", len(body), headers)
         self.wfile.write(body)
 
