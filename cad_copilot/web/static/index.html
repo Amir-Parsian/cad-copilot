@@ -120,11 +120,13 @@
         <button type="button" id="viewer-expand" class="viewer-expand" title="Show the 3D view" hidden>
           <span>3D view</span></button>
 
-        <aside class="files" aria-label="Files">
+        <aside id="files-pane" class="files" aria-label="Files">
           <div class="files-head">
             <h2>Files</h2>
             <button type="button" id="upload-btn" class="btn">Upload…</button>
             <input type="file" id="file-input" multiple hidden>
+            <button type="button" id="files-collapse" class="vbtn" title="Hide the files panel"
+                    aria-label="Hide the files panel" aria-controls="files-pane" aria-expanded="true">⟩</button>
           </div>
           <div id="dropzone" class="dropzone">
             <strong>Drop CAD files here</strong>
@@ -132,6 +134,9 @@
           </div>
           <ul id="file-list" class="file-list"></ul>
         </aside>
+        <button type="button" id="files-expand" class="files-expand" title="Show the files panel"
+                aria-controls="files-pane" aria-expanded="false" hidden>
+          <span>Files<span id="files-count"></span></span></button>
       </div>
     </section>
   </main>

@@ -65,6 +65,10 @@
     viewer: $("#viewer"),
     viewerExpand: $("#viewer-expand"),
     viewerCollapse: $("#viewer-collapse"),
+    filesPane: $("#files-pane"),
+    filesExpand: $("#files-expand"),
+    filesCollapse: $("#files-collapse"),
+    filesCount: $("#files-count"),
     edgesBtn: $("#edges-btn"),
     objectsBtn: $("#objects-btn"),
     objectsMenu: $("#objects-menu"),
@@ -597,7 +601,9 @@
         h("div", {}, h("div", { class: "fname", text: up.name, title: up.name }), up.bar),
         h("span")));
     }
-    if (!state.project.files.length && !list.children.length) {
+    const count = state.project.files.length;
+    els.filesCount.textContent = count ? ` (${count})` : "";
+    if (!count && !list.children.length) {
       list.append(h("li", { class: "files-empty muted small", text: "No files yet." }));
     }
     for (const f of state.project.files) {
@@ -1108,6 +1114,17 @@
     try { localStorage.setItem("cad-copilot.viewer-collapsed", collapsed ? "1" : ""); } catch (_) { /* private mode */ }
   }
 
+  function setFilesCollapsed(collapsed, focus) {
+    els.workspace.classList.toggle("files-collapsed", collapsed);
+    els.filesPane.hidden = collapsed;
+    els.filesExpand.hidden = !collapsed;
+    els.filesCollapse.setAttribute("aria-expanded", String(!collapsed));
+    els.filesExpand.setAttribute("aria-expanded", String(!collapsed));
+    // keep keyboard focus on the control that replaced the one just clicked
+    if (focus) (collapsed ? els.filesExpand : els.filesCollapse).focus();
+    try { localStorage.setItem("cad-copilot.files-collapsed", collapsed ? "1" : ""); } catch (_) { /* private mode */ }
+  }
+
   function wireViewer() {
     let collapsed = false;
     try { collapsed = localStorage.getItem("cad-copilot.viewer-collapsed") === "1"; } catch (_) { /* ignore */ }
@@ -1233,6 +1250,11 @@
       }
     });
 
+    let filesCollapsed = false;
+    try { filesCollapsed = localStorage.getItem("cad-copilot.files-collapsed") === "1"; } catch (_) { /* ignore */ }
+    setFilesCollapsed(filesCollapsed);
+    els.filesCollapse.addEventListener("click", () => setFilesCollapsed(true, true));
+    els.filesExpand.addEventListener("click", () => setFilesCollapsed(false, true));
     $("#upload-btn").addEventListener("click", () => els.fileInput.click());
     els.dropzone.addEventListener("click", () => els.fileInput.click());
     els.fileInput.addEventListener("change", () => {
