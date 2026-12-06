@@ -148,8 +148,9 @@
       this.objects = [];
       this.hidden = new Set();
       this.showEdges = true;
-      this.selected = new Map(); // object name -> {label, elements: Set}
+      this.selected = new Map(); // object name -> {label, elements: Set}; no elements: the whole object
       this.hover = 0;
+      this.hoverName = null; // an object highlighted from outside the view (the design tree)
       this.flash = new Map(); // object name -> start time
       this.camera = null;
       this.anim = null;
@@ -325,12 +326,15 @@
       const b = data.bounds;
       this.bounds = b ? { min: [b[0], b[1], b[2]], max: [b[3], b[4], b[5]] } : null;
 
-      // selections and hidden objects of objects that changed (or vanished) are dropped
+      // Picked faces and edges of objects that changed (or vanished) are dropped, and so are whole
+      // objects that were shown and are gone. Whole objects that are not shown (a sketch or a feature
+      // picked in the design tree) stay; the page drops them when they leave the document.
       const byName = new Map(this.objects.map((o) => [o.name, o]));
       let selectionChanged = false;
-      for (const name of [...this.selected.keys()]) {
+      for (const [name, s] of [...this.selected]) {
         const o = byName.get(name);
-        if (!o || previous.get(name) !== o.key) { this.selected.delete(name); selectionChanged = true; }
+        const keep = s.elements.size ? o && previous.get(name) === o.key : o || !previous.has(name);
+        if (!keep) { this.selected.delete(name); selectionChanged = true; }
       }
       for (const name of [...this.hidden]) if (!byName.has(name)) this.hidden.delete(name);
       if (opts.highlightChanges && previous.size) {
@@ -371,6 +375,7 @@
       this.selected.clear();
       this.hidden.clear();
       this.flash.clear();
+      this.hoverName = null;
       this.note.hidden = true;
       this.label.hidden = true;
       this.render();
@@ -393,7 +398,7 @@
 
     hideMessage() { this.message.hidden = true; }
 
-    /** Visible objects, for the object list: [{name, label, color, visible}]. */
+    /** Shown objects, for the object list: [{name, label, color, visible}]. */
     list() {
       return this.objects.map((o) => ({ name: o.name, label: o.label, color: o.color, visible: !this.hidden.has(o.name) }));
     }
@@ -613,10 +618,10 @@
             const t = (now - started) / FLASH_MS;
             if (t >= 1) this.flash.delete(o.name); else { tint = 0.55 * (1 - t); flashing = true; }
           }
-          const whole = this.selected.has(o.name) && o.kind === "mesh";
+          const sel = this.selected.get(o.name);
+          const whole = sel && !sel.elements.size;
           this.drawSurface(o, 0, o.triCount, whole ? COLORS.selected : COLORS.changed, whole ? 0.55 : tint);
           // highlighted faces on top (same depth, LEQUAL)
-          const sel = this.selected.get(o.name);
           if (sel) {
             for (const el of sel.elements) {
               if (!el.startsWith("Face")) continue;
@@ -627,6 +632,8 @@
           if (hit && hit.obj === o && hit.kind !== "edge") {
             if (hit.kind === "face") this.drawSurface(o, o.faceTris[hit.index], o.faceTris[hit.index + 1], COLORS.hover, 0.45);
             else this.drawSurface(o, 0, o.triCount, COLORS.hover, 0.35);
+          } else if (this.hoverName === o.name) {
+            this.drawSurface(o, 0, o.triCount, COLORS.hover, 0.35);
           }
         }
       };
@@ -836,6 +843,30 @@
 
     deselectObject(name) {
       if (this.selected.delete(name)) { this.emitSelection(); this.render(); }
+    }
+
+    /** Select a whole object, shown or not (from the design tree). A plain click on the only
+     *  selected object deselects it; with ``additive`` the object is added or removed. */
+    selectObject(name, label, additive) {
+      const current = this.selected.get(name);
+      if (!additive) {
+        const only = current && !current.elements.size && this.selected.size === 1;
+        this.selected.clear();
+        if (!only) this.selected.set(name, { label, elements: new Set() });
+      } else if (current) {
+        this.selected.delete(name);
+      } else {
+        this.selected.set(name, { label, elements: new Set() });
+      }
+      this.emitSelection();
+      this.render();
+    }
+
+    /** Highlight an object as if the pointer were over it (null: none). */
+    hoverObject(name) {
+      if (name === this.hoverName) return;
+      this.hoverName = name;
+      this.render();
     }
 
     selectId(id, additive) {

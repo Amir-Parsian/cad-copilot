@@ -368,7 +368,23 @@ is the same page the web app serves, so there is one UI to maintain.
   the pixels around the cursor; an edge within a few pixels wins over the face under it. Camera
   conventions match the software renderer (`scene/raster.py`) and FreeCAD's standard views. The page
   refetches the mesh after tool calls (debounced), turns, uploads, imports and undo; objects whose key
-  changed are tinted for a moment and lose their selection.
+  changed are tinted for a moment and lose their picked faces and edges (a whole selected object stays
+  selected).
+- **Design tree.** `GET /api/projects/<id>/tree` returns the document's objects nested as FreeCAD's
+  model tree shows them, for the sidebar under the open project's name. FreeCAD builds its tree in the
+  view providers (`claimChildren`), which do not exist without the GUI, so `scene/tree.py` follows the
+  same rules from the document: groups hold their members (a Body its features, App::Part and
+  assemblies their parts, folders their contents); a feature holds what it consumes (a Pad its sketch,
+  a Cut its base and tool, a drawing page its views, a view its dimensions), but never what it merely
+  refers to (a PartDesign Fillet's previous feature, a sketch's attachment face, a drawing view's
+  source); and what a descendant holds is not listed again higher up. Each object appears once (the
+  first claimer in document order wins; loops and chains deeper than 64 continue at the top level),
+  and origins with their planes and axes are left out. Nodes carry `name`, `label`, `type`, an `icon`
+  name, `visible` (FreeCAD's Visibility: inputs consumed by a feature are hidden and shown greyed)
+  and `error`. The JSON's hash is the `ETag`; the page asks again whenever it refetches the mesh.
+  Clicking a node selects the whole object through the viewer, so it reaches the copilot as
+  `User selection: Pad` like a pick in the 3D view, also for objects the view does not draw (sketches,
+  features inside a Body); the eye button hides a shown object in the view only.
 - **Selection and camera.** `POST /chat` takes `selection` (`[{"object", "elements"}]`) and `camera`.
   The service checks the names against the document on the FreeCAD thread (409 when they no longer
   exist) and stores them in `ctx.state`; `<freecad_context>` gets a `User selection:` line, and

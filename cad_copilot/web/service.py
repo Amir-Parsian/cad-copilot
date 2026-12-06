@@ -220,6 +220,12 @@ class FreeCADBackend:
 
         return get_scene(ctx)
 
+    def tree(self, ctx: Any) -> Dict[str, Any]:
+        """The design tree: the document's objects nested as FreeCAD's model tree shows them."""
+        from ..scene.tree import design_tree
+
+        return design_tree(self.App.ActiveDocument)
+
     def check_selection(self, ctx: Any, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Selected objects and elements as {object, label, elements}; ToolError if one does not exist."""
         from ..scene.tessellate import element_counts
@@ -769,6 +775,15 @@ class ProjectService:
                 body = json.dumps(scene.payload(), separators=(",", ":")).encode("utf-8")
                 rt.mesh = MeshData(scene.key, body)
             return rt.mesh
+
+    def tree(self, pid: str) -> Dict[str, Any]:
+        """The design tree for the sidebar: {key, count, objects: [{name, label, type, icon, visible, error,
+        group?, children?}]} (see cad_copilot/scene/tree.py)."""
+        rt = self._rt(pid)
+        try:
+            return self.in_project(rt, lambda: self.backend.tree(rt.ctx))
+        except ToolError as exc:
+            raise StoreError(str(exc), 409)
 
     # ------------------------------------------------------------------
     # chat
