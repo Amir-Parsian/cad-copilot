@@ -146,9 +146,9 @@ class Obj:
     def _spec(self, prop):
         builtin = {"Label": ("Base", "App::PropertyString", self.Label),
                    "Label2": ("Base", "App::PropertyString", ""),
-                   "Placement": ("Base", "App::PropertyPlacement", Placement((10, 0, 5), (0, 0, 1), 30)),
+                   "Placement": ("", "App::PropertyPlacement", Placement((10, 0, 5), (0, 0, 1), 30)),  # no group
                    "Shape": ("Base", "Part::PropertyPartShape", self.Shape),
-                   "Visibility": ("Base", "App::PropertyBool", True, ["Hidden"]),
+                   "Visibility": ("", "App::PropertyBool", True, ["Hidden"]),
                    "ExpressionEngine": ("Base", "App::PropertyExpressionEngine", self.ExpressionEngine)}
         return self._props.get(prop) or builtin[prop]
 
@@ -385,7 +385,7 @@ def test_unreadable_properties_do_not_break_the_panel():
     obj = Broken("Box", "Part::Box", shape=plate_shape(), props={"Length": ("Box", "App::PropertyLength", None)})
     del obj.Length
     data = object_properties(obj, shape_of=lambda o: o.Shape)
-    rows = flat(sections(data)["group:Data"])
+    rows = flat(sections(data)["group:Base"])
     assert rows[0] == ("Placement", "(10, 0, 5) mm, 30° about +Z")
     assert rows[1][0] == "Length" and rows[1][1].startswith("<unreadable:")
 

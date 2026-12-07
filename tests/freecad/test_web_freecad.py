@@ -332,7 +332,10 @@ def test_properties_of_what_the_user_clicks(web, plate_step):
     def rows(name, element="", section=None):
         data = svc.properties(pid, name, element)
         section = section or ("element" if element else "overview")
-        return {r["name"]: r["value"] for s in data["sections"] if s["id"] == section for r in s["rows"]}
+        found = [s for s in data["sections"] if s["id"] == section]
+        assert found, "no %s section; got %s" % (section, [(s["id"], [r["name"] for r in s["rows"]])
+                                                           for s in data["sections"]])
+        return {r["name"]: r["value"] for r in found[0]["rows"]}
 
     def elements(name, kind):
         out, n = [], 1

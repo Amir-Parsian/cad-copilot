@@ -542,10 +542,10 @@ def property_sections(obj: Any) -> List[Dict[str, Any]]:
             text = display_value(value, ptype)
         except Exception as exc:
             text = "<unreadable: %s>" % exc
-        try:
-            group = str(obj.getGroupOfProperty(prop) or "") or "Data"
+        try:  # FreeCAD lists properties without a group (Placement among them) under Base
+            group = str(obj.getGroupOfProperty(prop) or "") or "Base"
         except Exception:
-            group = "Data"
+            group = "Base"
         try:
             doc = str(obj.getDocumentationOfProperty(prop) or "").strip()
         except Exception:
