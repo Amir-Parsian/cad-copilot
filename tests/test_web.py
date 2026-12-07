@@ -27,6 +27,7 @@ from cad_copilot.tools.io_tools import resolve_path
 from cad_copilot.tools.registry import string
 from cad_copilot.web.server import content_disposition, make_server
 from cad_copilot.web.service import (
+    COMMANDS_PREFIX,
     FreeCADWorker,
     ProjectService,
     clean_camera,
@@ -881,7 +882,7 @@ def test_toolbar_commands(web):
     assert ('Changes the user made with the toolbar since your last turn: set_appearance(objects=["block.step"], '
             'color=[1, 0, 0]); fillet(object=block.step, edges=["Edge1", "Edge3"], radius=2) -> created Fillet') in context
     c.chat(pid, "and now?")
-    assert "toolbar" not in web.provider.requests[1][-1].content[0].text
+    assert COMMANDS_PREFIX not in web.provider.requests[1][-1].content[0].text
 
     # not while the copilot works on the project
     web.provider.script = [blocking]

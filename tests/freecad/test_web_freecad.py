@@ -15,7 +15,7 @@ from cad_copilot.config import Profile, Settings
 from cad_copilot.llm import ChatResponse, Message, ProviderConfig
 from cad_copilot.llm.base import Provider
 from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, TextBlock, ToolCall
-from cad_copilot.web.service import FreeCADBackend, FreeCADWorker, ProjectService
+from cad_copilot.web.service import COMMANDS_PREFIX, FreeCADBackend, FreeCADWorker, ProjectService
 from cad_copilot.web.store import ProjectStore, StoreError
 
 BOX_VOLUME = 40 * 30 * 10
@@ -494,4 +494,4 @@ def test_toolbar_commands(web, plate_step):
             "positions=[[20.0, 15, 10]], size=M5, kind=clearance" % base) in first
     assert "set_material" not in first  # undone before the copilot heard of it
     assert 'set_appearance(objects=["%s"], color=[0.9, 0.2, 0.2])' % cut in first
-    assert "toolbar" not in second
+    assert COMMANDS_PREFIX not in second  # (the word "toolbar" is in the test's folder name, in the context)
