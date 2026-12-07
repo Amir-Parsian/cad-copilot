@@ -34,6 +34,8 @@
     mesh: { pid: null, etag: null, loading: false, again: null, timer: 0 },
     // the design tree of the open project; ``toggled``: per project, nodes opened or closed by hand
     tree: { pid: null, etag: null, data: null, error: "", loading: false, again: false, toggled: new Map(), hidden: false },
+    // the Properties panel: what was picked last (``key``), its properties, and which sections are folded
+    props: { key: "", seq: 0, data: null, error: "", loading: false, collapsed: false, closed: new Set() },
   };
 
   const els = {
@@ -81,6 +83,10 @@
     quit: $("#quit-app"),
     overlay: $("#overlay"),
     tree: h("div", { id: "design-tree", class: "design-tree" }),  // moves with the open project in the sidebar
+    props: $("#props"),
+    propsToggle: $("#props-toggle"),
+    propsWhat: $("#props-what"),
+    propsBody: $("#props-body"),
   };
 
   // ------------------------------------------------------------------
@@ -1074,6 +1080,8 @@
     } finally {
       m.loading = false;
       if (m.again) { const again = m.again; m.again = null; refreshMesh(again); }
+      // the model may have changed: read the shown properties again (after load() dropped stale picks)
+      else if (state.project && state.project.id === pid) updateProperties(true);
     }
   }
 
@@ -1107,6 +1115,7 @@
     for (const item of els.tree.querySelectorAll("[role=treeitem]")) {
       item.setAttribute("aria-selected", String(picked.has(item.dataset.name)));
     }
+    updateProperties();
   }
 
   function renderObjectsMenu() {
@@ -1420,6 +1429,120 @@
   }
 
   // ------------------------------------------------------------------
+  // Properties panel: what was clicked last, in the 3D view or the design tree, with its properties
+  // (cad_copilot/scene/properties.py), under the tree as in FreeCAD. It shows while something is selected.
+  // ------------------------------------------------------------------
+  /** Show the properties of the current pick; ``refetch`` reads them again (the model changed). */
+  function updateProperties(refetch = false) {
+    const p = state.props;
+    const cur = state.viewer && state.project ? state.viewer.current() : null;
+    if (!cur) {
+      Object.assign(p, { key: "", data: null, error: "", loading: false });
+      p.seq += 1; // answers on their way are for a pick that is gone
+      els.props.hidden = true;
+      return;
+    }
+    const pid = state.project.id;
+    const key = JSON.stringify([pid, cur.object, cur.element]);
+    if (key !== p.key) {
+      Object.assign(p, { key, data: null, error: "" });
+      refetch = true;
+    }
+    if (els.props.hidden) {
+      els.props.hidden = false;
+      // the panel takes room from the tree: keep the picked node in sight
+      const item = els.tree.querySelector('[role=treeitem][aria-selected="true"]');
+      if (item) item.scrollIntoView({ block: "nearest" });
+    }
+    renderProperties();
+    if (refetch) fetchProperties(pid, cur, key);
+  }
+
+  async function fetchProperties(pid, cur, key) {
+    const p = state.props;
+    const seq = ++p.seq;
+    p.loading = true;
+    const slow = setTimeout(() => { if (p.seq === seq) renderProperties(); }, 200); // "Loading…" only when slow
+    let query = `?object=${encodeURIComponent(cur.object)}`;
+    if (cur.element) query += `&element=${encodeURIComponent(cur.element)}`;
+    try {
+      const data = await api("GET", projectUrl(pid, `/properties${query}`));
+      if (p.seq === seq && p.key === key) Object.assign(p, { data, error: "" });
+    } catch (err) {
+      if (p.seq === seq && p.key === key) Object.assign(p, { data: null, error: err.message });
+    } finally {
+      clearTimeout(slow);
+      if (p.seq === seq) { p.loading = false; renderProperties(); }
+    }
+  }
+
+  function renderProperties() {
+    const p = state.props;
+    const v = state.viewer;
+    const cur = v ? v.current() : null;
+    if (!cur) return;
+    const d = p.data;
+    const what = `${d ? d.label : cur.label}${cur.element ? `: ${cur.element}` : ""}`;
+    els.props.classList.toggle("collapsed", p.collapsed);
+    els.propsToggle.setAttribute("aria-expanded", String(!p.collapsed));
+    els.propsToggle.title = p.collapsed ? "Show the properties" : "Hide the properties";
+    els.propsWhat.textContent = p.collapsed ? what : "";
+    els.propsBody.hidden = p.collapsed;
+    const body = els.propsBody;
+    const scroll = body.scrollTop;
+    body.textContent = "";
+    if (p.collapsed) return;
+
+    const icon = d && d.icon in TREE_ICONS ? d.icon : "object";
+    body.append(h("div", { class: "props-object" },
+      svgIcon(TREE_ICONS[icon], `ticon ti-${icon}`),
+      h("div", { class: "props-titles" },
+        h("div", { class: "props-name", text: d ? d.label : cur.label, title: `Internal name: ${cur.object}` }),
+        d ? h("div", { class: "props-type", text: d.type }) : null)));
+    if (d && d.error) body.append(h("p", { class: "props-error", role: "status", text: d.error }));
+    const count = v.selection().reduce((n, s) => n + Math.max(1, s.elements.length), 0);
+    if (count > 1) {
+      body.append(h("p", { class: "props-note muted small", text: `Showing the last of ${count} selected items.` }));
+    }
+    if (!d) {
+      const note = p.error ? `No properties: ${p.error}` : p.loading ? "Loading…" : "";
+      if (note) body.append(h("p", { class: "props-note muted small", text: note }));
+      return;
+    }
+    for (const sec of d.sections) {
+      const rows = h("dl", { class: "props-rows" });
+      for (const r of sec.rows) {
+        rows.append(h("dt", { title: r.detail || r.name, text: r.name }),
+          h("dd", {}, document.createTextNode(r.value),
+            r.expression ? h("span", { class: "props-expr", title: "Set by an expression", text: r.expression }) : null));
+      }
+      const details = h("details", { class: "props-section", "data-id": sec.id },
+        h("summary", {}, svgIcon(CHEVRON), h("span", { text: sec.title })), rows);
+      details.open = !p.closed.has(sec.id);
+      details.addEventListener("toggle", () => {
+        if (details.open) p.closed.delete(sec.id); else p.closed.add(sec.id);
+        try { localStorage.setItem("cad-copilot.props-closed", JSON.stringify([...p.closed])); } catch (_) { /* private mode */ }
+      });
+      body.append(details);
+    }
+    body.scrollTop = scroll;  // reading the same pick again (the model changed) keeps the place
+  }
+
+  function wireProperties() {
+    const p = state.props;
+    try {
+      p.collapsed = localStorage.getItem("cad-copilot.props-collapsed") === "1";
+      const closed = JSON.parse(localStorage.getItem("cad-copilot.props-closed") || "[]");
+      if (Array.isArray(closed)) p.closed = new Set(closed.filter((x) => typeof x === "string"));
+    } catch (_) { /* private mode, or not JSON */ }
+    els.propsToggle.addEventListener("click", () => {
+      p.collapsed = !p.collapsed;
+      try { localStorage.setItem("cad-copilot.props-collapsed", p.collapsed ? "1" : ""); } catch (_) { /* private mode */ }
+      renderProperties();
+    });
+  }
+
+  // ------------------------------------------------------------------
   // the desktop app: this page is the app's window, FreeCAD its engine in the background
   // ------------------------------------------------------------------
   function showOverlay(title, text) {
@@ -1564,6 +1687,7 @@
     wire();
     wireViewer();
     wireTree();
+    wireProperties();
     createViewer();
     try {
       const [info, profiles] = await Promise.all([api("GET", "/api/info"), api("GET", "/api/profiles")]);

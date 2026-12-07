@@ -73,6 +73,11 @@ installing anything else.
   shapes it was made from) and follows every change. Click an object to select it for your next
   message ("make this sketch 5 mm wider"), point at it to light it up in the 3D view, and hide it in
   the view with the eye button.
+- **Properties.** Click a face, an edge or an object, in the 3D view or the design tree, and its
+  properties show under the tree, as in FreeCAD's property view: a face's surface type, area, centre,
+  normal or radius and diameter; an edge's length, direction or radius; the object's size, volume,
+  centre of mass, material and mass, and its parameters (a Pad's length, a box's width) with the
+  expressions that drive them.
 - **Also a FreeCAD add-on and a web server.** The same copilot docks as a chat panel inside FreeCAD,
   and the app's interface can be served to browsers from a server.
 - **Benchmark.** 33 CAD tasks with geometric checks show which models actually build correct parts, and
@@ -255,6 +260,13 @@ How you work in the app:
    The selection shows above the message box (for example `bracket: Face6, Edge3`) and is sent with
    your next message, so *"fillet these edges by 1 mm"* or *"what is the area of this face?"* works.
    After the copilot changes an object, its face and edge names can change, so its selection is cleared.
+   **Properties**, under the design tree, show what you picked last: for a face its surface type, area,
+   centre and normal (or radius, diameter and axis), for an edge its length and direction (or radius,
+   diameter and centre), then the object's size, volume, area, centre of mass, material and mass, and
+   its parameters in FreeCAD's groups, with the expressions that drive them (`= Params.thickness`).
+   Clicking an object in the design tree shows its properties too, also for objects the 3D view does
+   not draw, such as sketches (with their constraints and whether they are fully constrained). The
+   panel follows the copilot's changes; its header folds it away.
 5. **Download the changed model** with **Download**. The default is the format you uploaded, saved
    under the uploaded file's name (`bracket.step` comes back as `bracket.step`). The ▾ menu offers STEP,
    IGES, BREP, STL, OBJ, 3MF, PLY and FreeCAD. Files the copilot exports appear in the project's file

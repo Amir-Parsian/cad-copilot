@@ -226,6 +226,15 @@ class FreeCADBackend:
 
         return design_tree(self.App.ActiveDocument)
 
+    def properties(self, ctx: Any, name: str, element: str) -> Dict[str, Any]:
+        """What the Properties panel shows for an object or one of its faces and edges."""
+        from ..scene.properties import object_properties
+
+        obj = ctx.active_doc().getObject(name)
+        if obj is None:
+            raise ToolError("%s is not in the model any more" % name)
+        return object_properties(obj, element, cache=ctx.state)
+
     def check_selection(self, ctx: Any, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Selected objects and elements as {object, label, elements}; ToolError if one does not exist."""
         from ..scene.tessellate import element_counts
@@ -784,6 +793,21 @@ class ProjectService:
             return self.in_project(rt, lambda: self.backend.tree(rt.ctx))
         except ToolError as exc:
             raise StoreError(str(exc), 409)
+
+    def properties(self, pid: str, name: str, element: str = "") -> Dict[str, Any]:
+        """What the Properties panel shows for an object, or for one of its faces or edges:
+        {object, label, type, icon, element, error, sections: [{id, title, rows}]} (see
+        cad_copilot/scene/properties.py). 404 when the object or the element is not in the model."""
+        name, element = (name or "").strip(), (element or "").strip()
+        if not name or len(name) > 200:
+            raise StoreError("give the object's name")
+        if element and not _ELEMENT.match(element):
+            raise StoreError("%r is not a face, edge or vertex name (use names like Face3, Edge7, Vertex2)" % element)
+        rt = self._rt(pid)
+        try:
+            return self.in_project(rt, lambda: self.backend.properties(rt.ctx, name, element))
+        except ToolError as exc:
+            raise StoreError(str(exc), 404)
 
     # ------------------------------------------------------------------
     # chat
