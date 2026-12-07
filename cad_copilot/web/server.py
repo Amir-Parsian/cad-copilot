@@ -81,6 +81,7 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("GET", r"/api/info", "info"),
         ("GET", r"/login", "login"),
         ("GET", r"/api/profiles", "profiles"),
+        ("GET", r"/api/features", "features"),
         ("GET", r"/api/settings", "get_settings"),
         ("PUT", r"/api/settings", "put_settings"),
         ("POST", r"/api/settings/models", "settings_models"),
@@ -404,6 +405,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_profiles(self) -> None:
         self._json(self.svc.profiles())
+
+    def h_features(self) -> None:
+        self._json(self.svc.features())
 
     def h_list_projects(self) -> None:
         self._json({"projects": self.svc.list_projects()})

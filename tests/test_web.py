@@ -828,6 +828,58 @@ def test_page_loads_the_viewer(web):
 
 
 # ----------------------------------------------------------------------
+# search (Ctrl+K): the catalog of what the copilot can do
+# ----------------------------------------------------------------------
+
+def test_feature_catalog_names_every_tool():
+    from cad_copilot.web.features import BACKGROUND_TOOLS, FEATURES
+
+    tools = {t.name for t in build_registry()}
+    named = {t for f in FEATURES for t in f.tools}
+    assert named <= tools, "features name tools that do not exist: %s" % sorted(named - tools)
+    assert BACKGROUND_TOOLS <= tools, sorted(BACKGROUND_TOOLS - tools)
+    # a new tool needs a search entry (or a place in BACKGROUND_TOOLS)
+    assert tools - named - BACKGROUND_TOOLS == set(), sorted(tools - named - BACKGROUND_TOOLS)
+    assert not named & BACKGROUND_TOOLS
+    ids = [f.id for f in FEATURES]
+    assert len(ids) == len(set(ids))
+    for f in FEATURES:
+        assert f.title and f.summary and f.keywords and f.tools and f.category
+        assert f.prompt.strip() == f.prompt and f.prompt[-1] in ".?", f.id
+
+
+def test_features_endpoint_follows_settings(web):
+    c = web.client
+    status, data = c.json("GET", "/api/features")
+    assert status == 200 and data == {"features": []}  # the test registry has none of the CAD tools
+
+    web.service.registry_factory = build_registry
+    web.settings.disabled_tools = ["fillet", "export_drawing"]
+    status, data = c.json("GET", "/api/features")
+    assert status == 200
+    by_id = {f["id"]: f for f in data["features"]}
+    assert set(by_id) >= {"fillet", "holes", "drawing", "python"}
+    assert by_id["holes"]["enabled"] and by_id["holes"]["off"] == []
+    assert not by_id["fillet"]["enabled"] and by_id["fillet"]["off"] == ["fillet"]
+    assert not by_id["drawing"]["enabled"] and by_id["drawing"]["off"] == ["export_drawing"]
+    assert "hole" in by_id["holes"]["keywords"] and "countersunk" in by_id["holes"]["keywords"]
+    assert by_id["fillet"]["prompt"] and by_id["fillet"]["category"] == "Modify"
+
+    # a feature whose tool this app does not offer is not listed at all
+    web.service.registry_factory = lambda disabled=(): build_registry(["hole"])
+    status, data = c.json("GET", "/api/features")
+    assert "holes" not in {f["id"] for f in data["features"]}
+
+
+def test_page_loads_the_search(web):
+    status, headers, body = web.client.request("GET", "/")
+    assert b'src="/static/search.js"' in body and b'id="search-open"' in body and b'id="search-dialog"' in body
+    status, headers, body = web.client.request("GET", "/static/search.js")
+    assert status == 200 and b"window.CopilotSearch" in body
+    assert b"http://" not in body and b"https://" not in body
+
+
+# ----------------------------------------------------------------------
 # view tools without a GUI
 # ----------------------------------------------------------------------
 

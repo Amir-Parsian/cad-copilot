@@ -385,6 +385,18 @@ is the same page the web app serves, so there is one UI to maintain.
   Clicking a node selects the whole object through the viewer, so it reaches the copilot as
   `User selection: Pad` like a pick in the 3D view, also for objects the view does not draw (sketches,
   features inside a Body); the eye button hides a shown object in the view only.
+- **Search (Ctrl+K).** `static/search.js` is a command palette: a modal `<dialog>` with a combobox
+  and a listbox (`aria-activedescendant`), and the matching. Text is folded (case, accents,
+  separators) to one UTF-16 unit per code point, so match positions are positions in the shown text.
+  A query word matches the start of the title, the start of a word (also inside CamelCase labels and
+  before digits), anywhere inside a word, initials in order, or, from 5 letters, a word with one typo
+  (two from 8 letters). Keywords count 0.75 of the title and descriptions 0.55; every word must match somewhere.
+  `app.js` lists the items (`searchItems()`): the page's commands, model profiles, projects, the open
+  design tree's objects and the project's files, each with what it does. What the copilot can do comes
+  from `GET /api/features` (`web/features.py`): entries written for people, each naming the tools it
+  needs. An entry whose tools this app does not offer is left out, one whose tools are off in Settings
+  is marked so the page can send the user there, and a test fails when a tool is in neither an entry nor
+  `BACKGROUND_TOOLS`. Choosing a feature only writes its example request into the message box.
 - **Selection and camera.** `POST /chat` takes `selection` (`[{"object", "elements"}]`) and `camera`.
   The service checks the names against the document on the FreeCAD thread (409 when they no longer
   exist) and stores them in `ctx.state`; `<freecad_context>` gets a `User selection:` line, and
