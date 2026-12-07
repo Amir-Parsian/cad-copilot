@@ -149,6 +149,51 @@ a.btn { text-decoration: none; display: inline-block; }
 .ti-mesh, .ti-sheet { color: #3a9a5b; }
 .ti-link { color: #2a9fb8; }
 .ti-drawing { color: var(--drawing); }
+/* Properties of what was clicked, under the design tree (as FreeCAD's property view) ---- */
+.props {
+  flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; max-height: 55%;
+  margin: 0 -4px; padding-top: 8px; border-top: 1px solid var(--border);
+}
+.props-head { margin: 0; font-size: inherit; }
+.props-toggle {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 3px 6px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--muted); cursor: pointer; text-align: left;
+  font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+}
+.props-toggle:hover { background: var(--sunken); color: var(--text); }
+.props-toggle svg, .props-section > summary svg {
+  width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; transition: transform 0.12s;
+}
+.props-toggle[aria-expanded="true"] svg, .props-section[open] > summary svg { transform: rotate(90deg); }
+.props-what {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: normal; text-transform: none; letter-spacing: 0; font-size: 12.5px; color: var(--text);
+}
+.props-body { overflow-y: auto; min-height: 0; padding: 2px 6px 6px; }
+.props-object { display: flex; align-items: flex-start; gap: 7px; margin: 4px 0 8px; }
+.props-object .ticon { margin-top: 2px; }
+.props-titles { min-width: 0; }
+.props-name { font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.props-type { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.props-error { margin: 0 0 8px; font-size: 12.5px; color: var(--danger); overflow-wrap: anywhere; }
+.props-note { margin: 0 0 8px; }
+.props-section { margin-bottom: 6px; }
+.props-section > summary {
+  display: flex; align-items: center; gap: 4px; padding: 2px 0; cursor: pointer; list-style: none; color: var(--muted);
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+}
+.props-section > summary::-webkit-details-marker { display: none; }
+.props-section > summary:hover { color: var(--text); }
+.props-rows {
+  display: grid; grid-template-columns: minmax(64px, 42%) minmax(0, 1fr); gap: 2px 8px; margin: 2px 0 0 16px;
+  font-size: 12.5px; line-height: 1.4;
+}
+.props-rows dt { color: var(--muted); overflow-wrap: anywhere; }
+.props-rows dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.props-expr {
+  display: block; color: var(--accent); font-size: 11.5px; overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
 #server-info { margin: 0; padding: 0 4px; }
 .sidebar-foot { display: flex; flex-direction: column; gap: 8px; }
 
@@ -455,6 +500,11 @@ dialog.settings-dialog[open] { display: flex; }
   /* room for the project list and the open project's design tree, which scroll inside */
   .sidebar { border-right: 0; border-bottom: 1px solid var(--border); max-height: 45vh; }
   .sidebar nav { min-height: 120px; }
+  /* the sidebar scrolls as a whole, so neither the tree nor the properties get squeezed */
+  .sidebar { overflow-y: auto; }
+  .sidebar:has(.props:not([hidden])) nav { flex: none; max-height: 30vh; }
+  .props { flex: none; max-height: none; }
+  .props-body { overflow: visible; }
   .project-head { flex-wrap: wrap; }
 }
 

@@ -321,6 +321,80 @@ def test_design_tree_follows_the_model(web, plate_step):
     assert [n["label"] for n in svc.tree(pid)["objects"]] == ["Plate with hole"]
 
 
+def test_properties_of_what_the_user_clicks(web, plate_step):
+    from cad_copilot.scene.properties import num
+
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Plate")["id"]
+    upload(svc, pid, plate_step)
+    plate = svc.tree(pid)["objects"][0]
+
+    def rows(name, element="", section=None):
+        data = svc.properties(pid, name, element)
+        section = section or ("element" if element else "overview")
+        found = [s for s in data["sections"] if s["id"] == section]
+        assert found, "no %s section; got %s" % (section, [(s["id"], [r["name"] for r in s["rows"]])
+                                                           for s in data["sections"]])
+        return {r["name"]: r["value"] for r in found[0]["rows"]}
+
+    def elements(name, kind):
+        out, n = [], 1
+        while True:
+            try:
+                out.append(rows(name, "%s%d" % (kind, n)))
+            except StoreError as exc:
+                assert exc.status == 404 and "there is no %s%d" % (kind, n) in str(exc)
+                return out
+            n += 1
+
+    data = svc.properties(pid, plate["name"])
+    assert (data["label"], data["type"], data["icon"], data["element"], data["error"]) == \
+        (plate["label"], "Part::Feature", "solid", None, "")
+    overview = rows(plate["name"])
+    assert {k: overview[k] for k in ("Size", "Volume", "Surface area", "Center of mass", "Topology")} == {
+        "Size": "40 × 30 × 10 mm", "Volume": "12000 mm³", "Surface area": "3800 mm²",
+        "Center of mass": "(20, 15, 5) mm", "Topology": "1 solid, 6 faces, 12 edges"}
+    assert rows(plate["name"], section="group:Base")["Placement"] == "(0, 0, 0) mm"
+
+    # the faces and edges the 3D view names: the top face is 40 x 30 at z = 10, facing up
+    faces = elements(plate["name"], "Face")
+    assert len(faces) == 6
+    assert [f for f in faces if f["Normal"] == "+Z"] == [
+        {"Surface": "Plane", "Area": "1200 mm²", "Center": "(20, 15, 10) mm", "Normal": "+Z"}]
+    edges = elements(plate["name"], "Edge")
+    assert len(edges) == 12 and {e["Curve"] for e in edges} == {"Line"}
+    assert sorted(e["Length"] for e in edges) == ["10 mm"] * 4 + ["30 mm"] * 4 + ["40 mm"] * 4
+
+    # a primitive shows its parameters (with the expressions that drive them); a hole its diameter
+    provider.script = [
+        [ToolCall("a", "create_primitive",
+                  {"kind": "cylinder", "radius": 5, "height": 10, "position": [20, 15, 0], "label": "Hole"})],
+        [ToolCall("b", "set_expression", {"object": "Hole", "property": "Height", "expression": "Radius * 2"})],
+        [ToolCall("c", "boolean", {"operation": "cut", "base": plate["label"], "tools": ["Hole"],
+                                   "label": "Plate with hole"})],
+        "Done.",
+    ]
+    events = chat(svc, worker, pid, "Drill a 10 mm hole")
+    assert [e["state"] for e in events if e["kind"] == "tool_end"] == ["ok", "ok", "ok"]
+    cut = svc.tree(pid)["objects"][0]
+    hole = [n for n in cut["children"] if n["label"] == "Hole"][0]
+    data = svc.properties(pid, hole["name"])
+    ids = [sec["id"] for sec in data["sections"]]
+    assert data["icon"] == "primitive" and ids[0] == "overview" and ids[-1] == "group:Base"
+    assert ids.index("group:Cylinder") < ids.index("group:Base")  # its own settings before FreeCAD's common ones
+    cylinder = {r["name"]: r for sec in data["sections"] if sec["id"] == "group:Cylinder" for r in sec["rows"]}
+    assert cylinder["Radius"]["value"] == "5 mm" and cylinder["Height"]["value"] == "10 mm"
+    assert cylinder["Height"]["expression"] == "= Radius * 2" and cylinder["Angle"]["value"] == "360°"
+    assert rows(hole["name"], section="group:Base")["Placement"] == "(20, 15, 0) mm"
+
+    walls = [f for f in elements(cut["name"], "Face") if f["Surface"] == "Cylinder"]
+    assert len(walls) == 1 and walls[0]["Diameter"] == "10 mm" and walls[0]["Axis"] in ("+Z", "-Z")
+    assert walls[0]["Axis through"].startswith("(20, 15, ")
+    rims = [e for e in elements(cut["name"], "Edge") if e["Curve"] == "Circle"]
+    assert len(rims) == 2 and {e["Diameter"] for e in rims} == {"10 mm"}
+    assert rows(cut["name"])["Volume"] == "%s mm³" % num(BOX_VOLUME - HOLE_VOLUME)
+
+
 def test_assembly_download_keeps_every_part_in_place(web, plate_step, tmp_path, App):
     import Import
     import Mesh

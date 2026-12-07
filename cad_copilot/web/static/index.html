@@ -22,6 +22,16 @@
     <nav aria-label="Projects">
       <ul id="project-list" class="project-list"></ul>
     </nav>
+    <section id="props" class="props" aria-labelledby="props-title" hidden>
+      <h2 class="props-head">
+        <button type="button" id="props-toggle" class="props-toggle" aria-expanded="true" aria-controls="props-body">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+          <span id="props-title">Properties</span>
+          <span id="props-what" class="props-what"></span>
+        </button>
+      </h2>
+      <div id="props-body" class="props-body"></div>
+    </section>
     <div class="sidebar-foot">
       <button type="button" id="open-settings" class="btn block" title="Models, API keys and how the copilot behaves">Settings</button>
       <button type="button" id="quit-app" class="btn block" hidden title="Stop CAD Copilot and its CAD engine">Quit</button>
@@ -119,7 +129,7 @@
           </div>
           <div id="viewer" class="viewer"></div>
           <p class="viewer-hint muted small">Drag: orbit · Right-drag: pan · Scroll: zoom · Click: select a face or edge
-            (Shift adds, Esc clears)</p>
+            and see its properties (Shift adds, Esc clears)</p>
         </section>
         <button type="button" id="viewer-expand" class="viewer-expand" title="Show the 3D view" hidden>
           <span>3D view</span></button>

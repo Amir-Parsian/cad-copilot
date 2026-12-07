@@ -149,6 +149,7 @@
       this.hidden = new Set();
       this.showEdges = true;
       this.selected = new Map(); // object name -> {label, elements: Set}; no elements: the whole object
+      this.picks = []; // [object name, element or null] in the order they were picked (see current())
       this.hover = 0;
       this.hoverName = null; // an object highlighted from outside the view (the design tree)
       this.flash = new Map(); // object name -> start time
@@ -162,7 +163,8 @@
       this.canvas.className = "viewer-canvas";
       this.canvas.tabIndex = 0;
       this.canvas.setAttribute("aria-label",
-        "3D view of the model. Drag to orbit, right-drag to pan, scroll to zoom, click to select faces and edges.");
+        "3D view of the model. Drag to orbit, right-drag to pan, scroll to zoom, click to select faces and edges "
+        + "and see their properties.");
       this.message = document.createElement("div");
       this.message.className = "viewer-message";
       this.message.hidden = true;
@@ -373,6 +375,7 @@
       this.data = null;
       this.camera = null;
       this.selected.clear();
+      this.picks = [];
       this.hidden.clear();
       this.flash.clear();
       this.hoverName = null;
@@ -834,6 +837,29 @@
       return [...this.selected.entries()].map(([object, s]) => ({ object, label: s.label, elements: [...s.elements] }));
     }
 
+    /** What was picked last and is still selected, {object, label, element (null: the whole object)},
+     *  or null: the Properties panel shows this one. */
+    current() {
+      for (let i = this.picks.length - 1; i >= 0; i--) {
+        const [object, element] = this.picks[i];
+        if (this.isSelected(object, element)) return { object, label: this.selected.get(object).label, element };
+      }
+      const last = [...this.selected.entries()].pop(); // a selection without a recorded pick: its last item
+      if (!last) return null;
+      const elements = [...last[1].elements];
+      return { object: last[0], label: last[1].label, element: elements.length ? elements[elements.length - 1] : null };
+    }
+
+    isSelected(object, element) {
+      const s = this.selected.get(object);
+      return !!s && (element ? s.elements.has(element) : !s.elements.size);
+    }
+
+    picked(object, element) {
+      this.picks = this.picks.filter(([o, e]) => !(o === object && e === element));
+      this.picks.push([object, element]);
+    }
+
     clearSelection() {
       if (!this.selected.size) return;
       this.selected.clear();
@@ -858,6 +884,7 @@
       } else {
         this.selected.set(name, { label, elements: new Set() });
       }
+      if (this.isSelected(name, null)) this.picked(name, null);
       this.emitSelection();
       this.render();
     }
@@ -891,11 +918,13 @@
       } else {
         this.selected.set(o.name, { label: o.label, elements: new Set(element ? [element] : []) });
       }
+      if (this.isSelected(o.name, element)) this.picked(o.name, element);
       this.emitSelection();
       this.render();
     }
 
     emitSelection() {
+      this.picks = this.picks.filter(([o, e]) => this.isSelected(o, e));
       if (this.options.onSelectionChange) this.options.onSelectionChange(this.selection());
     }
 

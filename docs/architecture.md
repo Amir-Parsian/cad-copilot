@@ -29,7 +29,7 @@
 | `drawing2d` | stdlib | 2D geometry, DXF and SVG readers and writers (no FreeCAD) |
 | `tools` | `llm.types`, `drawing2d`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |
-| `scene` | `tools`; FreeCAD imported lazily | The model as named triangles, colours, software renderer, PNG |
+| `scene` | `tools`; FreeCAD imported lazily | The model as named triangles, colours, software renderer, PNG; the page's design tree and properties |
 | `gui` | everything; Qt | Panel, settings, commands |
 | `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, the interface (HTML/JS), settings |
 | `desktop` | stdlib; `config` for paths | The desktop app's launcher: finds FreeCAD, runs it as the engine, opens the window. Never imports FreeCAD |
@@ -385,6 +385,21 @@ is the same page the web app serves, so there is one UI to maintain.
   Clicking a node selects the whole object through the viewer, so it reaches the copilot as
   `User selection: Pad` like a pick in the 3D view, also for objects the view does not draw (sketches,
   features inside a Body); the eye button hides a shown object in the view only.
+- **Properties.** `GET /api/projects/<id>/properties?object=Pad&element=Face3` returns what the
+  sidebar's Properties panel shows for the last thing the user picked (`viewer.current()`: the last
+  pick that is still selected). `scene/properties.py` builds it as display text, so the page only lays
+  it out: an `element` section (a face's surface type, area, centre, normal, or radius, diameter and
+  axis; an edge's curve type, length, direction or radius, centre and arc angle), an `overview`
+  (size, volume, area, centre of mass, topology, material and mass; for sketches their geometry,
+  constraints and status; for meshes their points and facets) and the editable properties in FreeCAD's
+  groups (the object's own groups first, then Attachment and Base; hidden and bulk-data properties left
+  out), each row with the property's name and documentation as `detail` and the expressions bound to
+  it. Faces and edges are measured on `document_shape(obj)`, the shape the viewer draws, so numbers
+  match the pick; their numbering is the same as the scene's. Quantities use the unit FreeCAD prefers
+  (`getUserPreferred`) without its two-decimal rounding. An object or element that is gone answers 404;
+  names are checked before FreeCAD is asked. The page asks when the pick changes and again after every
+  mesh refetch (after the viewer has dropped picks whose object changed), and keeps the last answer
+  while a new one is on its way.
 - **Search (Ctrl+K).** `static/search.js` is a command palette: a modal `<dialog>` with a combobox
   and a listbox (`aria-activedescendant`), and the matching. Text is folded (case, accents,
   separators) to one UTF-16 unit per code point, so match positions are positions in the shown text.
