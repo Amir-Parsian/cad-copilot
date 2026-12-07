@@ -34,14 +34,25 @@ from ..agent.prompts import build_system_prompt
 from ..agent.session import agent_to_json, load_agent, messages_from_json
 from ..config import Settings, load_settings
 from ..llm.http import CancelToken
-from ..llm.types import Message, TextBlock, ToolResult
-from ..tools.registry import ToolError, truncate
+from ..llm.types import Message, TextBlock, ToolCall, ToolResult
+from ..tools import standards
+from ..tools.materials import MATERIALS
+from ..tools.registry import ToolError, ToolOutput, truncate
 from .features import features_public
 from .settings import apply_update, profile_from_json, public_settings
 from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
 
 # One project is one document, which the server opens and saves itself.
 WEB_DISABLED_TOOLS = ("manage_document",)
+
+# Tools the page's command ribbon runs directly for the selection, without the copilot (run_command).
+# Nothing here writes files or runs code.
+COMMAND_TOOLS = ("fillet", "chamfer", "shell", "hole", "extrude", "pocket", "measure", "mass_properties",
+                 "set_material", "set_appearance", "delete_objects")
+# toolbar commands that change the model outside an undo step (a colour is kept on the object)
+NO_UNDO_COMMANDS = ("set_appearance",)
+COMMANDS_PREFIX = "Changes the user made with the toolbar since your last turn: "
+MAX_COMMAND_LOG = 20
 
 _INTRO_WEB = """\
 # Web project
@@ -445,6 +456,10 @@ class _Runtime:
         self.auto_approve = False  # "always allow" chosen in this chat
         self.mesh: Optional[MeshData] = None
         self.mesh_lock = threading.Lock()
+        # toolbar commands that changed the model since the copilot's last turn (it hears of them in the next)
+        self.commands: List[str] = []
+        # the note in 'commands' of the toolbar command "Undo turn" now reverts (instead of a turn)
+        self.undo_note: Optional[str] = None
 
     @property
     def busy(self) -> bool:
@@ -510,6 +525,7 @@ class ProjectService:
         self._runtimes: Dict[str, _Runtime] = {}
         self._lock = threading.Lock()
         self._version: Optional[str] = None
+        self._commands: Any = None  # the registry toolbar commands run from
 
     # ------------------------------------------------------------------
     # plumbing
@@ -568,6 +584,9 @@ class ProjectService:
             "data_dir": self.store.root,
             "upload_extensions": UPLOAD_EXTENSIONS,
             "formats": [{"id": f, "label": label, "ext": ext} for f, label, ext in DOWNLOAD_FORMATS],
+            # for the command ribbon's forms
+            "commands": {"tools": list(COMMAND_TOOLS), "hole_sizes": list(standards.SIZES),
+                         "materials": [m.name for m in MATERIALS]},
         }
 
     def profiles(self) -> Dict[str, Any]:
@@ -815,6 +834,68 @@ class ProjectService:
             raise StoreError(str(exc), 404)
 
     # ------------------------------------------------------------------
+    # toolbar commands: the user's own changes, without the copilot
+    # ------------------------------------------------------------------
+    def _command_registry(self) -> Any:
+        if self._commands is None:
+            self._commands = self.registry_factory(list(WEB_DISABLED_TOOLS))
+        return self._commands
+
+    def run_command(self, pid: str, tool: Any, args: Any) -> Dict[str, Any]:
+        """Run one of COMMAND_TOOLS for the page's command ribbon (fillet the selected edges, measure a
+        face, ...). It runs like a copilot tool call (validated arguments, an undo transaction, rolled back
+        if it fails), but needs no model. A change becomes the step "Undo turn" reverts, the model is saved
+        as after a turn, and the copilot hears of it at the start of its next turn.
+
+        Returns {tool, changed, result}; a tool error is a 422 with the tool's message."""
+        name = str(tool or "")
+        if name not in COMMAND_TOOLS:
+            raise StoreError("%r is not a toolbar command" % name[:80])
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            raise StoreError("args must be an object")
+        registry = self._command_registry()
+        t = registry.get(name)
+        if t is None:
+            raise StoreError("the %s command is not available" % name, 404)
+        try:
+            checked = registry.prepare(ToolCall("command", name, args))
+        except ToolError as exc:
+            raise StoreError(str(exc))
+        changes = t.mutates or name in NO_UNDO_COMMANDS
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+
+            def job() -> Any:
+                result = rt.ctx.run_command(t, checked)
+                if changes:
+                    self.backend.save()
+                    data = result.data if isinstance(result, ToolOutput) else result
+                    note = describe_command(name, checked, data)
+                    rt.commands.append(note)
+                    del rt.commands[:-MAX_COMMAND_LOG]
+                    if t.mutates:
+                        rt.undo_note = note
+                return result
+
+            try:
+                result = self.in_project(rt, job)
+            except StoreError:
+                raise
+            except ToolError as exc:
+                raise StoreError(str(exc), 422)
+            except Exception as exc:  # FreeCAD's own errors (OCC failures): the transaction was rolled back
+                raise StoreError("%s: %s" % (type(exc).__name__, exc), 422)
+        if changes:
+            self.store.update(pid, lambda p: None)  # bumps 'updated'
+        if isinstance(result, ToolOutput):
+            result = result.data
+        return {"tool": name, "changed": changes, "result": json.loads(json.dumps(result, default=str))}
+
+    # ------------------------------------------------------------------
     # chat
     # ------------------------------------------------------------------
     def transcript(self, pid: str) -> List[Dict[str, Any]]:
@@ -856,6 +937,7 @@ class ProjectService:
                 raise StoreError("The selection does not match the model any more (%s). Pick the faces or "
                                  "edges again." % exc, 409)
             turn = rt.turn = Turn(text, checked)
+            rt.undo_note = None
         threading.Thread(target=self._run_turn, args=(rt, agent, turn), name="cad-copilot-turn", daemon=True).start()
         return turn.id
 
@@ -939,6 +1021,9 @@ class ProjectService:
         selection = rt.ctx.state.get("selection") if rt.ctx is not None else None
         if selection:
             lines.append(SELECTION_PREFIX + format_selection(selection))
+        if rt.commands:  # told once, in the turn after the commands
+            lines.append(COMMANDS_PREFIX + "; ".join(rt.commands))
+            rt.commands = []
         extra = "\n".join(lines)
         if "</freecad_context>" in text:
             return text.replace("</freecad_context>", extra + "\n</freecad_context>")
@@ -1026,15 +1111,19 @@ class ProjectService:
         a.event.set()
 
     def undo_turn(self, pid: str) -> int:
+        """Undo the copilot's last turn, or the last toolbar command if one came after it."""
         rt = self._rt(pid)
         with rt.lock:
             if rt.busy:
                 raise _busy_error()
-            if rt.agent is None or rt.ctx is None:
+            if rt.ctx is None:  # nothing ran since the project was opened
                 return 0
             count = self.in_project(rt, rt.ctx.undo_turn)
             if count:
                 self.in_project(rt, self.backend.save)
+                if rt.undo_note in rt.commands:  # undone before the copilot heard of it
+                    del rt.commands[len(rt.commands) - 1 - rt.commands[::-1].index(rt.undo_note)]
+            rt.undo_note = None
             return count
 
     def reset_chat(self, pid: str) -> None:
@@ -1160,6 +1249,27 @@ def format_selection(selection: List[Dict[str, Any]]) -> str:
         elements = item.get("elements") or []
         parts.append(name + (": " + ", ".join(elements) if elements else ""))
     return "; ".join(parts)
+
+
+def describe_command(tool: str, args: Dict[str, Any], result: Any) -> str:
+    """A toolbar command for the copilot's context, like 'fillet(object=Box, edges=["Edge1"], radius=2) ->
+    created Fillet'. Arguments left at false or unset are left out."""
+    parts = []
+    for key, value in args.items():
+        if value is None or value is False or value == []:
+            continue
+        shown = json.dumps(value, ensure_ascii=False, separators=(", ", ":")) if isinstance(value, list) else value
+        parts.append("%s=%s" % (key, shown))
+    text = "%s(%s)" % (tool, ", ".join(parts))
+    if isinstance(result, dict):
+        created = result.get("created")
+        if isinstance(created, dict):
+            created = created.get("name")
+        if created and isinstance(created, str):
+            text += " -> created %s" % created
+        elif result.get("deleted"):
+            text += " -> deleted %s" % ", ".join(str(n) for n in result["deleted"])
+    return " ".join(clean_text(text, 400).split())
 
 
 _SELECTED = re.compile(r'^(?P<object>[^\s":;]+)(?: "(?P<label>[^"]*)")?(?:: (?P<elements>.*))?$')

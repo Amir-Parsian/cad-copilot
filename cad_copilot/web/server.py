@@ -30,6 +30,8 @@ JSON API (all paths under ``/api``)::
                                            what the Properties panel shows for an object or one of its
                                            faces and edges (cad_copilot/scene/properties.py)
     POST   /projects/<id>/chat                {message, selection?, camera?} -> {turn}
+    POST   /projects/<id>/command             {tool, args} -> {tool, changed, result}: a toolbar command
+                                           (fillet, measure, ...; service.COMMAND_TOOLS) run directly
     GET    /projects/<id>/events?turn=T       Server-Sent Events of a turn (replayable)
     POST   /projects/<id>/stop | undo | reset
     POST   /projects/<id>/compact             compact the conversation for the model -> {turn}
@@ -106,6 +108,7 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("GET", r"/api/projects/%s/tree" % _PID, "tree"),
         ("GET", r"/api/projects/%s/properties" % _PID, "properties"),
         ("POST", r"/api/projects/%s/chat" % _PID, "chat"),
+        ("POST", r"/api/projects/%s/command" % _PID, "command"),
         ("GET", r"/api/projects/%s/events" % _PID, "events"),
         ("POST", r"/api/projects/%s/stop" % _PID, "stop"),
         ("POST", r"/api/projects/%s/undo" % _PID, "undo"),
@@ -492,6 +495,10 @@ class Handler(BaseHTTPRequestHandler):
         data = self._body_json()
         self._json({"turn": self.svc.start_turn(pid, data.get("message"), data.get("selection"), data.get("camera"))},
                    202)
+
+    def h_command(self, pid: str) -> None:
+        data = self._body_json()
+        self._json(self.svc.run_command(pid, data.get("tool"), data.get("args")))
 
     def h_events(self, pid: str) -> None:
         turn = self.svc.turn(pid, self.query.get("turn") or "")

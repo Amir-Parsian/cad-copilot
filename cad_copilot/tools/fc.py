@@ -488,6 +488,15 @@ class FreeCADContext(ToolContext):
     def begin_turn(self) -> None:
         self.turn_transactions = []
 
+    def run_command(self, tool: Tool, args: Dict[str, Any]) -> Any:
+        """Run a tool the user started directly (a toolbar command). A change it makes becomes the step
+        that undo_turn reverts, as if it were a turn of its own; if it fails, the last turn stays undoable."""
+        before = len(self.turn_transactions)
+        result = self.invoke(tool, args)
+        if tool.mutates:
+            self.turn_transactions = self.turn_transactions[before:]
+        return result
+
     def undo_turn(self) -> int:
         """Undo every Copilot transaction of the last turn. Returns the number undone."""
         count = 0

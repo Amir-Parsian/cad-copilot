@@ -83,6 +83,7 @@
     setupBanner: $("#setup-banner"),
     quit: $("#quit-app"),
     overlay: $("#overlay"),
+    ribbon: $("#ribbon"),
     tree: h("div", { id: "design-tree", class: "design-tree" }),  // moves with the open project in the sidebar
     props: $("#props"),
     propsToggle: $("#props-toggle"),
@@ -408,6 +409,7 @@
     els.send.disabled = busy;
     els.stop.disabled = !busy;
     els.undo.disabled = busy;
+    renderRibbon();
     if (state.project) {
       const p = state.projects.find((x) => x.id === state.project.id);
       if (p && p.busy !== busy) { p.busy = busy; renderProjects(); }
@@ -573,7 +575,7 @@
     if (!state.project || state.busy) return;
     try {
       const { undone } = await api("POST", projectUrl(state.project.id, "/undo"));
-      addEntry({ kind: "notice", text: undone ? `Undid ${undone} change(s) from the last turn.` : "Nothing to undo." });
+      addEntry({ kind: "notice", text: undone ? `Undid ${undone} change(s).` : "Nothing to undo." });
       if (undone) refreshModel("undo");
     } catch (err) {
       toast(err.message, "error");
@@ -1075,6 +1077,7 @@
       v.load(data, { highlightChanges: same && reason !== "open" && reason !== "reload" });
       renderObjectsMenu();
       renderTree();  // which nodes are shown in the 3D view (their eye buttons)
+      renderRibbon();  // which commands suit the selected objects
     } catch (err) {
       if (state.project && state.project.id === pid && !m.etag) v.showMessage(`The model could not be shown: ${err.message}`);
       else toast(`The 3D view could not be updated: ${err.message}`, "error");
@@ -1116,7 +1119,47 @@
     for (const item of els.tree.querySelectorAll("[role=treeitem]")) {
       item.setAttribute("aria-selected", String(picked.has(item.dataset.name)));
     }
+    renderRibbon(items);
     updateProperties();
+  }
+
+  /** The command ribbon follows the selection, the busy state and what the 3D view shows. */
+  function renderRibbon(items) {
+    if (window.CopilotRibbon && state.ribbonReady) window.CopilotRibbon.render(items);
+  }
+
+  /** After a ribbon command changed the model: show the change, as after a copilot tool call. */
+  function afterCommand() {
+    refreshModel("live");
+    loadProjects();
+  }
+
+  /** Objects were shown or hidden in the 3D view (the model does not change). */
+  function viewChanged() {
+    if (!els.objectsMenu.hidden) renderObjectsMenu();
+    renderTree();
+    renderRibbon();
+  }
+
+  /** Put a request into the message box (the selection goes with it), ready to edit or send. */
+  function askCopilot(text) {
+    els.input.value = text;
+    els.input.focus();
+    els.input.setSelectionRange(text.length, text.length);
+  }
+
+  function wireRibbon() {
+    if (!window.CopilotRibbon) return;
+    window.CopilotRibbon.init({
+      root: els.ribbon, api, toast, h,
+      projectId: () => (state.project ? state.project.id : null),
+      busy: () => state.busy,
+      viewer: () => state.viewer,
+      info: () => state.info,
+      treeNode, treePath,
+      changed: afterCommand, viewChanged, ask: askCopilot,
+    });
+    state.ribbonReady = true;
   }
 
   function renderObjectsMenu() {
@@ -1130,7 +1173,7 @@
     for (const o of list) {
       const box = h("input", { type: "checkbox" });
       box.checked = o.visible;
-      box.addEventListener("change", () => { state.viewer.setVisible(o.name, box.checked); renderTree(); });
+      box.addEventListener("change", () => { state.viewer.setVisible(o.name, box.checked); renderTree(); renderRibbon(); });
       const swatch = h("span", { class: "swatch" });
       swatch.style.background = `rgb(${o.color.map((c) => Math.round(c * 255)).join(",")})`;
       menu.append(h("label", { title: o.name }, box, swatch, h("span", { class: "oname", text: o.label })));
@@ -1257,6 +1300,7 @@
       Object.assign(t, { pid, etag: res.headers.get("ETag"), data, error: "" });
       pruneSelection();
       renderTree();
+      renderRibbon();  // objects picked in the tree: their types
     } catch (err) {
       // keep showing the last tree; say so only when there is none yet
       if (state.project && state.project.id === pid && t.pid !== pid) { t.error = err.message; renderTree(); }
@@ -1275,6 +1319,22 @@
     let found = null;
     walkTree((n) => { if (!found && n.name === name) found = n; });
     return found;
+  }
+
+  /** The nodes above an object in the design tree, outermost first ([] at the top or when not found). */
+  function treePath(name) {
+    const trail = [];
+    const walk = (list) => {
+      for (const n of list) {
+        if (n.name === name) return true;
+        trail.push(n);
+        if (walk(n.children || [])) return true;
+        trail.pop();
+      }
+      return false;
+    };
+    walk((state.tree.data && state.tree.data.objects) || []);
+    return trail;
   }
 
   /** Objects picked in the tree stay selected while they exist; drop the ones that were deleted. */
@@ -1367,6 +1427,7 @@
     if (!o) return;
     v.setVisible(name, !o.visible);
     renderTree();
+    renderRibbon();
   }
 
   function focusTreeItem(item) {
@@ -1889,8 +1950,9 @@
     document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
-      // Esc closes an open menu first, then clears the 3D selection
-      if (!closeMenus() && state.viewer) state.viewer.clearSelection();
+      // Esc closes an open menu or ribbon popover first, then clears the 3D selection
+      if (closeMenus() || (window.CopilotRibbon && window.CopilotRibbon.close())) return;
+      if (state.viewer) state.viewer.clearSelection();
     });
 
     els.profile.addEventListener("change", async () => {
@@ -1950,6 +2012,7 @@
     wire();
     wireViewer();
     wireTree();
+    wireRibbon();
     wireProperties();
     wireSearch();
     createViewer();

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/viewer.js" defer></script>
   <script src="/static/settings.js" defer></script>
+  <script src="/static/ribbon.js" defer></script>
   <script src="/static/search.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
@@ -84,6 +85,9 @@
         </div>
       </header>
 
+      <!-- commands for what is selected in the 3D view or the design tree (ribbon.js) -->
+      <section id="ribbon" class="ribbon" aria-label="Commands for the selection"></section>
+
       <div class="workspace">
         <section class="chat" aria-label="Conversation">
           <div id="transcript" class="transcript" aria-live="polite"></div>
@@ -98,7 +102,7 @@
             <textarea id="input" rows="3"
                       placeholder="Describe what to model or change…  (Enter to send, Shift+Enter for a new line)"></textarea>
             <div class="composer-row">
-              <button type="button" id="undo" class="btn" title="Undo every change from the copilot's last turn">Undo turn</button>
+              <button type="button" id="undo" class="btn" title="Undo every change from the copilot's last turn, or the last command from the toolbar">Undo turn</button>
               <span class="spacer"></span>
               <button type="button" id="stop" class="btn" disabled>Stop</button>
               <button type="submit" id="send" class="btn primary">Send</button>
