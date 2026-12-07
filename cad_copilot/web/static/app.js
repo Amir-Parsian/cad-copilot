@@ -34,6 +34,7 @@
     mesh: { pid: null, etag: null, loading: false, again: null, timer: 0 },
     // the design tree of the open project; ``toggled``: per project, nodes opened or closed by hand
     tree: { pid: null, etag: null, data: null, error: "", loading: false, again: false, toggled: new Map(), hidden: false },
+    features: [],  // what the copilot can do, for the search (/api/features)
   };
 
   const els = {
@@ -862,7 +863,7 @@
   }
 
   function openSettings(tab) {
-    if (window.CopilotSettings) window.CopilotSettings.open(tab);
+    return window.CopilotSettings ? window.CopilotSettings.open(tab) : Promise.resolve();
   }
 
   function showEmpty() {
@@ -1481,6 +1482,266 @@
   }
 
   // ------------------------------------------------------------------
+  // search (Ctrl+K): the app's commands, what the copilot can do, models, projects, the open model's
+  // objects and its files. search.js matches and shows them; here is what each one is and does.
+  // ------------------------------------------------------------------
+  const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+  async function loadFeatures() {
+    try {
+      const { features } = await api("GET", "/api/features");
+      if (JSON.stringify(features) === JSON.stringify(state.features)) return;
+      state.features = features;
+    } catch (_) {
+      return; // the search still finds the commands
+    }
+    if (window.CopilotSearch) window.CopilotSearch.refresh();
+  }
+
+  function openSearch() {
+    if (!window.CopilotSearch) return;
+    closeMenus();
+    window.CopilotSearch.open();
+    loadFeatures(); // Settings may have turned tools on or off
+  }
+
+  /** Put text in the message box for the user to finish and send (nothing is sent). */
+  function writeToCopilot(text) {
+    const box = els.input;
+    const draft = box.value.replace(/\s+$/, "");
+    box.value = draft ? `${draft}\n${text}` : text;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+    box.scrollTop = box.scrollHeight;
+    box.classList.remove("flash");
+    void box.offsetWidth; // restart the animation
+    box.classList.add("flash");
+  }
+
+  async function openToolSettings(names) {
+    await openSettings("behaviour");
+    const title = $("#st-tools-title");
+    if (title && title.offsetParent) title.scrollIntoView({ block: "start" });
+    if (names && names.length) toast(`Turn on ${names.join(" and ")} under “Tools the copilot may use”, then save.`, "info", 8000);
+  }
+
+  function treeAncestors(name) {
+    const path = [];
+    const find = (list) => list.some((n) => {
+      if (n.name === name) return true;
+      path.push(n);
+      if (find(n.children || [])) return true;
+      path.pop();
+      return false;
+    });
+    return find((state.tree.data && state.tree.data.objects) || []) ? path : [];
+  }
+
+  /** An object found by the search: select it for the next message and show it in the design tree. */
+  function findObject(name) {
+    const n = treeNode(name);
+    if (!n) return;
+    const t = state.tree;
+    let toggled = t.toggled.get(t.pid);
+    if (!toggled) t.toggled.set(t.pid, (toggled = new Set()));
+    for (const a of treeAncestors(name)) {
+      if (!treeExpanded(a) && !toggled.delete(a.name)) toggled.add(a.name);
+    }
+    const v = state.viewer;
+    if (v) {
+      const sel = v.selection();
+      const only = sel.length === 1 && sel[0].object === name && !(sel[0].elements || []).length;
+      if (!only) v.selectObject(name, n.label, false);  // the tree's click would deselect it
+    }
+    renderTree();
+    const item = [...els.tree.querySelectorAll("[role=treeitem]")].find((x) => x.dataset.name === name);
+    if (item) {
+      item.scrollIntoView({ block: "nearest" });
+      const row = item.querySelector(".tree-row");
+      row.classList.remove("flash");
+      void row.offsetWidth;
+      row.classList.add("flash");
+    }
+    if (!v) toast("The 3D view is not available, so objects cannot be selected.", "error");
+    els.input.focus();
+  }
+
+  function openFile(f) {
+    const href = projectUrl(state.project.id, `/files/${encodePath(f.name)}`);
+    if (extOf(f.name) === ".svg") { previewFile(f, href); return; }
+    const a = h("a", { href, download: f.name.split("/").pop() });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
+  function searchItems() {
+    const p = state.project;
+    const v = state.viewer;
+    const items = [];
+    const needProject = p ? "" : "Open a project first";
+    const cmd = (id, title, run, more = {}) => items.push({ id: `cmd:${id}`, group: "Commands", title, run, ...more });
+    const projectCmd = (id, title, run, more = {}) => cmd(id, title, run, { disabled: needProject, ...more });
+
+    // -- commands ------------------------------------------------------------------------------
+    cmd("new-project", "New project", () => openDialog("create"), {
+      detail: "A project holds one model, its files and a conversation", keywords: ["create", "add", "start", "make"] });
+    projectCmd("upload", "Upload files…", () => els.fileInput.click(), {
+      detail: "Add STEP, IGES, STL, OBJ, FreeCAD, DXF or SVG files to the model",
+      keywords: ["add", "import", "open", "attach", "file", "step", "stl", "iges", "obj", "fcstd", "dxf", "svg"] });
+    for (const f of state.info.formats || []) {
+      const isDefault = p && (p.default_format || "step") === f.id;
+      projectCmd(`download-${f.id}`, `Download ${f.label}`, () => downloadModel(f.id), {
+        detail: `The current model as a ${f.ext} file${isDefault ? " (the Download button’s format)" : ""}`,
+        keywords: ["download", "export", "save", f.id, f.ext.slice(1)], searchOnly: !isDefault });  // one in the list
+    }
+    projectCmd("message", "Write to the copilot", () => els.input.focus(), {
+      detail: "Go to the message box", keywords: ["chat", "ask", "message", "prompt", "type", "input", "composer"] });
+    projectCmd("undo", "Undo the copilot’s last turn", undoTurn, {
+      detail: "Every change from its last reply, in one step", keywords: ["undo", "revert", "back", "rollback"],
+      disabled: needProject || (state.busy ? "The copilot is working" : "") });
+    projectCmd("stop", "Stop the copilot", stop, {
+      detail: "Cancel its reply", keywords: ["cancel", "halt", "abort", "interrupt"],
+      disabled: needProject || (state.busy ? "" : "The copilot is not working") });
+    projectCmd("reset", "New conversation", () => projectAction("reset"), {
+      detail: "Start the chat over; the model and its files stay", keywords: ["reset", "clear", "chat", "start over", "fresh"] });
+    projectCmd("compact", "Compact the conversation", () => projectAction("compact"), {
+      detail: "Summarize older turns for the model; the conversation here stays complete",
+      keywords: ["summarize", "context", "tokens", "shorten", "long"],
+      disabled: needProject || (state.busy ? "The copilot is working" : "") });
+    projectCmd("edit", "Rename or describe the project…", () => projectAction("edit"), {
+      keywords: ["rename", "edit", "name", "description", "title"] });
+    projectCmd("delete", "Delete the project…", () => projectAction("delete"), {
+      detail: "With its model, files and conversation", keywords: ["remove", "trash", "erase"] });
+
+    // the 3D view
+    const noView = needProject || (v ? "" : "The 3D view is not available");
+    const showView = () => { if (els.viewerPane.hidden) setViewerCollapsed(false); };
+    const VIEWS = [["fit", "Fit the model in the view", "F"], ["iso", "Isometric", "0"], ["front", "Front", "1"],
+      ["top", "Top", "2"], ["right", "Right", "3"], ["back", "Back", "4"], ["bottom", "Bottom", "5"], ["left", "Left", "6"]];
+    for (const [id, label, key] of VIEWS) {
+      cmd(`view-${id}`, id === "fit" ? label : `${label} view`, () => { showView(); v.setView(id); }, {
+        detail: "3D view", keywords: ["view", "camera", "orientation", "look", "standard", ...(id === "fit" ? ["zoom all"] : [])],
+        kbd: key, disabled: noView });
+    }
+    const edgesOn = els.edgesBtn.getAttribute("aria-pressed") === "true";
+    cmd("edges", edgesOn ? "Hide edges" : "Show edges", () => { showView(); els.edgesBtn.click(); }, {
+      detail: "3D view", keywords: ["edges", "lines", "wireframe", "outline", "toggle"], disabled: noView });
+    cmd("show-all", "Show every object", () => {
+      showView();
+      for (const o of v.list()) if (!o.visible) v.setVisible(o.name, true);
+      renderObjectsMenu();
+      renderTree();
+    }, { detail: "In the 3D view (the model does not change)", keywords: ["unhide", "visible", "objects", "reveal"],
+      disabled: noView || (v.list().some((o) => !o.visible) ? "" : "Every object is shown") });
+    cmd("clear-selection", "Clear the selection", () => v.clearSelection(), {
+      detail: "The faces, edges and objects picked for the next message", keywords: ["deselect", "unselect", "none"],
+      kbd: "Esc", disabled: noView || (v.selection().length ? "" : "Nothing is selected") });
+
+    // panels
+    const viewShown = !els.viewerPane.hidden;
+    projectCmd("panel-view", viewShown ? "Hide the 3D view" : "Show the 3D view", () => setViewerCollapsed(viewShown), {
+      keywords: ["panel", "3d", "viewer", "collapse", "expand", "toggle"] });
+    const filesShown = !els.filesPane.hidden;
+    projectCmd("panel-files", filesShown ? "Hide the files panel" : "Show the files panel",
+      () => setFilesCollapsed(filesShown), { keywords: ["panel", "files", "uploads", "collapse", "expand", "toggle"] });
+    projectCmd("panel-tree", state.tree.hidden ? "Show the design tree" : "Hide the design tree",
+      () => setTreeHidden(!state.tree.hidden), {
+        keywords: ["panel", "model tree", "features", "objects", "sidebar", "collapse", "expand", "toggle"] });
+
+    // the app
+    cmd("settings", "Settings", () => openSettings(), {
+      detail: "Models, API keys and how the copilot behaves", keywords: ["preferences", "options", "configure"] });
+    cmd("settings-models", "Models and API keys", () => openSettings("models"), {
+      detail: "Settings", keywords: ["settings", "model", "api key", "provider", "claude", "openai", "gemini", "ollama",
+        "local", "profile", "token"] });
+    cmd("settings-behaviour", "How the copilot behaves", () => openSettings("behaviour"), {
+      detail: "Settings: instructions, approvals, long conversations", keywords: ["settings", "behaviour", "behavior",
+        "instructions", "approval", "python", "steps", "compact", "context"] });
+    cmd("settings-tools", "Tools the copilot may use", () => openToolSettings(), {
+      detail: "Settings: turn CAD tools on or off", keywords: ["settings", "tools", "enable", "disable", "allow", "turn off"] });
+    if (state.info.desktop) {
+      cmd("quit", "Quit CAD Copilot", quitApp, { detail: "Stop the app and its CAD engine", keywords: ["exit", "close"] });
+    }
+
+    // -- what the copilot can do: picking one writes a starter request ------------------------
+    for (const f of state.features) {
+      items.push({
+        id: `feature:${f.id}`, group: "Ask the copilot to…", title: f.title, detail: f.summary,
+        keywords: [...f.keywords, f.category], hint: f.enabled ? f.category : "Off in Settings",
+        disabled: needProject,
+        run: f.enabled ? () => writeToCopilot(f.prompt) : () => openToolSettings(f.off),
+      });
+    }
+
+    // -- models for this project ---------------------------------------------------------------
+    if (p) {
+      const choose = (id) => {
+        if (els.profile.value === id) return;
+        els.profile.value = id;
+        els.profile.dispatchEvent(new Event("change"));
+      };
+      const def = state.profiles.profiles.find((x) => x.id === state.profiles.default);
+      items.push({ id: "model:default", group: "Models", title: `Use the default model${def ? ` (${def.name})` : ""}`,
+        detail: "For this project", keywords: ["model", "switch", "llm"], hint: p.profile ? "" : "in use",
+        run: () => choose("") });
+      for (const x of state.profiles.profiles) {
+        items.push({ id: `model:${x.id}`, group: "Models", title: `Use ${x.name}`,
+          detail: `${x.model}${x.ready ? "" : " · no API key yet"}`, keywords: ["model", "switch", "llm", x.kind],
+          hint: p.profile === x.id ? "in use" : "", run: () => choose(x.id) });
+      }
+    }
+
+    // -- projects ------------------------------------------------------------------------------
+    for (const x of state.projects) {
+      const current = p && p.id === x.id;
+      items.push({ id: `project:${x.id}`, group: "Projects", title: x.name, detail: x.description || "",
+        keywords: ["project", "open", "switch"], hint: current ? "open" : x.busy ? "working" : "",
+        run: () => { if (current) els.input.focus(); else location.hash = `#/p/${x.id}`; } });
+    }
+
+    // -- the open model's objects and files: only when searching ----------------------------------
+    if (p && state.tree.pid === p.id && state.tree.data) {
+      const parents = new Map();
+      walkTree((n) => { for (const c of n.children || []) parents.set(c.name, n.label); });
+      walkTree((n) => {
+        items.push({ id: `object:${p.id}:${n.name}`, group: "Objects in the model", title: n.label,
+          detail: `${n.type}${n.label !== n.name ? ` · ${n.name}` : ""}${n.error ? " · has an error" : ""}`,
+          keywords: [n.name, n.icon], hint: parents.has(n.name) ? `in ${parents.get(n.name)}` : "", searchOnly: true,
+          run: () => findObject(n.name) });
+      });
+    }
+    if (p) {
+      for (const f of p.files) {
+        items.push({ id: `file:${p.id}:${f.name}`, group: "Files", title: f.name,
+          detail: `${fmtSize(f.size)} · ${f.source === "upload" ? "uploaded" : "made by the copilot"}`,
+          keywords: ["file", f.kind], hint: extOf(f.name) === ".svg" ? "preview" : "download", searchOnly: true,
+          run: () => openFile(f) });
+      }
+    }
+
+    // -- anything else: ask in words -------------------------------------------------------------
+    items.push({ id: "ask", group: "", always: true, disabled: needProject,
+      title: (q) => `Ask the copilot: “${q.trim()}”`, detail: "Puts it in the message box; nothing is sent yet",
+      run: (q) => writeToCopilot(q.trim()) });
+    return items;
+  }
+
+  function wireSearch() {
+    if (!window.CopilotSearch) return;
+    window.CopilotSearch.init({ h, toast, items: searchItems });
+    $("#search-kbd").textContent = MAC ? "⌘K" : "Ctrl K";
+    $("#search-open").addEventListener("click", openSearch);
+    document.addEventListener("keydown", (e) => {
+      if (e.key.toLowerCase() !== "k" || !(MAC ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey || e.isComposing) return;
+      if (window.CopilotSearch.isOpen()) { e.preventDefault(); $("#search-dialog").close(); return; }
+      if (document.querySelector("dialog[open]")) return;  // not over another dialog
+      e.preventDefault();
+      openSearch();
+    });
+  }
+
+  // ------------------------------------------------------------------
   // the desktop app: this page is the app's window, FreeCAD its engine in the background
   // ------------------------------------------------------------------
   function showOverlay(title, text) {
@@ -1539,7 +1800,9 @@
     $("#open-settings").addEventListener("click", () => openSettings());
     $("#setup-open").addEventListener("click", () => openSettings());
     els.quit.addEventListener("click", quitApp);
-    if (window.CopilotSettings) window.CopilotSettings.init({ api, toast, h, onSaved: loadProfiles });
+    if (window.CopilotSettings) {
+      window.CopilotSettings.init({ api, toast, h, onSaved: () => { loadProfiles(); loadFeatures(); } });
+    }
     $("#new-project").addEventListener("click", () => openDialog("create"));
     $("#empty-new").addEventListener("click", () => openDialog("create"));
     $("#pd-cancel").addEventListener("click", () => els.dialog.close());
@@ -1627,6 +1890,7 @@
     wireViewer();
     wireTree();
     wireRibbon();
+    wireSearch();
     createViewer();
     try {
       const [info, profiles] = await Promise.all([api("GET", "/api/info"), api("GET", "/api/profiles")]);
@@ -1640,6 +1904,7 @@
       toast(`Cannot reach ${state.info.desktop ? "the CAD engine" : "the CAD Copilot server"}: ${err.message}`, "error", 15000);
     }
     renderSetup();
+    loadFeatures();
     await loadProjects();
     const m = location.hash.match(/^#\/p\/([0-9a-f]{12})$/);
     const wanted = m && state.projects.find((p) => p.id === m[1]);

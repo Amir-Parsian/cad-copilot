@@ -77,6 +77,9 @@ installing anything else.
   shapes it was made from) and follows every change. Click an object to select it for your next
   message ("make this sketch 5 mm wider"), point at it to light it up in the 3D view, and hide it in
   the view with the eye button.
+- **Search (Ctrl+K).** Find any command, anything the copilot can do (type "fillet", "laser",
+  "countersunk" or "weight"), a project, an object in the model or a file. Typos and initials work.
+  A CAD feature puts a starter request in the message box for you to adjust and send.
 - **Also a FreeCAD add-on and a web server.** The same copilot docks as a chat panel inside FreeCAD,
   and the app's interface can be served to browsers from a server.
 - **Benchmark.** 33 CAD tasks with geometric checks show which models actually build correct parts, and
@@ -284,6 +287,23 @@ How you work in the app:
    IGES, BREP, STL, OBJ, 3MF, PLY and FreeCAD. Files the copilot exports appear in the project's file
    list for download too, including DXF and SVG cutting files ("export the top face as DXF") and
    engineering drawings (PDF, SVG, DXF). SVG files have a preview button.
+
+**Search** with **Ctrl+K** (**⌘K** on a Mac) or the search field at the top of the sidebar. One box
+finds:
+
+- **commands**: new project, upload, download in any format, undo, stop, new or compacted conversation,
+  the standard views, edges, panels, settings, switching the project's model;
+- **what you can ask the copilot to do**, in your words: "round edges", "m5", "laser cut", "weight",
+  "collision", "bom". Choosing one writes an example request into the message box ("Fillet the selected
+  edges with a 2 mm radius.") for you to adjust and send. Nothing is sent by the search itself. Features
+  whose tools are turned off in Settings say so, and choosing one opens that setting;
+- **projects**, **objects in the model** (choosing one selects it for your next message and shows it in
+  the design tree) and **project files** (SVG drawings open in the preview, others download).
+
+Matching ignores case and accents, and finds words by their start, initials (`np`: New project), CamelCase
+labels (`pocket sk`: PocketSketch) and typos (`filet`, `chamfre`). Before you type, the list starts with
+what you used recently. If nothing fits, the last entry puts your words in the message box as a request
+to the copilot. ↑ and ↓ choose, Enter runs, Esc closes.
 
 How it behaves:
 

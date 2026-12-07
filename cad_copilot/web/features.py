@@ -1,0 +1,236 @@
+"""What the copilot can do, for the page's search (Ctrl+K).
+
+The CAD tools are written for the model; these entries are written for people: a title in the words
+a user would search for, a one-line summary, more words that should find it (synonyms, file
+extensions, the tool names), and a starter request that the page puts in the message box. Each entry
+names the tools it needs: an entry whose tools are not offered here is not listed, and one whose tools
+are turned off in Settings is listed as off, so the search can say where to turn it on.
+
+``tests/test_web.py`` checks that every tool is named by an entry or listed in :data:`BACKGROUND_TOOLS`,
+so a new tool cannot be left out of the search by accident.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Iterable, List, NamedTuple, Tuple
+
+
+class Feature(NamedTuple):
+    id: str
+    title: str
+    category: str
+    summary: str
+    keywords: Tuple[str, ...]
+    tools: Tuple[str, ...]  # all of them are needed
+    prompt: str
+
+
+#: tools the copilot uses on its own, in support of the features below (looking things up,
+#: checking its work); there is nothing for a user to ask for by name
+BACKGROUND_TOOLS = frozenset((
+    "get_object_details", "get_selection", "recompute", "undo", "set_view", "get_drawing_info",
+    "inspect_api", "manage_document",
+))
+
+
+def _f(id: str, title: str, category: str, summary: str, keywords: str, tools: str, prompt: str) -> Feature:
+    return Feature(id, title, category, summary, tuple(keywords.split()), tuple(tools.split()), prompt)
+
+
+FEATURES: Tuple[Feature, ...] = (
+    # -- create ------------------------------------------------------------------------------------
+    _f("primitive", "Box, cylinder, sphere and other solids", "Create",
+       "Make a box, cylinder, sphere, cone, torus, prism or wedge with given dimensions.",
+       "primitive cube block plate disc rod tube ellipsoid shape solid new", "create_primitive",
+       "Make a 60 × 40 × 20 mm box."),
+    _f("sketch", "Sketch", "Create",
+       "Draw a 2D profile with lines, arcs and circles, with dimensions and constraints.",
+       "2d profile outline contour constraint line arc circle rectangle polygon slot plane draw",
+       "create_sketch",
+       "Sketch a 50 × 30 mm rectangle with 5 mm rounded corners on the XY plane."),
+    _f("edit-sketch", "Change a sketch", "Create",
+       "Add geometry or constraints to a sketch, or change its dimensions.",
+       "edit modify constraint dimension resize wider longer", "edit_sketch",
+       "Make the selected sketch 5 mm wider."),
+    _f("extrude", "Extrude (pad)", "Create",
+       "Turn a closed sketch or face into a solid by pulling it straight out.",
+       "pad extrusion pull push thicken prism height", "extrude",
+       "Extrude the sketch 10 mm."),
+    _f("revolve", "Revolve (lathe, groove)", "Create",
+       "Spin a sketch around an axis: shafts, pulleys, knobs, grooves.",
+       "revolution lathe turn turned spin axis shaft groove rotational", "revolve",
+       "Revolve the sketch 360° around the Z axis to make a shaft."),
+    _f("loft", "Loft", "Create",
+       "Blend a solid through two or more profiles, such as a square into a circle.",
+       "blend transition profiles transform taper", "loft",
+       "Loft from a 40 mm square to a 20 mm circle 30 mm above it."),
+    _f("sweep", "Sweep along a path", "Create",
+       "Move a profile along a path to make pipes, rails and bent rods.",
+       "path pipe tube rod rail wire bend bent trajectory", "sweep",
+       "Sweep a 6 mm circle along an L-shaped path with 40 mm legs and a 10 mm bend radius."),
+    _f("body", "PartDesign Body", "Create",
+       "Start a PartDesign Body: a feature chain of pads, pockets and holes.",
+       "partdesign feature chain container parametric", "create_body",
+       "Start a PartDesign Body for this part."),
+    # -- modify ------------------------------------------------------------------------------------
+    _f("fillet", "Fillet (round edges)", "Modify",
+       "Round edges with a radius.",
+       "round rounded radius blend smooth edges corner", "fillet",
+       "Fillet the selected edges with a 2 mm radius."),
+    _f("chamfer", "Chamfer (bevel edges)", "Modify",
+       "Cut edges at an angle by a distance.",
+       "bevel bevelled edge break corner", "chamfer",
+       "Chamfer the top edges by 1 mm."),
+    _f("holes", "Holes for screws", "Modify",
+       "Clearance, tapped, counterbored and countersunk holes for metric screws M1.6 to M24.",
+       "hole drill drilled thread threaded tap tapped metric bolt screw counterbore counterbored countersink "
+       "countersunk cbore csk m3 m4 m5 m6 m8 iso", "hole",
+       "Add four M5 through holes, 8 mm from each corner of the top face."),
+    _f("pocket", "Pocket (cut a sketch)", "Modify",
+       "Cut a sketch into the part: recesses, slots, windows.",
+       "cut recess slot cavity window depression subtract", "pocket",
+       "Cut a 3 mm deep pocket with the selected sketch."),
+    _f("shell", "Shell (hollow out)", "Modify",
+       "Hollow a solid to a wall thickness, leaving chosen faces open.",
+       "hollow wall thickness enclosure open box cup case housing", "shell",
+       "Hollow the part into a 2 mm shell, open at the top face."),
+    _f("boolean", "Union, cut and intersection", "Modify",
+       "Combine solids: join them, subtract one from another, or keep the overlap.",
+       "boolean fuse union combine join merge add subtract difference minus common intersect", "boolean",
+       "Subtract the cylinder from the box."),
+    _f("pattern", "Pattern and mirror", "Modify",
+       "Repeat a feature in a row, a grid or around an axis, or mirror it.",
+       "array repeat linear polar circular radial grid mirror symmetric symmetry copies", "pattern",
+       "Repeat the hole 6 times around the Z axis."),
+    _f("transform", "Move or rotate", "Modify",
+       "Move an object, rotate it, or place it at a position.",
+       "translate position place placement align turn rotation offset", "transform_object",
+       "Move the selected part 20 mm along X."),
+    _f("copy", "Copy an object", "Modify",
+       "Duplicate an object, as a plain copy or one that follows the original.",
+       "duplicate clone", "copy_object",
+       "Make a copy of the selected part, 50 mm to the right."),
+    _f("delete", "Delete objects", "Modify",
+       "Remove objects from the model.",
+       "remove erase", "delete_objects",
+       "Delete the selected object."),
+    _f("property", "Change a dimension or property", "Modify",
+       "Change an object's length, radius, angle or any other property.",
+       "edit resize size dimension length width height radius diameter value bigger smaller longer taller",
+       "set_property",
+       "Make the part 10 mm longer."),
+    _f("parameters", "Parameters and expressions", "Modify",
+       "Drive dimensions from named parameters in a spreadsheet, or from formulas.",
+       "parametric spreadsheet variable formula expression driven design table", "set_parameters set_expression",
+       "Put the length, width and thickness in a parameter spreadsheet so I can change them later."),
+    # -- inspect -----------------------------------------------------------------------------------
+    _f("overview", "Describe the model", "Inspect",
+       "What the model is made of: its objects, their sizes and how they were built.",
+       "overview summary objects list describe what tree contents", "get_document_info",
+       "What is this part? Give me its overall size and volume."),
+    _f("measure", "Measure", "Inspect",
+       "Distances, lengths, radii, angles, areas, volumes and overall size.",
+       "distance length size dimension volume area radius diameter angle bounding box gap", "measure",
+       "Measure the distance between the two holes."),
+    _f("topology", "Find faces and edges", "Inspect",
+       "List a part's faces, edges or vertices, filtered by kind or position, such as \"top edges\".",
+       "topology face faces edge edges vertex vertices find which circular planar", "get_topology",
+       "List the circular edges on the top face."),
+    _f("check", "Check the geometry", "Inspect",
+       "Check that a part is one valid, closed solid.",
+       "validate valid error errors broken solid closed watertight repair", "check_geometry",
+       "Check that the part is one valid solid."),
+    _f("material", "Assign a material", "Inspect",
+       "Make parts from steel, aluminium, plastics or woods, from a built-in table or FreeCAD's library.",
+       "steel aluminium aluminum stainless brass copper titanium plastic abs pla petg nylon wood density",
+       "set_material",
+       "Make the part from stainless steel 304."),
+    _f("mass", "Mass, centre of mass and inertia", "Inspect",
+       "Weigh parts from their materials, and find their centre of mass and inertia.",
+       "weight weigh heavy density center centre gravity cog moment inertia", "mass_properties",
+       "What does the part weigh in aluminium 6061, and where is its centre of mass?"),
+    # -- view --------------------------------------------------------------------------------------
+    _f("appearance", "Colour, transparency and visibility", "View",
+       "Colour objects, make them see-through, or hide and show them.",
+       "color colour paint transparent transparency see-through hide show visible appearance", "set_appearance",
+       "Colour the part blue and make the cylinder 50% transparent."),
+    _f("look", "Let the copilot look at the model", "View",
+       "The copilot takes a picture of the 3D view to check its work (needs a model that reads images).",
+       "screenshot picture image vision visual look see render check", "capture_view",
+       "Take a look at the model and tell me if anything looks wrong."),
+    # -- files -------------------------------------------------------------------------------------
+    _f("export", "Export STEP, STL, IGES, OBJ, 3MF…", "Files",
+       "Save the model or some of its parts as a file in the project.",
+       "export save file step stp stl iges igs brep obj 3mf fcstd 3d print printing", "export_file",
+       "Export the part as STEP and as STL."),
+    _f("import", "Import a file into the model", "Files",
+       "Add an uploaded STEP, IGES, STL, OBJ or FreeCAD file to the model.",
+       "import open load add step stp stl iges obj fcstd mesh", "import_file",
+       "Add the uploaded file to the model next to the existing part."),
+    _f("import-2d", "DXF or SVG as a sketch", "Files",
+       "Turn a DXF or SVG drawing into a sketch you can extrude or cut.",
+       "dxf svg 2d import drawing outline sketch illustrator inkscape autocad", "import_file",
+       "Turn the uploaded DXF into a sketch and extrude it 5 mm."),
+    _f("export-2d", "DXF or SVG for laser cutting", "Files",
+       "Export a face, section or projection as DXF or SVG for laser, waterjet, plasma or CNC router.",
+       "dxf svg 2d laser cut cutting waterjet plasma cnc router flat profile outline section projection",
+       "export_2d",
+       "Export the top face as a DXF for laser cutting."),
+    # -- drawings ----------------------------------------------------------------------------------
+    _f("drawing", "Engineering drawing (PDF, SVG, DXF)", "Drawings",
+       "A dimensioned drawing on an ISO sheet with a title block, in first- or third-angle projection.",
+       "techdraw drawing sheet blueprint print 2d views orthographic projection title block a4 a3 pdf",
+       "create_drawing export_drawing",
+       "Make an A3 drawing with front, top, right and iso views, dimensions and hole callouts, as PDF and SVG."),
+    _f("dimensions", "Dimensions and hole callouts", "Drawings",
+       "Dimension a drawing: overall sizes, hole callouts and hole positions.",
+       "dimension dimensions callout callouts annotate annotation hole position drawing", "add_dimensions",
+       "Add the overall dimensions and hole callouts to the drawing."),
+    _f("section", "Section view", "Drawings",
+       "Add a view of the part cut by a plane to a drawing.",
+       "section cross-section cut view a-a drawing", "add_section_view",
+       "Add a section view through the middle of the part to the drawing."),
+    # -- assemblies --------------------------------------------------------------------------------
+    _f("assembly", "Assembly", "Assemblies",
+       "Put parts together in an assembly; repeated parts share their geometry.",
+       "assemble assembly parts link links container product", "create_assembly add_part",
+       "Make an assembly with the base plate and two copies of the bracket."),
+    _f("joints", "Mate parts with joints", "Assemblies",
+       "Fix parts, or mate them with fixed, revolute, slider and other joints (FreeCAD 1.0+).",
+       "joint joints mate constrain constraint fixed revolute slider hinge align coincident", "add_joint",
+       "Fix the plate and mate the bracket's bottom face to the plate's top face."),
+    _f("interference", "Collisions and clearance", "Assemblies",
+       "Find parts that overlap or touch, and how far apart the others are.",
+       "interference collision collide clash overlap clearance gap touch touching", "check_interference",
+       "Check the assembly for collisions."),
+    _f("bom", "Bill of materials", "Assemblies",
+       "List an assembly's parts with quantities, materials and masses.",
+       "bom parts list quantity quantities count", "bill_of_materials",
+       "Make a bill of materials for the assembly."),
+    # -- advanced ----------------------------------------------------------------------------------
+    _f("python", "Run Python in FreeCAD", "Advanced",
+       "For anything the other tools cannot do; asks you before it runs.",
+       "python script code macro api custom freecad", "run_python",
+       "Use Python in FreeCAD to list every object's volume."),
+)
+
+
+def features_public(available: Iterable[str], disabled: Iterable[str] = ()) -> List[Dict[str, Any]]:
+    """The catalog as the page sees it.
+
+    ``available``: the tools this app offers (before the user's Settings); ``disabled``: the ones
+    turned off in Settings. An entry needing a tool that is not offered is left out; one needing a
+    tool that is turned off is listed with ``enabled`` False and the tools that are ``off``.
+    """
+    have = set(available)
+    off = set(disabled)
+    out = []
+    for f in FEATURES:
+        if not set(f.tools) <= have:
+            continue
+        out.append({
+            "id": f.id, "title": f.title, "category": f.category, "summary": f.summary,
+            "keywords": list(f.keywords) + list(f.tools), "prompt": f.prompt,
+            "enabled": not (set(f.tools) & off), "off": [t for t in f.tools if t in off],
+        })
+    return out
