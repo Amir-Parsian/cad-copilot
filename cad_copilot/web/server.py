@@ -26,6 +26,9 @@ JSON API (all paths under ``/api``)::
                                            cad_copilot/scene/model.py); ETag / If-None-Match, gzip
     GET    /projects/<id>/tree                the design tree: objects nested as in FreeCAD's model tree
                                            (cad_copilot/scene/tree.py); ETag / If-None-Match
+    GET    /projects/<id>/properties?object=Pad[&element=Face3]
+                                           what the Properties panel shows for an object or one of its
+                                           faces and edges (cad_copilot/scene/properties.py)
     POST   /projects/<id>/chat                {message, selection?, camera?} -> {turn}
     POST   /projects/<id>/command             {tool, args} -> {tool, changed, result}: a toolbar command
                                            (fillet, measure, ...; service.COMMAND_TOOLS) run directly
@@ -103,6 +106,7 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("GET", r"/api/projects/%s/model" % _PID, "download_model"),
         ("GET", r"/api/projects/%s/mesh" % _PID, "mesh"),
         ("GET", r"/api/projects/%s/tree" % _PID, "tree"),
+        ("GET", r"/api/projects/%s/properties" % _PID, "properties"),
         ("POST", r"/api/projects/%s/chat" % _PID, "chat"),
         ("POST", r"/api/projects/%s/command" % _PID, "command"),
         ("GET", r"/api/projects/%s/events" % _PID, "events"),
@@ -483,6 +487,9 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(tree, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self._headers(200, "application/json; charset=utf-8", len(body), headers)
         self.wfile.write(body)
+
+    def h_properties(self, pid: str) -> None:
+        self._json(self.svc.properties(pid, self.query.get("object") or "", self.query.get("element") or ""))
 
     def h_chat(self, pid: str) -> None:
         data = self._body_json()

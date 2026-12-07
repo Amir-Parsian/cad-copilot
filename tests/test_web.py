@@ -147,6 +147,20 @@ class FakeBackend:
                                                State=[], InList=[], Base=base, Shape="a shape"))
         return design_tree(doc)
 
+    def properties(self, ctx, name, element):
+        """Every object is a solid with 6 faces and 12 edges (in name only), as in its scene."""
+        self.record()
+        self.property_calls = getattr(self, "property_calls", 0) + 1
+        if name not in self.docs[self.active]["objects"]:
+            raise ToolError("%s is not in the model any more" % name)
+        sections = [{"id": "group:Base", "title": "Base", "rows": [{"name": "Placement", "value": "(0, 0, 0) mm"}]}]
+        if element:
+            if int("".join(c for c in element if c.isdigit())) > (6 if element.startswith("Face") else 12):
+                raise ToolError("there is no %s" % element)
+            sections.insert(0, {"id": "element", "title": element, "rows": [{"name": "Surface", "value": "Plane"}]})
+        return {"object": name, "label": name.upper(), "type": "Part::Feature", "icon": "solid",
+                "element": element or None, "error": "", "sections": sections}
+
     def check_selection(self, ctx, items):
         self.record()
         out = []
@@ -758,6 +772,32 @@ def test_tree_endpoint_etag_and_updates(web):
     assert c.request("GET", "/api/projects/%s/tree" % pid, headers={"If-None-Match": etag})[0] == 304
     assert web.backend.threads == {"cad-copilot-freecad"}
     assert c.request("GET", "/api/projects/zzzzzzzzzzzz/tree")[0] == 404
+
+
+def test_properties_of_objects_faces_and_edges(web):
+    c = web.client
+    pid = new_project(c)
+    c.upload(pid, "bracket.step", b"STEP")
+    url = "/api/projects/%s/properties" % pid
+    status, data = c.json("GET", url + "?object=bracket.step")
+    assert status == 200 and (data["object"], data["label"], data["element"]) == ("bracket.step", "BRACKET.STEP", None)
+    assert [s["id"] for s in data["sections"]] == ["group:Base"]
+    status, data = c.json("GET", url + "?object=%s&element=Face6" % urllib.parse.quote("bracket.step"))
+    assert status == 200 and data["element"] == "Face6" and data["sections"][0]["id"] == "element"
+    # what is gone, or never was, is "not found"; malformed requests never reach FreeCAD
+    status, data = c.json("GET", url + "?object=bracket.step&element=Face7")
+    assert status == 404 and data["error"] == "there is no Face7"
+    status, data = c.json("GET", url + "?object=gone")
+    assert status == 404 and data["error"] == "gone is not in the model any more"
+    calls = web.backend.property_calls
+    assert c.json("GET", url)[0] == 400
+    assert c.json("GET", url + "?object=" + "x" * 201)[0] == 400
+    status, data = c.json("GET", url + "?object=bracket.step&element=Solid1")
+    assert status == 400 and "not a face, edge or vertex name" in data["error"]
+    assert web.backend.property_calls == calls == 4
+    assert c.request("GET", "/api/projects/zzzzzzzzzzzz/properties?object=x")[0] == 404
+    assert c.request("POST", url + "?object=bracket.step")[0] == 405
+    assert web.backend.threads == {"cad-copilot-freecad"}
 
 
 def test_chat_with_selection_and_camera(web):
