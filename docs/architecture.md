@@ -390,6 +390,22 @@ is the same page the web app serves, so there is one UI to maintain.
   exist) and stores them in `ctx.state`; `<freecad_context>` gets a `User selection:` line, and
   `get_selection` falls back to it when there is no GUI. The camera is what `capture_view`'s "current"
   view uses.
+- **Command ribbon.** `static/ribbon.js` draws the ribbon from the viewer's selection (faces, edges,
+  whole objects from the tree) and the object types in the mesh and tree: each command says whether it
+  suits the selection and, if not, why. Its commands are tool calls the page makes itself:
+  `POST /api/projects/<id>/command {tool, args}` runs one of `COMMAND_TOOLS` (fillet, chamfer, shell,
+  hole, extrude, pocket, measure, mass_properties, set_material, set_appearance, delete_objects) with
+  the registry's validation and the agent's tool context, on the FreeCAD thread, refused (409) while a
+  turn runs. `ToolContext.run_command` invokes it; in FreeCAD a mutating command keeps only its own
+  transaction in `turn_transactions`, so **Undo turn** reverts that command alone, and a failed one is
+  rolled back like any tool call (422 with the tool's message). A change is saved like a turn, and a
+  one-line note (`fillet(object=Box, edges=["Edge1"], radius=2) -> created Fillet`) waits in the
+  runtime until the next turn's `<freecad_context>` ("Changes the user made with the toolbar since your
+  last turn: ..."), so the copilot knows the model moved under it; an undone command's note is dropped.
+  `set_appearance` has no undo step of its own (colours are document properties set outside a
+  transaction) but is saved and noted. Hole positions come from the clicked point: the viewer casts a
+  ray through the click into the picked face's triangles (Möller-Trumbore) and keeps the hit with the
+  face.
 - **Views without a GUI.** `capture_view` no longer requires the GUI: without one it renders the cached
   scene with the pure-Python z-buffer renderer in `scene/raster.py` (flat shading, visible edges, about
   0.3 s for 70,000 triangles at 1024 x 768) and encodes the PNG with `zlib`. `set_view` still needs a

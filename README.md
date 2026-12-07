@@ -29,6 +29,10 @@ installing anything else.
 - **Its own app, FreeCAD in the background.** Projects, chat, a 3D view where you pick faces and
   edges, uploads and downloads, and settings for models and keys, all in one window. FreeCAD does the
   CAD work unseen; if it crashes on bad geometry, the app starts it again and carries on.
+- **A command ribbon for what you pick.** Click an edge and the ribbon above the chat offers Fillet and
+  Chamfer; click a face and it offers Hole and Shell; click a sketch in the design tree and it offers
+  Extrude and Pocket. Material, colour, mass, measure, delete and view commands are always there, and
+  **Ask copilot** suggests requests about the selection.
 - **Streaming chat.** Replies stream in. Each tool call shows as a line you can click to expand, and
   Stop cancels mid-reply.
 - **50 CAD tools**:
@@ -255,7 +259,27 @@ How you work in the app:
    The selection shows above the message box (for example `bracket: Face6, Edge3`) and is sent with
    your next message, so *"fillet these edges by 1 mm"* or *"what is the area of this face?"* works.
    After the copilot changes an object, its face and edge names can change, so its selection is cleared.
-5. **Download the changed model** with **Download**. The default is the format you uploaded, saved
+5. **Use the commands for the selection.** The ribbon under the project's title shows what you picked
+   and the commands that suit it:
+   - **Edges:** Fillet and Chamfer (edges of one part).
+   - **Faces:** Hole (one flat face; screw clearance, tapped or plain, at the point you clicked or the
+     face's centre, through or to a depth, with a counterbore or countersink) and Shell (hollow the
+     part, leaving the selected faces open).
+   - **Sketch:** Extrude (along the sketch's normal, reversed or both sides) and Pocket (sketches in a
+     Body).
+   - **Part:** Material (from the materials table), Colour, Mass (with the material's density) and
+     Delete (asks first, and again if other features use the object).
+   - **Inspect:** Measure one face or edge (area, length, radius), or the distance and angle between
+     two. **View:** Zoom to, Hide, Isolate and Show all change the 3D view only.
+   - **Ask copilot:** suggested requests for the selection (for example *"Add four M4 clearance holes
+     6 mm from the corners of this face"*); picking one puts it in the message box for you to edit.
+
+   A command that needs something else says why in its tooltip (for example *"Holes go into flat
+   faces"*). Each change works like a copilot change: it runs in one undo step, a change FreeCAD cannot
+   make is rolled back with its error shown, **Undo turn** reverts the last one, and the copilot is told
+   about your changes with your next message. While the copilot is working, the commands that change or
+   measure the model are off.
+6. **Download the changed model** with **Download**. The default is the format you uploaded, saved
    under the uploaded file's name (`bracket.step` comes back as `bracket.step`). The ▾ menu offers STEP,
    IGES, BREP, STL, OBJ, 3MF, PLY and FreeCAD. Files the copilot exports appear in the project's file
    list for download too, including DXF and SVG cutting files ("export the top face as DXF") and
@@ -268,7 +292,8 @@ How it behaves:
 - If FreeCAD crashes, the app starts it again and tells you; the project is as it was after the last
   finished turn. If it crashes a fourth time within two minutes, the app stops and shows the engine's
   last output.
-- **Undo turn** reverts the copilot's last request. **Stop** cancels the current one.
+- **Undo turn** reverts the copilot's last request, or the last change from the ribbon if you made one
+  after it (colours are kept). **Stop** cancels the current request.
 - Long conversations are compacted for the model automatically (see
   [Long conversations](#long-conversations)); **⋯ → Compact conversation** does it on request.
 - When the copilot wants to run Python, the page asks you first (**Run**, **Always allow in this chat**,

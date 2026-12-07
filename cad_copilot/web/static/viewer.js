@@ -148,7 +148,8 @@
       this.objects = [];
       this.hidden = new Set();
       this.showEdges = true;
-      this.selected = new Map(); // object name -> {label, elements: Set}; no elements: the whole object
+      // object name -> {label, elements: Set, points: Map(face -> [x, y, z] clicked)}; no elements: the whole object
+      this.selected = new Map();
       this.hover = 0;
       this.hoverName = null; // an object highlighted from outside the view (the design tree)
       this.flash = new Map(); // object name -> start time
@@ -274,7 +275,9 @@
         const edgePos = decode(src.edge_positions, Float32Array);
         const edgeVerts = decode(src.edge_verts, Uint32Array);
         o.positions = pos;
+        o.indices = idx;
         o.edgePositions = edgePos;
+        o.edgeVerts = edgeVerts;
         o.triCount = idx.length / 3;
         o.indexType = this.uint32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
         o.indexSize = this.uint32 ? 4 : 2;
@@ -400,7 +403,8 @@
 
     /** Shown objects, for the object list: [{name, label, color, visible}]. */
     list() {
-      return this.objects.map((o) => ({ name: o.name, label: o.label, color: o.color, visible: !this.hidden.has(o.name) }));
+      return this.objects.map((o) => ({ name: o.name, label: o.label, color: o.color, visible: !this.hidden.has(o.name),
+        type: o.type, kind: o.kind }));
     }
 
     setVisible(name, visible) {
@@ -416,23 +420,25 @@
     }
 
     // -------------------------------------------------------------- camera
-    /** A camera looking along a direction with the visible objects fitted into the view. */
-    fitted(direction, up, aspect) {
+    /** A camera looking along a direction with the visible objects fitted into the view.
+     *  ``points(fn)`` calls fn(array, i) for each point to fit instead (see fitSelection). */
+    fitted(direction, up, aspect, points) {
       const cam = { direction: norm(direction), up: norm(up), center: [0, 0, 0], height: 100 };
       const [r, u] = basis(cam);
       let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
-      for (const o of this.objects) {
-        if (this.hidden.has(o.name)) continue;
-        for (const pts of [o.positions, o.edgePositions]) {
-          for (let i = 0; i < pts.length; i += 3) {
-            const x = pts[i] * r[0] + pts[i + 1] * r[1] + pts[i + 2] * r[2];
-            const y = pts[i] * u[0] + pts[i + 1] * u[1] + pts[i + 2] * u[2];
-            if (x < x0) x0 = x; if (x > x1) x1 = x;
-            if (y < y0) y0 = y; if (y > y1) y1 = y;
-          }
+      const each = points || ((fn) => {
+        for (const o of this.objects) {
+          if (this.hidden.has(o.name)) continue;
+          for (const pts of [o.positions, o.edgePositions]) for (let i = 0; i < pts.length; i += 3) fn(pts, i);
         }
-      }
-      if (x0 > x1) return cam;
+      });
+      each((pts, i) => {
+        const x = pts[i] * r[0] + pts[i + 1] * r[1] + pts[i + 2] * r[2];
+        const y = pts[i] * u[0] + pts[i + 1] * u[1] + pts[i + 2] * u[2];
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+      });
+      if (x0 > x1) return points ? null : cam;
       const a = aspect || this.aspect();
       cam.center = add(scale(r, (x0 + x1) / 2), scale(u, (y0 + y1) / 2));
       if (this.bounds) { // keep the centre's depth inside the model
@@ -440,8 +446,36 @@
         const f = norm(scale(cam.direction, -1));
         cam.center = add(cam.center, scale(f, dot(mid, f) - dot(cam.center, f)));
       }
-      cam.height = Math.max(y1 - y0, (x1 - x0) / a, 1e-3) * 1.12;
+      // a single edge or a small face still shows some of what is around it
+      const floor = points && this.bounds ? len(sub(this.bounds.max, this.bounds.min)) * 0.08 : 1e-3;
+      cam.height = Math.max(y1 - y0, (x1 - x0) / a, floor) * 1.12;
       return cam;
+    }
+
+    /** Zoom to the selected objects, faces and edges that are shown. False when none of them is. */
+    fitSelection() {
+      if (!this.camera) return false;
+      const byName = new Map(this.objects.map((o) => [o.name, o]));
+      const parts = [];
+      for (const [name, s] of this.selected) {
+        const o = byName.get(name);
+        if (!o || this.hidden.has(name)) continue;
+        if (!s.elements.size) { parts.push([o.positions, 0, o.positions.length / 3], [o.edgePositions, 0, o.edgePositions.length / 3]); continue; }
+        for (const el of s.elements) {
+          const n = Number(el.replace(/^\D+/, "")) - 1;
+          if (el.startsWith("Face") && n < o.faces) {
+            for (let t = o.faceTris[n] * 3; t < o.faceTris[n + 1] * 3; t++) parts.push([o.positions, o.indices[t], o.indices[t] + 1]);
+          } else if (el.startsWith("Edge") && n < o.edges) {
+            parts.push([o.edgePositions, o.edgeVerts[n], o.edgeVerts[n + 1]]);
+          }
+        }
+      }
+      const cam = this.fitted(this.camera.direction, basis(this.camera)[1], null, (fn) => {
+        for (const [pts, from, to] of parts) for (let v = from; v < to; v++) fn(pts, v * 3);
+      });
+      if (!cam) return false;
+      this.animateTo(cam);
+      return true;
     }
 
     aspect() { return this.canvas.width && this.canvas.height ? this.canvas.width / this.canvas.height : 1; }
@@ -829,9 +863,71 @@
     }
 
     // -------------------------------------------------------------- selection
-    /** [{object, label, elements}] in the order the user picked them. */
+    /** [{object, label, elements, points}] in the order the user picked them; ``points`` holds, per picked
+     *  face, the point on it that was clicked (model coordinates). */
     selection() {
-      return [...this.selected.entries()].map(([object, s]) => ({ object, label: s.label, elements: [...s.elements] }));
+      return [...this.selected.entries()].map(([object, s]) => ({
+        object, label: s.label, elements: [...s.elements], points: Object.fromEntries(s.points) }));
+    }
+
+    /** A shown face as {center, normal, planar, area}: area-weighted from its triangles. Null if not shown. */
+    faceInfo(name, element) {
+      const o = this.objects.find((x) => x.name === name);
+      const f = /^Face\d+$/.test(element) ? Number(element.slice(4)) - 1 : -1;
+      if (!o || f < 0 || f >= o.faces) return null;
+      const p = o.positions;
+      const at = (v) => [p[v * 3], p[v * 3 + 1], p[v * 3 + 2]];
+      let area = 0;
+      let center = [0, 0, 0];
+      let sum = [0, 0, 0];
+      const normals = [];
+      for (let t = o.faceTris[f]; t < o.faceTris[f + 1]; t++) {
+        const a = at(o.indices[t * 3]);
+        const b = at(o.indices[t * 3 + 1]);
+        const c = at(o.indices[t * 3 + 2]);
+        const n = cross(sub(b, a), sub(c, a));
+        const w = len(n) / 2;
+        if (w <= 0) continue;
+        area += w;
+        center = add(center, scale(add(add(a, b), c), w / 3));
+        sum = add(sum, n);
+        normals.push(scale(n, 1 / (2 * w)));
+      }
+      if (area <= 0) return null;
+      const normal = norm(sum);
+      // flat when every triangle faces the same way (a cylinder's or a fillet's triangles do not)
+      const planar = len(sum) > 1e-12 && normals.every((n) => Math.abs(dot(n, normal)) > 0.9999);
+      return { center: scale(center, 1 / area), normal, planar, area };
+    }
+
+    /** Where the line of sight through a canvas point (CSS pixels) meets face ``f`` of ``o``, nearest the eye. */
+    pointOnFace(o, f, cssX, cssY) {
+      const c = this.camera;
+      const [r, u, fwd] = basis(c);
+      const mm = c.height / (this.canvas.clientHeight || 1);
+      const origin = add(c.center, add(scale(r, (cssX - this.canvas.clientWidth / 2) * mm),
+        scale(u, -(cssY - this.canvas.clientHeight / 2) * mm)));
+      const p = o.positions;
+      const at = (v) => [p[v * 3], p[v * 3 + 1], p[v * 3 + 2]];
+      let best = null;
+      let bestT = Infinity;
+      for (let t = o.faceTris[f]; t < o.faceTris[f + 1]; t++) { // Moller-Trumbore, both sides
+        const a = at(o.indices[t * 3]);
+        const e1 = sub(at(o.indices[t * 3 + 1]), a);
+        const e2 = sub(at(o.indices[t * 3 + 2]), a);
+        const pv = cross(fwd, e2);
+        const det = dot(e1, pv);
+        if (Math.abs(det) < 1e-12) continue;
+        const tv = sub(origin, a);
+        const bu = dot(tv, pv) / det;
+        if (bu < -1e-6 || bu > 1 + 1e-6) continue;
+        const qv = cross(tv, e1);
+        const bv = dot(fwd, qv) / det;
+        if (bv < -1e-6 || bu + bv > 1 + 1e-6) continue;
+        const d = dot(e2, qv) / det;
+        if (d < bestT) { bestT = d; best = add(a, add(scale(e1, bu), scale(e2, bv))); }
+      }
+      return best;
     }
 
     clearSelection() {
@@ -852,11 +948,11 @@
       if (!additive) {
         const only = current && !current.elements.size && this.selected.size === 1;
         this.selected.clear();
-        if (!only) this.selected.set(name, { label, elements: new Set() });
+        if (!only) this.selected.set(name, { label, elements: new Set(), points: new Map() });
       } else if (current) {
         this.selected.delete(name);
       } else {
-        this.selected.set(name, { label, elements: new Set() });
+        this.selected.set(name, { label, elements: new Set(), points: new Map() });
       }
       this.emitSelection();
       this.render();
@@ -869,7 +965,8 @@
       this.render();
     }
 
-    selectId(id, additive) {
+    /** Select what a pick id names; ``at`` is the canvas point clicked (CSS pixels), kept for faces. */
+    selectId(id, additive, at) {
       const hit = this.pickTable[id];
       if (!hit) {
         if (!additive) this.clearSelection();
@@ -877,19 +974,26 @@
       }
       const o = hit.obj;
       const element = hit.kind === "face" ? `Face${hit.index + 1}` : hit.kind === "edge" ? `Edge${hit.index + 1}` : null;
+      const point = hit.kind === "face" && at ? this.pointOnFace(o, hit.index, at[0], at[1]) : null;
+      const entry = () => {
+        const points = new Map();
+        if (point) points.set(element, point);
+        return { label: o.label, elements: new Set(element ? [element] : []), points };
+      };
       const current = this.selected.get(o.name);
       const has = current && (element ? current.elements.has(element) : true);
       if (!additive) {
         const only = has && this.selected.size === 1 && (element ? current.elements.size === 1 : true);
         this.selected.clear();
-        if (!only) this.selected.set(o.name, { label: o.label, elements: new Set(element ? [element] : []) });
+        if (!only) this.selected.set(o.name, entry());
       } else if (has) {
-        if (element) current.elements.delete(element);
+        if (element) { current.elements.delete(element); current.points.delete(element); }
         if (!element || !current.elements.size) this.selected.delete(o.name);
       } else if (current) {
         current.elements.add(element);
+        if (point) current.points.set(element, point);
       } else {
-        this.selected.set(o.name, { label: o.label, elements: new Set(element ? [element] : []) });
+        this.selected.set(o.name, entry());
       }
       this.emitSelection();
       this.render();
@@ -975,7 +1079,7 @@
           const click = drag.moved <= 3 && drag.button === 0 && e.type === "pointerup";
           const additive = e.shiftKey || e.metaKey;
           drag = null;
-          if (click) this.selectId(this.pickAt(...local(e)), additive);
+          if (click) this.selectId(this.pickAt(...local(e)), additive, local(e));
         }
       };
       c.addEventListener("pointerup", end);

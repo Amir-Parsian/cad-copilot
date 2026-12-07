@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -797,6 +798,116 @@ def test_chat_with_selection_and_camera(web):
     assert c.json("GET", "/api/projects/" + pid)[1]["turn"] is None
 
 
+def command_registry(disabled=()):
+    """make_registry plus stand-ins for three of the ribbon's commands."""
+    reg = make_registry(disabled)
+
+    @reg.tool("fillet", "round edges", {"object": string("o"), "edges": {"type": "array", "items": {"type": "string"}},
+                                        "radius": {"type": "number"}}, required=["object", "radius"], mutates=True)
+    def fillet(ctx, a):
+        if a["radius"] > 5:
+            raise ToolError("the radius is too large for these edges")
+        ctx.backend.docs[ctx.backend.active]["objects"].append("tool:fillet")
+        return {"created": {"name": "Fillet", "label": "Fillet"}, "edges": len(a.get("edges") or [])}
+
+    @reg.tool("measure", "measure", {"a": string("a"), "b": string("b")}, required=["a"])
+    def measure(ctx, a):
+        ctx.backend.record()
+        return {"reference": a["a"], "length": 12.5}
+
+    @reg.tool("set_appearance", "colour", {"objects": {"type": "array", "items": {"type": "string"}},
+                                           "color": {"type": "array", "items": {"type": "number"}}},
+              required=["objects"])  # like the real one: no undo step
+    def set_appearance(ctx, a):
+        objs = ctx.backend.docs[ctx.backend.active]["objects"]
+        objs[0] += " (red)"
+        return {"updated": a["objects"]}
+
+    return reg
+
+
+def test_toolbar_commands(web):
+    c = web.client
+    pid = new_project(c)
+    c.upload(pid, "block.step", b"STEP")
+    web.service.registry_factory = command_registry
+    url = "/api/projects/%s/command" % pid
+
+    def model():
+        with open(web.store.model_path(pid)) as fh:
+            return json.load(fh)
+
+    # an inspection answers without changing (or saving) anything
+    assert c.json("POST", url, {"tool": "measure", "args": {"a": "block.step:Edge1"}}) == (
+        200, {"tool": "measure", "changed": False, "result": {"reference": "block.step:Edge1", "length": 12.5}})
+
+    # a change runs without a model set up, is saved, and is what "Undo turn" reverts
+    status, res = c.json("POST", url, {"tool": "fillet", "args": {"object": "block.step", "edges": ["Edge1"],
+                                                                  "radius": "2"}})  # coerced like a model's call
+    assert status == 200 and res["changed"] is True and res["result"]["created"]["name"] == "Fillet"
+    assert model() == ["block.step", "tool:fillet"]
+    assert web.backend.threads == {"cad-copilot-freecad"}
+    assert c.json("POST", "/api/projects/%s/undo" % pid) == (200, {"undone": 1})
+    assert model() == ["block.step"] and web.service._runtimes[pid].commands == []
+
+    # a failing command reports the tool's message and leaves the model alone
+    status, res = c.json("POST", url, {"tool": "fillet", "args": {"object": "block.step", "radius": 9}})
+    assert status == 422 and res["error"] == "the radius is too large for these edges"
+    assert model() == ["block.step"]
+
+    # a colour has no undo step of its own, but it is saved and the copilot hears of it; "Undo turn" still
+    # reverts the fillet before it
+    c.json("POST", url, {"tool": "fillet", "args": {"object": "block.step", "radius": 1}})
+    status, res = c.json("POST", url, {"tool": "set_appearance", "args": {"objects": ["block.step"], "color": [1, 0, 0]}})
+    assert status == 200 and res["changed"] is True
+    assert model() == ["block.step (red)", "tool:fillet"]
+    assert c.json("POST", "/api/projects/%s/undo" % pid) == (200, {"undone": 1})
+    assert model() == ["block.step (red)"]
+    assert web.service._runtimes[pid].commands == ['set_appearance(objects=["block.step"], color=[1, 0, 0])']
+
+    # only the ribbon's commands, with valid arguments
+    for body in ({"tool": "danger", "args": {"code": "1"}}, {"tool": "run_python", "args": {}}, {"tool": None},
+                 {"tool": "fillet", "args": ["block.step"]}, {"tool": "fillet", "args": {"object": "block.step"}},
+                 {"tool": "fillet", "args": {"object": "block.step", "radius": "big"}}):
+        assert c.json("POST", url, body)[0] == 400, body
+    assert c.json("POST", url, {"tool": "shell", "args": {}})[0] == 404  # not in this registry
+    assert c.json("POST", url, {"tool": "measure", "args": {"a": "x"}}, csrf=False)[0] == 403
+
+    # the copilot hears of the changes made since its last turn, once
+    c.json("POST", url, {"tool": "fillet", "args": {"object": "block.step", "edges": ["Edge1", "Edge3"], "radius": 2}})
+    web.provider.script = ["I see the fillet.", "ok"]
+    c.chat(pid, "what changed?")
+    context = web.provider.requests[0][0].content[0].text
+    assert ('Changes the user made with the toolbar since your last turn: set_appearance(objects=["block.step"], '
+            'color=[1, 0, 0]); fillet(object=block.step, edges=["Edge1", "Edge3"], radius=2) -> created Fillet') in context
+    c.chat(pid, "and now?")
+    assert "toolbar" not in web.provider.requests[1][-1].content[0].text
+
+    # not while the copilot works on the project
+    web.provider.script = [blocking]
+    status, data = c.json("POST", "/api/projects/%s/chat" % pid, {"message": "long job"})
+    deadline = time.time() + 5
+    while len(web.provider.requests) < 3 and time.time() < deadline:
+        time.sleep(0.01)
+    assert c.json("POST", url, {"tool": "measure", "args": {"a": "block.step"}})[0] == 409
+    c.json("POST", "/api/projects/%s/stop" % pid)
+    c.stream(pid, data["turn"])
+
+
+def test_describe_command():
+    from cad_copilot.web.service import describe_command
+
+    assert describe_command("hole", {"object": "Body", "face": "Face6", "positions": [[1, 2, 3]], "through_all": True,
+                                     "depth": None, "model_thread": False}, {"created": {"name": "Hole"}}) == \
+        'hole(object=Body, face=Face6, positions=[[1, 2, 3]], through_all=True) -> created Hole'
+    assert describe_command("delete_objects", {"objects": ["Box", "Cut"]}, {"deleted": ["Box", "Cut"]}) == \
+        'delete_objects(objects=["Box", "Cut"]) -> deleted Box, Cut'
+    assert describe_command("extrude", {"profile": "Sketch"}, {"created": "Pad"}) == 'extrude(profile=Sketch) -> created Pad'
+    assert len(describe_command("set_material", {"objects": ["x" * 50] * 20}, {})) <= 400
+    assert describe_command("set_material", {"objects": ["A"], "material": "PLA\n\x1b[2Jnew"}, {}) == \
+        'set_material(objects=["A"], material=PLA [2Jnew)'
+
+
 def test_clean_selection_and_camera():
     assert clean_selection(None) == [] and clean_selection([]) == []
     assert clean_selection([{"object": "A", "elements": ["Face1"]}, {"object": "A", "elements": ["Edge2", "Face1"]},
@@ -825,6 +936,20 @@ def test_page_loads_the_viewer(web):
     assert headers["Content-Security-Policy"].startswith("default-src 'self'")
     assert "script-src 'self';" in headers["Content-Security-Policy"] and "unsafe" not in headers["Content-Security-Policy"]
     assert b"http://" not in body and b"https://" not in body
+
+
+def test_page_loads_the_ribbon(web):
+    status, headers, body = web.client.request("GET", "/")
+    assert b'src="/static/ribbon.js"' in body and b'id="ribbon"' in body
+    # ribbon.js defines the ribbon before app.js starts it
+    assert body.index(b"/static/ribbon.js") < body.index(b"/static/app.js")
+    status, headers, body = web.client.request("GET", "/static/ribbon.js")
+    assert status == 200 and b"window.CopilotRibbon" in body
+    assert set(re.findall(rb"https?://[^\"' ]+", body)) == {b"http://www.w3.org/2000/svg"}  # nothing remote
+    # every tool the ribbon runs is one the server lets it run
+    from cad_copilot.web.service import COMMAND_TOOLS
+    used = set(re.findall(rb'(?:tool: |exec\()"([a-z_]+)"', body))
+    assert used and {u.decode() for u in used} <= set(COMMAND_TOOLS)
 
 
 # ----------------------------------------------------------------------

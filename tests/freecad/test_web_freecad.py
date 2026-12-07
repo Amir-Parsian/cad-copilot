@@ -443,3 +443,55 @@ def test_drawings_are_exported_into_the_project(web, plate_step):
     assert "Plate" in texts and "S235" in texts and "Ø8 THRU" in texts
     # the drawing is saved with the project and the model still downloads as STEP
     assert svc.export_model(pid, "step")[1] == "plate.step"
+
+
+def test_toolbar_commands(web, plate_step):
+    """The command ribbon's commands run on the real model: each change is its own undo step and the
+    copilot hears of it in its next turn."""
+    svc, worker, provider, _ = web
+    pid = svc.create_project("Plate")["id"]
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+
+    # inspecting changes nothing
+    res = svc.run_command(pid, "measure", {"a": "%s:Face6" % base})
+    assert res["changed"] is False and abs(res["result"]["area"] - 40 * 30) < 1e-6, res
+
+    # an M5 clearance hole where the user clicked the top face (numbers may come as text from a form)
+    res = svc.run_command(pid, "hole", {"object": base, "face": "Face6", "positions": [["20", 15, 10]], "size": "M5",
+                                        "kind": "clearance", "through_all": True})
+    assert res["changed"] is True and res["result"]["count"] == 1, res
+    drilled = volume_of(svc.export_model(pid, "brep")[0])
+    assert BOX_VOLUME - 300 < drilled < BOX_VOLUME - 200  # a 5.5 mm hole, 10 mm deep: 237.6 mm³
+
+    # a command FreeCAD cannot do fails with its message and leaves the model as it was
+    with pytest.raises(StoreError) as exc:
+        svc.run_command(pid, "fillet", {"object": res["result"]["created"]["name"], "radius": 50, "all_edges": True})
+    assert exc.value.status == 422
+    assert abs(volume_of(svc.export_model(pid, "brep")[0]) - drilled) < 1e-6
+
+    # Undo turn takes back the last command only
+    cut = res["result"]["created"]["name"]
+    assert svc.run_command(pid, "set_material", {"objects": [cut], "material": "Aluminium 6061-T6"})["changed"]
+    assert "Aluminium" in json.dumps(svc.run_command(pid, "mass_properties", {"objects": [cut]})["result"])
+    assert svc.undo_turn(pid) == 1
+    with pytest.raises(StoreError) as exc:
+        svc.run_command(pid, "mass_properties", {"objects": [cut]})
+    assert exc.value.status == 422 and "no material" in str(exc.value)
+    assert abs(volume_of(svc.export_model(pid, "brep")[0]) - drilled) < 1e-6  # the hole stays
+    assert svc.undo_turn(pid) == 0
+
+    # a colour is kept and shown, without an undo step of its own
+    before = svc.mesh(pid).etag
+    assert svc.run_command(pid, "set_appearance", {"objects": [cut], "color": [0.9, 0.2, 0.2]})["changed"]
+    assert svc.mesh(pid).etag != before
+
+    # the copilot is told what changed since its last turn, once
+    provider.script = ["Noted.", "Still noted."]
+    chat(svc, worker, pid, "what did I change?")
+    chat(svc, worker, pid, "and now?")
+    first, second = (r[-1].content[0].text for r in provider.requests)
+    assert ("Changes the user made with the toolbar since your last turn: hole(object=%s, face=Face6, "
+            "positions=[[20.0, 15, 10]], size=M5, kind=clearance" % base) in first
+    assert "set_material" not in first  # undone before the copilot heard of it
+    assert 'set_appearance(objects=["%s"], color=[0.9, 0.2, 0.2])' % cut in first
+    assert "toolbar" not in second

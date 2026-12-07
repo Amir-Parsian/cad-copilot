@@ -79,6 +79,10 @@ class ToolContext:
     def invoke(self, tool: Tool, args: Dict[str, Any]) -> Any:
         return tool.func(self, args)
 
+    def run_command(self, tool: Tool, args: Dict[str, Any]) -> Any:
+        """Run a tool the user started directly (a toolbar command), not the model."""
+        return self.invoke(tool, args)
+
 
 class ToolRegistry:
     def __init__(self) -> None:
