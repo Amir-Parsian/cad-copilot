@@ -36,6 +36,7 @@ from ..config import Settings, load_settings
 from ..llm.http import CancelToken
 from ..llm.types import Message, TextBlock, ToolResult
 from ..tools.registry import ToolError, truncate
+from .features import features_public
 from .settings import apply_update, profile_from_json, public_settings
 from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
 
@@ -577,6 +578,10 @@ class ProjectService:
     # ------------------------------------------------------------------
     def _tools(self) -> List[Any]:
         return [t for t in self.registry_factory([]) if t.name not in WEB_DISABLED_TOOLS]
+
+    def features(self) -> Dict[str, Any]:
+        """What the copilot can do, for the page's search; features whose tools are off say so."""
+        return {"features": features_public([t.name for t in self._tools()], self.load_settings().disabled_tools)}
 
     def settings(self) -> Dict[str, Any]:
         return public_settings(self.load_settings(), self._tools(), self.settings_path,
