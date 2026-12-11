@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 
 from ..llm.types import ImageBlock, TextBlock, ToolCall, ToolResult, ToolSpec
+from .units import quantity_text
 
 MAX_RESULT_CHARS = 24000
 
@@ -185,7 +186,14 @@ def to_text(data: Any) -> str:
         return "OK"
     if isinstance(data, str):
         return data
-    return json.dumps(data, ensure_ascii=False, separators=(",", ": "), default=str)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ": "), default=_json_default)
+
+
+def _json_default(value: Any) -> str:
+    """Text for values JSON cannot encode; FreeCAD Quantities exactly, not in the user's unit schema."""
+    if type(value).__name__ == "Quantity" and hasattr(value, "Value"):
+        return quantity_text(value)
+    return str(value)
 
 
 def truncate(text: str, limit: int = MAX_RESULT_CHARS) -> str:
