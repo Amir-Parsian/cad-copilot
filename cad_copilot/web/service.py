@@ -38,6 +38,7 @@ from ..llm.types import Message, TextBlock, ToolCall, ToolResult
 from ..tools import standards
 from ..tools.materials import MATERIALS
 from ..tools.registry import ToolError, ToolOutput, truncate
+from ..untrusted import clean, quote
 from .features import features_public
 from .settings import apply_update, profile_from_json, public_settings
 from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
@@ -1012,7 +1013,8 @@ class ProjectService:
         text = self.backend.describe(rt.ctx)
         names = [f["name"] for f in self.store.list_files(rt.pid)]
         if names:
-            line = "Project files (relative paths for import_file/export_file): " + ", ".join(names[:80])
+            line = ("Project files (relative paths for import_file/export_file): "
+                    + ", ".join(quote(n, 160) for n in names[:80]))
             if len(names) > 80:
                 line += ", ... (%d more)" % (len(names) - 80)
         else:
@@ -1245,7 +1247,7 @@ def format_selection(selection: List[Dict[str, Any]]) -> str:
         name = item["object"]
         label = item.get("label")
         if label and label != name:
-            name += ' "%s"' % label.replace('"', "'")
+            name += ' "%s"' % clean(label).replace('"', "'")
         elements = item.get("elements") or []
         parts.append(name + (": " + ", ".join(elements) if elements else ""))
     return "; ".join(parts)
