@@ -303,9 +303,10 @@ def test_ribbon_commands_check_without_changing_the_model(web, tmp_path, Part, V
     pid = svc.create_project("Tunnel")["id"]
     obj = test_web_freecad.upload(svc, pid, path)["imported"]["objects"][0]
     before = svc.mesh(pid).etag
+    versions = svc.history(pid)["count"]
     res = svc.run_command(pid, "check_printability", {"object": obj, "process": "FDM", "build_direction": "+Z"})
     assert res["changed"] is False and res["result"]["verdict"] == "warn"
     assert {i["check"] for i in res["result"]["issues"]} == {"overhang", "bridge"}
     res = svc.run_command(pid, "check_manufacturability", {"object": obj, "tool_diameter": "6"})
     assert res["changed"] is False and res["result"]["process"] == "cnc_milling"
-    assert svc.mesh(pid).etag == before and svc.undo_turn(pid) == 0
+    assert svc.mesh(pid).etag == before and svc.history(pid)["count"] == versions  # no new version

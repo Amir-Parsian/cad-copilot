@@ -36,7 +36,9 @@ def run_chat(tmp_path, monkeypatch, App):
     monkeypatch.setattr("cad_copilot.copilot.create_agent", fake_agent)
 
     def run(*argv):
-        code = cli.main(["--config", str(tmp_path / "config.json"), "chat"] + list(argv))
+        # the default profile is a local text-only model: use the Anthropic preset (it sees images)
+        code = cli.main(["--config", str(tmp_path / "config.json"), "chat", "--profile", "anthropic",
+                         "--allow-remote"] + list(argv))
         return code, providers[-1] if providers else None
 
     return run
