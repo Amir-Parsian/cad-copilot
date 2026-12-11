@@ -75,6 +75,10 @@
     filesCollapse: $("#files-collapse"),
     filesCount: $("#files-count"),
     edgesBtn: $("#edges-btn"),
+    gridBtn: $("#grid-btn"),
+    perspBtn: $("#persp-btn"),
+    sectionBtn: $("#section-btn"),
+    measureBtn: $("#measure-btn"),
     objectsBtn: $("#objects-btn"),
     objectsMenu: $("#objects-menu"),
     selection: $("#selection"),
@@ -1101,7 +1105,9 @@
   function createViewer() {
     if (!window.CopilotViewer) return;
     try {
-      state.viewer = new window.CopilotViewer(els.viewer, { onSelectionChange: renderSelection });
+      state.viewer = new window.CopilotViewer(els.viewer, { onSelectionChange: renderSelection,
+        onToolChange: renderViewTools, measure: measureExactly });
+      applyViewPrefs();
     } catch (err) {
       els.viewer.append(h("div", { class: "viewer-message", text: `The 3D view could not start: ${err.message}` }));
     }
@@ -1251,7 +1257,46 @@
     try { localStorage.setItem("cad-copilot.viewer-collapsed", collapsed ? "1" : ""); } catch (_) { /* private mode */ }
   }
 
-  function setFilesCollapsed(collapsed, focus) {
+  // -- the 3D view's tools: grid, perspective, section plane, measuring (viewer.js) -------------------
+  const VIEW_PREFS = "cad-copilot.view";
+
+  /** The toolbar's buttons follow the view (Esc or the view's own panels can turn tools off). */
+  function renderViewTools(t) {
+    els.gridBtn.setAttribute("aria-pressed", String(t.grid));
+    els.perspBtn.setAttribute("aria-pressed", String(t.projection === "perspective"));
+    els.sectionBtn.setAttribute("aria-pressed", String(t.section));
+    els.measureBtn.setAttribute("aria-pressed", String(t.measure));
+    try { localStorage.setItem(VIEW_PREFS, JSON.stringify({ grid: t.grid, projection: t.projection })); } catch (_) { /* private mode */ }
+  }
+
+  function applyViewPrefs() {
+    let prefs = {};
+    try { prefs = JSON.parse(localStorage.getItem(VIEW_PREFS) || "{}") || {}; } catch (_) { /* ignore */ }
+    if (prefs.grid === false) state.viewer.setGrid(false);
+    if (prefs.projection === "perspective") state.viewer.setProjection("perspective");
+    renderViewTools(state.viewer.tools());
+  }
+
+  /** Exact values for the view's measurements: FreeCAD's measure tool, as the ribbon's Measure runs it. */
+  async function measureExactly(args) {
+    if (!state.project) throw new Error("no project is open");
+    if (state.busy) throw new Error("the copilot is working");
+    const res = await api("POST", projectUrl(state.project.id, "/command"), { tool: "measure", args });
+    return res.result;
+  }
+
+  function wireViewTools() {
+    const v = () => state.viewer;
+    const showView = () => { if (els.viewerPane.hidden) setViewerCollapsed(false); };
+    els.gridBtn.addEventListener("click", () => { if (v()) v().setGrid(!v().tools().grid); });
+    els.perspBtn.addEventListener("click", () => {
+      if (v()) v().setProjection(v().tools().projection === "perspective" ? "orthographic" : "perspective");
+    });
+    els.sectionBtn.addEventListener("click", () => { if (v()) { showView(); v().setSection(!v().tools().section); } });
+    els.measureBtn.addEventListener("click", () => { if (v()) { showView(); v().setMeasure(!v().tools().measure); } });
+  }
+
+  function setFilesCollapsed(collapsed, focus, remember = true) {
     els.workspace.classList.toggle("files-collapsed", collapsed);
     els.filesPane.hidden = collapsed;
     els.filesExpand.hidden = !collapsed;
@@ -1259,6 +1304,7 @@
     els.filesExpand.setAttribute("aria-expanded", String(!collapsed));
     // keep keyboard focus on the control that replaced the one just clicked
     if (focus) (collapsed ? els.filesExpand : els.filesCollapse).focus();
+    if (!remember) return;
     try { localStorage.setItem("cad-copilot.files-collapsed", collapsed ? "1" : ""); } catch (_) { /* private mode */ }
   }
 
@@ -1853,6 +1899,18 @@
       renderTree();
     }, { detail: "In the 3D view (the model does not change)", keywords: ["unhide", "visible", "objects", "reveal"],
       disabled: noView || (v.list().some((o) => !o.visible) ? "" : "Every object is shown") });
+    const tools = v ? v.tools() : {};
+    cmd("measure", tools.measure ? "Stop measuring" : "Measure in the 3D view", () => { showView(); v.setMeasure(!tools.measure); }, {
+      detail: "Distances, lengths, radii and angles: click vertices, edges and faces", kbd: "M",
+      keywords: ["measure", "distance", "dimension", "length", "radius", "angle", "ruler", "snap"], disabled: noView });
+    cmd("section", tools.section ? "Turn the section off" : "Section plane", () => { showView(); v.setSection(!tools.section); }, {
+      detail: "3D view: cut the model along X, Y, Z or a face", keywords: ["section", "cut", "clip", "clipping", "plane", "cross"],
+      disabled: noView });
+    cmd("grid", tools.grid ? "Hide the grid" : "Show the grid", () => { showView(); v.setGrid(!tools.grid); }, {
+      detail: "3D view: the XY plane in mm", kbd: "G", keywords: ["grid", "floor", "ground", "plane", "toggle"], disabled: noView });
+    cmd("projection", tools.projection === "perspective" ? "Orthographic view" : "Perspective view",
+      () => { showView(); v.setProjection(tools.projection === "perspective" ? "orthographic" : "perspective"); }, {
+        detail: "3D view", kbd: "P", keywords: ["perspective", "orthographic", "projection", "camera", "parallel"], disabled: noView });
     cmd("clear-selection", "Clear the selection", () => v.clearSelection(), {
       detail: "The faces, edges and objects picked for the next message", keywords: ["deselect", "unselect", "none"],
       kbd: "Esc", disabled: noView || (v.selection().length ? "" : "Nothing is selected") });
@@ -1864,6 +1922,14 @@
     const filesShown = !els.filesPane.hidden;
     projectCmd("panel-files", filesShown ? "Hide the files panel" : "Show the files panel",
       () => setFilesCollapsed(filesShown), { keywords: ["panel", "files", "uploads", "collapse", "expand", "toggle"] });
+    if (window.CopilotLayout) {
+      const sideHidden = window.CopilotLayout.sidebarCollapsed();
+      cmd("panel-sidebar", sideHidden ? "Show the sidebar" : "Hide the sidebar", () => window.CopilotLayout.setSidebarCollapsed(!sideHidden),
+        { detail: "Projects, design tree and properties", keywords: ["panel", "sidebar", "projects", "collapse", "expand", "toggle", "room"] });
+      projectCmd("panel-reset", "Reset the conversation width", () => window.CopilotLayout.resetChatWidth(), {
+        detail: "Share the width between the conversation and the 3D view as at first",
+        keywords: ["panel", "splitter", "resize", "width", "layout", "chat", "3d"] });
+    }
     projectCmd("panel-tree", state.tree.hidden ? "Show the design tree" : "Hide the design tree",
       () => setTreeHidden(!state.tree.hidden), {
         keywords: ["panel", "model tree", "features", "objects", "sidebar", "collapse", "expand", "toggle"] });
@@ -2075,9 +2141,10 @@
       }
     });
 
-    let filesCollapsed = false;
-    try { filesCollapsed = localStorage.getItem("cad-copilot.files-collapsed") === "1"; } catch (_) { /* ignore */ }
-    setFilesCollapsed(filesCollapsed);
+    // until the user chooses, the files panel starts hidden on all but very wide windows (more room for the 3D view)
+    let filesCollapsed = null;
+    try { filesCollapsed = localStorage.getItem("cad-copilot.files-collapsed"); } catch (_) { /* ignore */ }
+    setFilesCollapsed(filesCollapsed === null ? window.innerWidth < 1800 : filesCollapsed === "1", false, false);
     els.filesCollapse.addEventListener("click", () => setFilesCollapsed(true, true));
     els.filesExpand.addEventListener("click", () => setFilesCollapsed(false, true));
     $("#upload-btn").addEventListener("click", () => els.fileInput.click());
@@ -2132,6 +2199,7 @@
     wireHistory();
     wire();
     wireViewer();
+    wireViewTools();
     wireTree();
     wireRibbon();
     wireProperties();

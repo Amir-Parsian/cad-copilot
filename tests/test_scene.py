@@ -200,6 +200,8 @@ def test_payload_round_trip():
     face_tris.frombytes(base64.b64decode(box["face_tris"]))
     assert list(face_tris) == [0, 2, 4, 6, 8, 10, 12]
     assert data["objects"][1]["color"] == [0.1, 0.2, 0.3]
+    # a closed solid: the 3D view caps its section cut (and hides faces turned away)
+    assert data["objects"][0]["closed"] is True
     assert Scene().payload()["bounds"] is None and Scene().bounds() is None
 
 

@@ -79,6 +79,7 @@ class SceneObject:
             "kind": self.kind,
             "color": [round(c, 4) for c in self.color],
             "opacity": round(self.opacity, 3),
+            "closed": self.closed,  # a closed solid: the 3D view caps its section cut
             "key": self.key,
             "faces": self.faces,
             "edges": self.edges,

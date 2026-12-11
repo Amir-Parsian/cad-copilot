@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/static/history.css">
   <link rel="stylesheet" href="/static/attachments.css">
   <link rel="stylesheet" href="/static/dfm.css">
+  <script src="/static/viewmath.js" defer></script>
   <script src="/static/viewer.js" defer></script>
   <script src="/static/consent.js" defer></script>
   <script src="/static/settings.js" defer></script>
@@ -23,12 +24,18 @@
   <script src="/static/transcript.js" defer></script>
   <script src="/static/attachments.js" defer></script>
   <script src="/static/cost.js" defer></script>
+  <script src="/static/layout.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
 <div class="app">
-  <aside class="sidebar">
-    <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>CAD Copilot</span></div>
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>CAD Copilot</span>
+      <button type="button" id="sidebar-collapse" class="sidebar-collapse" title="Hide the sidebar (more room for the 3D view)"
+              aria-label="Hide the sidebar" aria-controls="sidebar" aria-expanded="true">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5 5 8l4.5 4.5M13 3.5v9"/></svg></button></div>
+    <button type="button" id="sidebar-expand" class="sidebar-rail" title="Show the sidebar: projects, design tree and properties"
+            aria-controls="sidebar" aria-expanded="false" hidden><span>Projects</span></button>
     <button type="button" id="search-open" class="search-open" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
             title="Find commands, what the copilot can do, projects, objects and files">
       <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg><span class="search-open-text">Search…</span><kbd id="search-kbd">Ctrl K</kbd></button>
@@ -130,6 +137,11 @@
           </form>
         </section>
 
+        <!-- drag (or focus and use the arrow keys) to share the width between the conversation and the 3D view (layout.js) -->
+        <div id="workspace-split" class="splitter" role="separator" tabindex="0" aria-orientation="vertical"
+             aria-label="Resize the conversation and the 3D view" aria-controls="viewer-pane"
+             title="Drag to resize; double-click to reset"></div>
+
         <section id="viewer-pane" class="viewer-pane" aria-label="3D view">
           <div class="viewer-bar" role="toolbar" aria-label="3D view">
             <div class="view-buttons">
@@ -144,6 +156,10 @@
             </div>
             <span class="spacer"></span>
             <button type="button" id="edges-btn" class="vbtn" aria-pressed="true" title="Show or hide edges">Edges</button>
+            <button type="button" id="grid-btn" class="vbtn" aria-pressed="true" title="Show or hide the grid on the XY plane (G)">Grid</button>
+            <button type="button" id="persp-btn" class="vbtn" aria-pressed="false" title="Perspective or orthographic view (P)">Perspective</button>
+            <button type="button" id="section-btn" class="vbtn" aria-pressed="false" title="Cut the model with a section plane">Section</button>
+            <button type="button" id="measure-btn" class="vbtn" aria-pressed="false" title="Measure in the view: distances, lengths, radii, angles (M)">Measure</button>
             <div class="split">
               <button type="button" id="objects-btn" class="vbtn" aria-haspopup="true" aria-expanded="false"
                       title="Show or hide objects in this view (the model does not change)">Objects ▾</button>
@@ -152,8 +168,8 @@
             <button type="button" id="viewer-collapse" class="vbtn" title="Hide the 3D view" aria-label="Hide the 3D view">⟩</button>
           </div>
           <div id="viewer" class="viewer"></div>
-          <p class="viewer-hint muted small">Drag: orbit · Right-drag: pan · Scroll: zoom · Click: select a face or edge
-            and see its properties (Shift adds, Esc clears)</p>
+          <p class="viewer-hint muted small">Drag: orbit · Right-drag: pan · Scroll: zoom to the pointer · Click: select a face or edge
+            and see its properties (Shift adds, Esc clears) · Cube: click to look from a side</p>
         </section>
         <button type="button" id="viewer-expand" class="viewer-expand" title="Show the 3D view" hidden>
           <span>3D view</span></button>

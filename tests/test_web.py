@@ -981,7 +981,15 @@ def test_page_loads_the_viewer(web):
     # the strict policy stays: no remote scripts, no inline code, no eval
     assert headers["Content-Security-Policy"].startswith("default-src 'self'")
     assert "script-src 'self';" in headers["Content-Security-Policy"] and "unsafe" not in headers["Content-Security-Policy"]
-    assert b"http://" not in body and b"https://" not in body
+    assert set(re.findall(rb"https?://[^\"' ]+", body)) <= {b"http://www.w3.org/2000/svg"}  # nothing remote
+    # the view's geometry (viewmath.js) loads before the viewer, the layout (layout.js) before the app
+    status, headers, page = web.client.request("GET", "/")
+    assert page.index(b"/static/viewmath.js") < page.index(b"/static/viewer.js")
+    assert page.index(b"/static/layout.js") < page.index(b"/static/app.js")
+    for name, exported in (("viewmath.js", b"CopilotViewMath"), ("layout.js", b"CopilotLayout")):
+        status, headers, body = web.client.request("GET", "/static/" + name)
+        assert status == 200 and exported in body
+        assert not re.findall(rb"https?://", body)
 
 
 def test_page_loads_the_ribbon(web):
