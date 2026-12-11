@@ -544,8 +544,8 @@
         break;
       }
       case "usage":
-        state.usageText = `Tokens: ${k(ev.input)} in (${k(ev.cached)} cached) / ${k(ev.output)} out`;
-        if (window.CopilotCost) window.CopilotCost.onUsage(ev);
+        if (window.CopilotCost) window.CopilotCost.onUsage(ev);  // the cost bar shows tokens and cost
+        else state.usageText = `Tokens: ${k(ev.input)} in (${k(ev.cached)} cached) / ${k(ev.output)} out`;
         break;
       case "budget":  // cost.js: a budget nearly used up (warn) or reached (stop, with a Continue button)
         closeAssistant();

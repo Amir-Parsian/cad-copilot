@@ -61,7 +61,7 @@ installing anything else.
 - **Streaming chat.** Replies stream in. Each tool call shows as a line you can click to expand, and
   Stop cancels mid-reply. The copilot's screenshots show under their step (click to enlarge), every
   message and code block has a copy button, and **Retry** and **Edit** run a request again.
-- **50 CAD tools**:
+- **64 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check, mass properties (mass, centre of mass, inertia)
   - materials: a built-in table of common metals, plastics and woods, plus FreeCAD's own material

@@ -1,9 +1,10 @@
 """The lean tool set: fewer tool definitions in every request, more on demand.
 
-Tool definitions are the largest fixed part of each request (about 14k tokens for all ~50 tools), and
-every step of a tool loop sends them again. With ``AgentSettings.tool_set = "lean"`` the specialised
-groups below are left out until the model asks for them with ``load_tools``; from the next step on
-they are in the request for the rest of the conversation. A group whose tools already appear in the
+Tool definitions are the largest fixed part of each request (about 14k tokens for 50 tools, measured
+before later tools were added), and every step of a tool loop sends them again. With
+``AgentSettings.tool_set = "lean"`` the specialised groups below are left out until the model asks
+for them with ``load_tools``; from the next step on they are in the request for the rest of the
+conversation. A group whose tools already appear in the
 conversation is loaded from the start. Loading a group changes the request's prefix once, so the
 provider's prompt cache is rebuilt once.
 """
@@ -19,11 +20,15 @@ TOOL_SETS = ("full", "lean")
 
 # group -> (what it is for, tool names)
 GROUPS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
-    "drawings": ("engineering drawings on a sheet: views, dimensions, sections, PDF/SVG/DXF export",
-                 ("create_drawing", "add_dimensions", "add_section_view", "export_drawing", "get_drawing_info")),
+    "drawings": ("engineering drawings on a sheet: views, dimensions, section and detail views, tolerances, "
+                 "title block and notes, PDF/SVG/DXF export",
+                 ("create_drawing", "add_dimensions", "add_section_view", "add_detail_view", "set_tolerance",
+                  "update_drawing", "export_drawing", "get_drawing_info")),
     "assemblies": ("assemblies of several parts: parts, joints, interference checks, bill of materials",
                    ("create_assembly", "add_part", "add_joint", "check_interference", "bill_of_materials")),
     "cutting_files": ("1:1 DXF/SVG outlines of a face, section or projection (export_2d)", ("export_2d",)),
+    "manufacturing_checks": ("printability (FDM/SLA) and manufacturability (CNC, sheet metal, moulding) checks",
+                             ("check_printability", "check_manufacturability")),
 }
 
 

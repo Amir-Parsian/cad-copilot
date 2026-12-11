@@ -8,7 +8,53 @@ tool names and the MCP surface; such changes are listed under **Changed** or **R
 
 ## [Unreleased]
 
-Nothing yet. Changes merged after 0.1.0 is tagged go here.
+Launch-readiness work: fixes for the 15 gaps found in a review of the product.
+
+### Added
+
+- **Benchmark results you can publish**: an advanced tier of tasks next to the 33 basic ones,
+  `cad-copilot bench --table` for a Markdown pass-rate table by model ([docs/results.md](docs/results.md)),
+  and a CADGenBench adapter that packages a submission without uploading it
+  ([docs/cadgenbench.md](docs/cadgenbench.md)).
+- **First run**: a welcome screen with template cards (enclosure, bracket, flange, shaft, laser-cut
+  plate, drawing, changing a STEP file), and recorded demos that replay through the real tools and
+  FreeCAD with no API key ([docs/first-run.md](docs/first-run.md)).
+- **Images and drawings in chat**: attach photos, sketches and PDF drawings by paperclip, paste or drop, in
+  the app, the add-on (Image...) and the CLI (`--image`, `/image`) ([docs/attachments.md](docs/attachments.md)).
+- **Direct editing**: properties are editable (values with units or expressions), and new tools and
+  commands suppress, reorder, set the tip, re-attach sketches, and trim and offset sketch geometry
+  ([docs/editing.md](docs/editing.md)).
+- **Inch holes and meshes**: UNC, UNF and UNEF holes with thread depth; imported STL/OBJ/3MF/PLY meshes
+  can be measured, repaired, converted to solids and edited ([docs/holes.md](docs/holes.md),
+  [docs/meshes.md](docs/meshes.md)).
+- **Printability and manufacturability checks** for FDM/SLA printing, CNC milling, sheet metal and
+  injection moulding; the app highlights the faces of each issue ([docs/dfm.md](docs/dfm.md)).
+- **Version history**: every request and command is a version of the model, with multi-level Undo and
+  Redo, restore, and conversations that are kept rather than deleted ([docs/history.md](docs/history.md)).
+  Retry and Edit restore the version from before the request.
+- **Viewer**: view cube, grid, perspective/orthographic, section plane, on-screen measuring, and a
+  resizable layout.
+- **Cost control**: prices per model, a cost bar for the turn, conversation, project and day, budgets
+  with a Continue button, a loop guard, prompt caching, an opt-in lean tool set, and `--max-steps` /
+  `--budget` in the CLI ([docs/cost.md](docs/cost.md)).
+- **Professional drawings**: detail views, centre marks and lines, tolerances and ISO 286 fits, grid
+  zones, general tolerance and surface finish in the title block, notes, parts lists with balloons, and a
+  layered DXF sheet with border and title block ([docs/drawings.md](docs/drawings.md)).
+- **Chat**: the copilot's screenshots show under their step; copy, Retry and Edit on messages; errors are
+  kept on reload; Markdown numbered lists render correctly.
+- **The add-on catches up with the app**: projects, the command ribbon, an editable properties panel and
+  Ctrl+K search in the FreeCAD panel ([docs/addon-panel.md](docs/addon-panel.md)).
+- **Launch assets**: README screenshots and a demo animation (made by `tools/screenshots/`), this
+  changelog, release notes and a launch guide ([docs/launch.md](docs/launch.md)).
+
+### Changed
+
+- **Consent before remote requests**: nothing is sent to a remote model service until the user allows it
+  in the app; environment API keys are read only after consent, and keys are kept in the OS's secure
+  storage. The default profile is a local Ollama model ([docs/addon-index.md](docs/addon-index.md)).
+- `export_drawing` uses the built-in writer for PDF, SVG and DXF by default; TechDraw's own export runs
+  with `renderer: "freecad"`.
+- A project is locked while the app or the add-on has it open.
 
 ## [0.1.0] - Unreleased
 

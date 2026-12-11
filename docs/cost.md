@@ -130,7 +130,8 @@ What this shows, plainly:
   descriptions the model needs (the descriptions of tools and parameters are over half of the
   schema text); cutting them would trade capability for tokens, so they were left alone.
 - **Lean tool set (opt-in).** With **Settings, Behaviour, Lean tool set** (`tool_set: "lean"`), the
-  drawing, assembly and cutting-file tools (11 tools) are left out of the requests, and a small
+  drawing, assembly and cutting-file tools (11 tools when measured; the manufacturing checks and the
+  later drawing tools have been added to these groups since) are left out of the requests, and a small
   `load_tools` tool lists them; when the model asks for a group, its tools are in every request from
   the next step on. A conversation that has already used a group keeps it. This cuts the tool
   definitions by 27% and the turn's input by 22%. Loading a group changes the prefix once, so the
