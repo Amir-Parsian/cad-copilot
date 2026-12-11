@@ -271,6 +271,7 @@
   function fillBehaviour() {
     const { h } = deps;
     f.auto.checked = draft.auto_approve_python;
+    f.auto.disabled = !draft.auto_approve_python; // only the settings file switches it on
     f.context.checked = draft.include_context;
     f.steps.value = draft.max_steps;
     f.instructions.value = draft.custom_instructions;

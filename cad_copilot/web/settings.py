@@ -5,6 +5,11 @@ The page never receives an API key. A profile says only whether a key is saved
 sends a profile without ``api_key``, the saved key stays; an empty string
 removes it.
 
+Running the copilot's Python without asking (``auto_approve_python``) can be
+switched off here but not on: that takes the settings file (or the FreeCAD
+add-on's own Settings dialog), so nobody who gets hold of the page or its API
+can quietly remove the approval prompt.
+
 Nothing here imports FreeCAD.
 """
 
@@ -30,7 +35,7 @@ MAX_JSON_FIELD = 20000
 MAX_INSTRUCTIONS = 20000
 
 # Settings the page edits; the others (the FreeCAD panel's own) keep their values.
-_BOOLS = ("auto_approve_python", "include_context", "context_management")
+_BOOLS = ("include_context", "context_management")
 _PROFILE_FIELDS = [f.name for f in fields(Profile) if f.name != "api_key"]
 
 
@@ -204,6 +209,12 @@ def apply_update(settings: Settings, data: Any, tool_names: Iterable[str] = ()) 
     for name in _BOOLS:
         if name in data:
             setattr(new, name, _bool(data[name], name))
+    if "auto_approve_python" in data:
+        value = _bool(data["auto_approve_python"], "auto_approve_python")
+        if value and not settings.auto_approve_python:
+            raise StoreError("Running Python without asking cannot be switched on here. Set "
+                             "\"auto_approve_python\": true in the settings file instead.", 403)
+        new.auto_approve_python = value
     if "max_steps" in data:
         new.max_steps = _number(data["max_steps"], "max model calls per request", 1, 500)
     if "keep_recent_turns" in data:

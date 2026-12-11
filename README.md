@@ -365,17 +365,19 @@ or with a Python matching FreeCAD's version:
 FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot serve --open
 ```
 
-Then open <http://localhost:8765/>. The server prints where it keeps its settings and projects: by
-default `<FreeCAD user data>/cad_copilot/` (the add-on's settings file, so the same model profiles
-and keys), or `$CAD_COPILOT_CONFIG` and `$CAD_COPILOT_DATA`. Options: `--port`, `--data DIR`,
+Then open the address it prints, `http://localhost:8765/login?token=...` (`--open` does that for you).
+The token is new for each start; set `CAD_COPILOT_TOKEN` to keep one. The server also prints where it
+keeps its settings and projects: by default `<FreeCAD user data>/cad_copilot/` (the add-on's
+settings file, so the same model profiles and keys), or `$CAD_COPILOT_CONFIG` and `$CAD_COPILOT_DATA`. Options: `--port`, `--data DIR`,
 `--max-upload-mb` (default 512) and `--host`. You can reload the page or close it mid-turn; the
 copilot keeps working and the page picks the turn up again.
 
-A server started this way has **no login**. By default it listens only on `127.0.0.1`, rejects requests
-that name another host, and accepts changes only from its own page. Anyone who can reach it can use
-your API keys, change the settings, read the projects and (after the approval prompt) run Python on
-the server. If you expose it with `--host 0.0.0.0` or behind a proxy, put an authenticating reverse
-proxy in front of it and list the public name with `--allow-host`.
+Only browsers that opened that address can use the server: other users and programs on the computer
+cannot. By default it listens only on `127.0.0.1`, rejects requests that name another host, and accepts
+changes only from its own page. Running Python without asking can only be switched on in the settings
+file (`"auto_approve_python": true`), not from the page. The server speaks plain HTTP: if you expose it
+with `--host 0.0.0.0` or behind a proxy, put an HTTPS reverse proxy in front of it and list the public
+name with `--allow-host`.
 
 ## Inside FreeCAD: the add-on
 

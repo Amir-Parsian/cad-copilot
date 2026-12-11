@@ -4,6 +4,7 @@ background, the interface answers, and Quit stops both."""
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -94,3 +95,47 @@ def test_app_runs_freecad_in_the_background(tmp_path, App):
     assert not (folder / "instance.json").exists() and not (folder / "open.html").exists()
     assert (folder / "freecad.json").exists()  # the FreeCAD that worked is tried first next time
     assert (tmp_path / "projects" / project["id"]).is_dir()
+
+
+def test_serve_always_needs_the_session_token(tmp_path, App):
+    """`cad-copilot serve` makes a session token for each start: other users of the computer cannot
+    use the copilot or change its settings (such as the Python approval prompt) through the port."""
+    env = dict(os.environ, PYTHONPATH=ROOT, PYTHONUNBUFFERED="1")
+    for name in ("CAD_COPILOT_ARGS", "CAD_COPILOT_CONFIG", "CAD_COPILOT_DATA", "CAD_COPILOT_TOKEN"):
+        env.pop(name, None)
+    argv = [sys.executable, "-m", "cad_copilot", "--config", str(tmp_path / "config.json"), "serve",
+            "--port", "0", "--data", str(tmp_path / "projects")]
+    proc = subprocess.Popen(argv, env=env, cwd=str(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True)
+    lines = []
+    try:
+        url = None
+        deadline = time.monotonic() + 300
+        while url is None:
+            line = proc.stdout.readline()
+            assert line and time.monotonic() < deadline, "the server did not start:\n" + "".join(lines)
+            lines.append(line)
+            found = re.match(r"Open (http://localhost:\d+/login\?token=(\S+))", line)
+            url = found.group(1) if found else None
+        assert len(found.group(2)) >= 32
+        base = url.split("/login")[0]
+
+        assert request("GET", base + "/api/settings")[0] == 401
+        assert request("PUT", base + "/api/settings", "", {"auto_approve_python": True})[0] == 401
+        status, headers, _ = request("GET", url)
+        assert status == 200
+        cookie = headers["Set-Cookie"].split(";")[0]
+        assert request("GET", base + "/api/info", cookie)[0] == 200
+        # even signed in, the page cannot switch the approval prompt off
+        status, _, raw = request("PUT", base + "/api/settings", cookie, {"auto_approve_python": True})
+        assert status == 403 and b"settings file" in raw
+        assert request("PUT", base + "/api/settings", cookie, {"max_steps": 9})[0] == 200
+        assert not json.load(open(str(tmp_path / "config.json"))).get("auto_approve_python")
+    finally:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()

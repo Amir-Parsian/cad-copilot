@@ -303,7 +303,11 @@ is the same page the web app serves, so there is one UI to maintain.
   (`cad_copilot_<port>`, HttpOnly, SameSite=Strict), which `GET /login?token=...` sets. A browser is
   not given that address on its command line, where other users could read it: it opens
   `<projects>/.app/open.html`, a file only the user can read, which forwards to it. `serve` without
-  `--managed` has no token, as before.
+  `--managed` makes its own token (or takes `$CAD_COPILOT_TOKEN`) and prints the `/login` address;
+  `--open` goes through a private temporary file the same way. Requests whose `Origin` is not the
+  server's own, and API requests a browser marks `Sec-Fetch-Site: cross-site`/`same-site`, are refused.
+  Running Python without asking (`auto_approve_python`) can be switched off from the page but only
+  switched on in the settings file.
 - **Settings without FreeCAD's dialogs.** `GET/PUT /api/settings` and the page's Settings dialog
   (`static/settings.js`, `web/settings.py`) edit the same `config.json` the Qt dialog does. API keys
   never leave the engine: the page sees `has_saved_key` and whether the profile's environment

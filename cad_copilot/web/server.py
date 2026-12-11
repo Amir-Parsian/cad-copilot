@@ -39,14 +39,15 @@ JSON API (all paths under ``/api``)::
 
 Requests that change something must carry the ``X-CAD-Copilot`` header. Browsers
 only send custom headers from pages on the same origin, so other web sites
-cannot drive the copilot through the user's browser. The ``Host`` header is
-checked too (against DNS rebinding) when the server listens on a loopback
-address.
+cannot drive the copilot through the user's browser. A request whose ``Origin``
+is not this server's own is refused, and so are API requests a browser marks as
+coming from another site (``Sec-Fetch-Site``). The ``Host`` header is checked
+too (against DNS rebinding) when the server listens on a loopback address.
 
-With a session token (the desktop app always sets one, ``serve`` on request),
-every request must carry the token in a cookie. ``GET /login?token=...`` sets
-the cookie; the app opens that address through a private file, so the token
-never shows in a process list.
+With a session token (``serve`` always makes one, the desktop app too), every
+request must carry the token in a cookie. ``GET /login?token=...`` sets the
+cookie; the app opens that address through a private file, so the token never
+shows in a process list.
 """
 
 from __future__ import annotations
@@ -56,11 +57,14 @@ import html
 import json
 import mimetypes
 import os
+import pathlib
 import re
+import secrets
 import shutil
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -192,6 +196,22 @@ class WebApp:
             host = host.split(":", 1)[0]
         return host in self.allowed_hosts
 
+    @staticmethod
+    def origin_allowed(origin: Optional[str], host_header: Optional[str]) -> bool:
+        """True without an ``Origin`` header, or when it is this server's own address (the ``Host``
+        the browser sent). Requests from other pages, and from opaque origins ("null"), are refused."""
+        if origin is None:
+            return True
+        parts = urllib.parse.urlsplit(origin.strip().lower())
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            return False
+        default = ":443" if parts.scheme == "https" else ":80"
+
+        def bare(netloc: str) -> str:
+            return netloc[:-len(default)] if netloc.endswith(default) else netloc
+
+        return bare(parts.netloc) == bare((host_header or "").strip().lower())
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "CADCopilot/" + __version__
@@ -219,6 +239,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self.app.host_allowed(self.headers.get("Host")):
                 raise HttpError(403, "this host name is not allowed; open the app via localhost")
+            if not self.app.origin_allowed(self.headers.get("Origin"), self.headers.get("Host")):
+                raise HttpError(403, "requests from other web pages are not allowed")
+            site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+            if url.path.startswith("/api/") and site not in ("", "same-origin", "none"):
+                raise HttpError(403, "requests from other web pages are not allowed")
             if method != "GET" and self.headers.get(CSRF_HEADER) is None:
                 raise HttpError(403, "missing %s header" % CSRF_HEADER)
             if url.path != "/login" and not self.app.signed_in(self.headers.get("Cookie")):
@@ -623,8 +648,9 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
     """Run the web app. FreeCAD must be importable; it runs on the calling (main) thread.
 
     ``managed`` is how the desktop app (``cad-copilot app``) runs it as its engine: the server stops
-    when its standard input closes or the page asks it to quit. ``token`` (default:
-    ``$CAD_COPILOT_TOKEN``) makes every request need the session cookie.
+    when its standard input closes or the page asks it to quit. Every request needs the session
+    cookie for ``token`` (default: ``$CAD_COPILOT_TOKEN``, else a new random one for this start),
+    which ``/login?token=...`` (the address printed and opened) sets.
     """
     from ..config import config_path, import_addon_settings, save_settings
     from ..config import data_dir as default_data_dir
@@ -632,7 +658,9 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
     from .service import FreeCADBackend, FreeCADWorker, ProjectService
     from .store import ProjectStore
 
-    token = token or os.environ.get("CAD_COPILOT_TOKEN") or None
+    # Never without a token: other users of the computer (or web pages, via DNS rebinding) could
+    # otherwise reach the port and use the copilot, its settings and its Python.
+    token = token or os.environ.get("CAD_COPILOT_TOKEN") or secrets.token_urlsafe(32)
     config_file = settings_path or config_path()
     _ignore_sigpipe()
     if managed:
@@ -654,23 +682,32 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
     print("CAD Copilot %s (FreeCAD %s)" % (__version__, service.freecad_version() or "?"))
     print("Settings: %s" % config_file)
     print("Projects: %s" % store.root)
-    if token and not managed:
-        url += "login?token=" + urllib.parse.quote(token, safe="")
     if not managed:
+        url += "login?token=" + urllib.parse.quote(token, safe="")
         print("Open %s  (Ctrl+C to stop)" % url)
-    if not is_loopback(host) and not token:
-        print("WARNING: listening on %s without authentication. Anyone who can reach this address can use the "
-              "copilot, your API keys and the projects. Put it behind an authenticating proxy." % host, file=sys.stderr)
+    if not is_loopback(host):
+        print("WARNING: listening on %s over plain HTTP: the session token and everything else can be read on "
+              "the network. Put it behind an HTTPS reverse proxy." % host, file=sys.stderr)
     sys.stdout.flush()
     thread = threading.Thread(target=httpd.serve_forever, name="cad-copilot-http", daemon=True)
     thread.start()
     if managed:
         _stop_when_stdin_closes(stop)
         _stop_when_pages_closed(httpd.app, stop)  # type: ignore[attr-defined]
+    page_dir = None
     if open_browser:
         import webbrowser
 
-        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+        from ..desktop.launcher import open_page
+
+        # the browser is started with a private file that leads to the address, so the token never
+        # shows on a command line other users of the computer can read
+        page_dir = tempfile.mkdtemp(prefix="cad-copilot-")
+        page = os.path.join(page_dir, "open.html")
+        with open(page, "w", encoding="utf-8") as fh:
+            fh.write(open_page(url))
+        page_url = pathlib.Path(page).as_uri()
+        threading.Timer(0.5, lambda: webbrowser.open(page_url)).start()
     try:
         worker.run(until=stop.is_set)  # FreeCAD jobs run here, on the main thread
     except KeyboardInterrupt:
@@ -685,5 +722,7 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
     finally:
         httpd.shutdown()
         httpd.server_close()
+        if page_dir is not None:
+            shutil.rmtree(page_dir, ignore_errors=True)
     sys.stdout.flush()
     return 0
