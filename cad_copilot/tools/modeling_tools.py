@@ -645,6 +645,11 @@ def register(reg: ToolRegistry) -> None:
                 feat = body.newObject("PartDesign::Mirrored", "Mirrored")
                 _set_originals(feat, [obj])
                 feat.MirrorPlane = (ctx.origin_feature(body, a["plane"].upper() + "_Plane"), [""])
+            # Body.newObject only moves the Tip to features it sees as solid, and a pattern with no
+            # Originals yet looks like a MultiTransform member, so the Tip stays on the previous
+            # feature and the Body (and any export) would ignore the pattern. Make it the Tip.
+            if body.Tip is not feat:
+                body.Tip = feat
             _label(feat, a.get("label"))
             return {"created": ctx.later(feat)}
 
