@@ -60,7 +60,8 @@ installing anything else.
   chain) and create the right feature type.
 - **Safe by construction.** Each change runs in its own undo transaction ("Copilot: fillet"). If a
   feature fails or ends up invalid, the change is **rolled back** and the model sees the error, so it
-  can retry. "Undo turn" reverts everything from the last request.
+  can retry. In the app, every request and command is a version of the model: **Undo** and **Redo**
+  step through them (Ctrl+Z, Ctrl+Y) and the **History** panel restores or downloads any version.
 - **Context-aware.** Each message carries a compact summary of the document and your current selection,
   so "fillet the selected edges by 2 mm" works.
 - **Multiple model profiles.** Switch models mid-conversation; the history converts between providers.
@@ -190,7 +191,9 @@ Create a project, add CAD files if you have some, type a request and press **Ent
 
 Tips:
 
-- **Undo turn** reverts every change from the last request.
+- **↶ Undo** (Ctrl+Z) reverts the last change, a request or a command, one at a time; **↷ Redo** (Ctrl+Y)
+  brings it back, and **History** restores any earlier version. In the FreeCAD add-on's panel, **Undo
+  turn** goes back request by request and **Redo turn** forward.
 - With a vision model, the copilot takes its own pictures of the model to check its work.
 - `run_python` asks for approval before running. Choose *Always allow in this chat* or enable
   auto-approve in **Settings → Behaviour**.
@@ -261,7 +264,7 @@ How you work in the app:
    scroll to zoom; **Fit** and the standard views (Iso, Front, Top, Right, Back, Bottom, Left, or the
    keys 0 to 6 and F, as in FreeCAD) are in the view's toolbar. **Edges** shows or hides the edges, and
    **Objects** hides objects in the view only (the model and downloads don't change). The view updates
-   while the copilot works and after uploads and **Undo turn**; what changed is tinted for a moment.
+   while the copilot works and after uploads and **Undo**; what changed is tinted for a moment.
    **⟩** hides the view; the slim **3D view** bar brings it back.
 4. **Pick faces and edges.** Click a face or edge to select it, Shift+click to add more, Esc to clear.
    The selection shows above the message box (for example `bracket: Face6, Edge3`) and is sent with
@@ -291,7 +294,7 @@ How you work in the app:
 
    A command that needs something else says why in its tooltip (for example *"Holes go into flat
    faces"*). Each change works like a copilot change: it runs in one undo step, a change FreeCAD cannot
-   make is rolled back with its error shown, **Undo turn** reverts the last one, and the copilot is told
+   make is rolled back with its error shown, **Undo** reverts the last one, and the copilot is told
    about your changes with your next message. While the copilot is working, the commands that change or
    measure the model are off.
 6. **Download the changed model** with **Download**. The default is the format you uploaded, saved
@@ -303,7 +306,8 @@ How you work in the app:
 **Search** with **Ctrl+K** (**⌘K** on a Mac) or the search field at the top of the sidebar. One box
 finds:
 
-- **commands**: new project, upload, download in any format, undo, stop, new or compacted conversation,
+- **commands**: new project, upload, download in any format, undo, redo, version history, stop, new,
+  earlier or compacted conversations,
   the standard views, edges, panels, settings, switching the project's model;
 - **what you can ask the copilot to do**, in your words: "round edges", "m5", "laser cut", "weight",
   "collision", "bom". Choosing one writes an example request into the message box ("Fillet the selected
@@ -324,8 +328,16 @@ How it behaves:
 - If FreeCAD crashes, the app starts it again and tells you; the project is as it was after the last
   finished turn. If it crashes a fourth time within two minutes, the app stops and shows the engine's
   last output.
-- **Undo turn** reverts the copilot's last request, or the last change from the ribbon if you made one
-  after it (colours are kept). **Stop** cancels the current request.
+- **Every change is a version.** Each request, ribbon command, added file and restore saves a version
+  of the model. **↶ Undo** and **↷ Redo** (**Ctrl+Z**, **Ctrl+Y** or **Ctrl+Shift+Z**, ⌘ on a Mac, when
+  you are not typing) step through them. **History** lists every version with its time, what made it
+  and a thumbnail, and restores (as a new version) or downloads any of them. The copilot is told with
+  your next message. Old versions are pruned past `history_max_versions` (100) or `history_max_mb`
+  (1024) in `config.json`; see [docs/history.md](docs/history.md).
+- **Conversations are kept.** **⋯ → New conversation** archives the current one; **⋯ → Conversations**
+  lists them to reopen, rename or delete. Reopening brings back the chat and its compaction for the
+  copilot; the model is the project's and stays as it is (restore a version for an earlier model).
+- **Stop** cancels the current request.
 - Long conversations are compacted for the model automatically (see
   [Long conversations](#long-conversations)); **⋯ → Compact conversation** does it on request.
 - When the copilot wants to run Python, the page asks you first (**Run**, **Always allow in this chat**,
@@ -411,7 +423,8 @@ If you're unsure, run `App.getUserAppDataDir()` in FreeCAD's Python console to s
    view to tell it what "these edges" are.
 
 In the panel, **Attach view** sends a screenshot of the 3D view with your message (vision models
-only), **Ctrl+Z** undoes one copilot step at a time, and the **☰** menu exports a transcript to
+only), **Ctrl+Z** undoes one copilot step at a time, **Undo turn** and **Redo turn** take back or bring
+back a whole request (up to 50 back), and the **☰** menu exports a transcript to
 Markdown, saves and loads conversations as JSON and compacts the conversation. The add-on keeps its
 settings in `<FreeCAD user data>/cad_copilot/config.json`; the desktop app copies them on its first
 start and keeps its own from then on.
