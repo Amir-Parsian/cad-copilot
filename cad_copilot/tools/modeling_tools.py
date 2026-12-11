@@ -184,6 +184,8 @@ def register(reg: ToolRegistry) -> None:
         doc = ctx.active_doc()
         base = ctx.get_shape_obj(a["base"])
         tools = [ctx.get_shape_obj(t) for t in a["tools"]]
+        for o in [base] + tools:
+            ctx.check_not_replaced(o)
         op = a["operation"]
         if op == "union":
             if len(tools) == 1:
@@ -331,6 +333,7 @@ def register(reg: ToolRegistry) -> None:
             else:
                 feat.Size = size
         else:
+            ctx.check_not_replaced(obj)
             edges = _edges_for(ctx, obj, a)
             feat = ctx.active_doc().addObject("Part::" + kind, kind)
             feat.Base = obj
@@ -395,6 +398,7 @@ def register(reg: ToolRegistry) -> None:
             flip_prop = "Reversed"
             _set_if(feat, "Reversed", bool(a["inward"]))
         else:
+            ctx.check_not_replaced(obj)
             feat = doc.addObject("Part::Thickness", "Thickness")
             feat.Faces = (obj, faces)
             feat.Value = -t if a["inward"] else t
@@ -509,6 +513,7 @@ def register(reg: ToolRegistry) -> None:
         if not a.get("target"):
             raise ToolError("%s is not in a Body; give 'target' (the object to cut from)" % profile.Name)
         target = ctx.get_shape_obj(a["target"])
+        ctx.check_not_replaced(target)
         tool = doc.addObject("Part::Extrusion", "PocketTool")
         tool.Base = profile
         tool.DirMode = "Normal"
@@ -648,6 +653,7 @@ def register(reg: ToolRegistry) -> None:
             _label(feat, a.get("label"))
             return {"created": ctx.later(feat)}
 
+        ctx.check_not_replaced(obj)
         if kind == "mirror":
             feat = doc.addObject("Part::Mirroring", "Mirror")
             feat.Source = obj
