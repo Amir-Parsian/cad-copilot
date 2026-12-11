@@ -102,7 +102,8 @@ class SettingsDialog(QtWidgets.QDialog):
             "Provider options as JSON.\n"
             "anthropic: effort, thinking, thinking_display, prompt_caching, fallbacks\n"
             "openai: max_tokens_param, reasoning_effort, auth, vision, stream_usage, extra_body\n"
-            "gemini: include_thoughts, thinking_level, thinking_budget, schema_mode"
+            "gemini: include_thoughts, thinking_level, thinking_budget, schema_mode\n"
+            "all: vision, pdf (whether the model takes attached images and PDFs; default by model and provider)"
         )
         self.f_headers = QtWidgets.QLineEdit()
         self.f_headers.setPlaceholderText('extra HTTP headers as JSON, e.g. {"HTTP-Referer": "..."}')

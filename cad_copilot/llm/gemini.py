@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional, Set
 
+from .attachments import omitted_note
 from .base import Provider, ProviderError, StreamCallback
 from .http import CancelToken, HTTPStatusError
 from .types import (
@@ -30,6 +31,7 @@ from .types import (
     STOP_TOOL_USE,
     ChatRequest,
     ChatResponse,
+    DocumentBlock,
     ImageBlock,
     Message,
     StreamEvent,
@@ -187,8 +189,10 @@ class GeminiProvider(Provider):
                         images.extend(_inline(i) for i in b.images)
                 elif isinstance(b, TextBlock) and b.text:
                     parts.append({"text": b.text})
-                elif isinstance(b, ImageBlock) and self.supports_images:
-                    parts.append(_inline(b))
+                elif isinstance(b, ImageBlock):
+                    parts.append(_inline(b) if self.supports_images else {"text": omitted_note(b)})
+                elif isinstance(b, DocumentBlock):
+                    parts.append(_inline(b) if self.supports_documents else {"text": omitted_note(b)})
             parts.extend(images)
             out.append({"role": "user", "parts": parts or [{"text": "(empty)"}]})
         return out
@@ -328,5 +332,5 @@ def _merge_part(parts: List[Dict[str, Any]], part: Dict[str, Any]) -> None:
     parts.append(dict(part))
 
 
-def _inline(b: ImageBlock) -> Dict[str, Any]:
+def _inline(b: Any) -> Dict[str, Any]:  # ImageBlock or DocumentBlock
     return {"inlineData": {"mimeType": b.media_type, "data": b.data}}

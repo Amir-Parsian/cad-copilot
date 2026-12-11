@@ -10,7 +10,8 @@ import json
 import time
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from ..llm.types import ImageBlock, Message, TextBlock, ThinkingBlock, ToolCall, ToolResult
+from ..llm.types import DocumentBlock, ImageBlock, Message, TextBlock, ThinkingBlock, ToolCall, ToolResult
+from ..llm.attachments import describe as describe_attachment
 from .compaction import Checkpoint
 
 FORMAT_VERSION = 2
@@ -22,6 +23,8 @@ def block_to_dict(b: Any) -> Dict[str, Any]:
         return {"type": "text", "text": b.text}
     if isinstance(b, ImageBlock):
         return {"type": "image", "media_type": b.media_type, "data": b.data}
+    if isinstance(b, DocumentBlock):
+        return {"type": "document", "media_type": b.media_type, "name": b.name, "pages": b.pages, "data": b.data}
     if isinstance(b, ThinkingBlock):
         return {"type": "thinking", "text": b.text}
     if isinstance(b, ToolCall):
@@ -39,6 +42,9 @@ def block_from_dict(d: Dict[str, Any]) -> Any:
         return TextBlock(d.get("text", ""))
     if t == "image":
         return ImageBlock(d.get("data", ""), d.get("media_type", "image/png"))
+    if t == "document":
+        return DocumentBlock(d.get("data", ""), d.get("media_type", "application/pdf"), d.get("name") or "",
+                             int(d.get("pages") or 0))
     if t == "thinking":
         return ThinkingBlock(d.get("text", ""))
     if t == "tool_call":
@@ -102,8 +108,9 @@ def transcript_markdown(messages: List[Message]) -> str:
     for m in messages:
         if m.role == "user":
             texts = [b.text for b in m.content if isinstance(b, TextBlock) and not b.text.startswith("<freecad_context>")]
-            if texts:
-                out += ["## User", "", "\n\n".join(texts), ""]
+            attached = ["*[%s attached]*" % describe_attachment(b) for b in m.attachments]
+            if texts or attached:
+                out += ["## User", "", "\n\n".join(texts + attached), ""]
             for r in m.tool_results:
                 status = "error" if r.is_error else "ok"
                 out += ["<details><summary>%s result (%s)</summary>" % (r.name, status), "", "```", r.text[:4000], "```",

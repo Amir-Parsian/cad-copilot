@@ -75,7 +75,8 @@ def test_tool_results_and_images(fake_http):
 def test_no_vision_drops_images(fake_http):
     p = provider(fake_http(), vision=False)
     out = p.convert_messages([Message("user", [TextBlock("look"), ImageBlock("X")])])
-    assert out == [{"role": "user", "content": "look"}]
+    # the model hears that an image was there (e.g. after switching to a text-only model)
+    assert out == [{"role": "user", "content": "look\n\n[image omitted: the current model does not accept images]"}]
 
 
 def test_raw_replay(fake_http):

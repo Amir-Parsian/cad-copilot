@@ -84,7 +84,19 @@ class Provider:
 
     @property
     def supports_images(self) -> bool:
-        return bool(self.config.options.get("vision", True))
+        """Whether the model accepts images (option ``vision``, else by model name; see ``attachments``)."""
+        return self._capabilities()["images"]
+
+    @property
+    def supports_documents(self) -> bool:
+        """Whether the model reads PDF documents the user attaches (option ``pdf``, else by provider)."""
+        return self._capabilities()["pdf"]
+
+    def _capabilities(self) -> Dict[str, bool]:
+        from .attachments import capabilities
+
+        c = self.config
+        return capabilities(c.kind or self.kind, c.model, c.base_url, c.options)
 
     def detach(self, message: Message) -> Message:
         """An earlier assistant message as it may be replayed after the history before it changed.

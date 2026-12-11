@@ -50,7 +50,8 @@ class Transcript(QtWidgets.QTextBrowser):
         self.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
 
     def add_image(self, b64: str) -> str:
-        key = "img://%d" % len(self.images)
+        # no "//": QUrl reads "img://0" as a host name and normalizes it to "img://0.0.0.0"
+        key = "img:%d" % len(self.images)
         img = QtGui.QImage.fromData(QtCore.QByteArray(base64.b64decode(b64)))
         if not img.isNull() and img.width() > 320:
             img = img.scaledToWidth(320, QtCore.Qt.SmoothTransformation)
@@ -66,12 +67,35 @@ class Transcript(QtWidgets.QTextBrowser):
 
 class InputBox(QtWidgets.QPlainTextEdit):
     submitted = QtCore.Signal()
+    # pasted or dropped images and files become attachments of the next message
+    image_pasted = QtCore.Signal(object)  # QImage
+    files_dropped = QtCore.Signal(list)  # local paths of images and PDFs
 
     def keyPressEvent(self, event):  # noqa: N802 - Qt override
         if event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter) and not (event.modifiers() & QtCore.Qt.ShiftModifier):
             self.submitted.emit()
             return
         super().keyPressEvent(event)
+
+    @staticmethod
+    def _attachable(source) -> List[str]:
+        if not source.hasUrls():
+            return []
+        paths = [u.toLocalFile() for u in source.urls() if u.isLocalFile()]
+        exts = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".pdf")
+        return paths if paths and all(p.lower().endswith(exts) for p in paths) else []
+
+    def canInsertFromMimeData(self, source):  # noqa: N802 - Qt override
+        return source.hasImage() or bool(self._attachable(source)) or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):  # noqa: N802 - Qt override
+        paths = self._attachable(source)
+        if paths:
+            self.files_dropped.emit(paths)
+        elif source.hasImage() and not source.text().strip():
+            self.image_pasted.emit(source.imageData())
+        else:
+            super().insertFromMimeData(source)
 
 
 class ApprovalDialog(QtWidgets.QDialog):
@@ -122,6 +146,7 @@ class CopilotPanel(QtWidgets.QWidget):
         self.entries: List[Dict[str, Any]] = []
         self.session_auto_approve = False
         self._render_pending = False
+        self.attachments: List[Any] = []  # ImageBlock / DocumentBlock for the next message
         self._build_ui()
         self._reload_profiles()
         self._render()
@@ -171,9 +196,22 @@ class CopilotPanel(QtWidgets.QWidget):
         self.input.setPlaceholderText("Describe what to model or change...  (Enter to send, Shift+Enter for a new line)")
         self.input.setFixedHeight(80)
         self.input.submitted.connect(self.send)
+        self.input.image_pasted.connect(self._attach_image)
+        self.input.files_dropped.connect(self._attach_paths)
+        self.attach_bar = QtWidgets.QWidget()
+        self.attach_layout = QtWidgets.QHBoxLayout(self.attach_bar)
+        self.attach_layout.setContentsMargins(0, 0, 0, 0)
+        self.attach_bar.hide()
+        lay.addWidget(self.attach_bar)
         lay.addWidget(self.input)
 
         row = QtWidgets.QHBoxLayout()
+        self.attach_btn = QtWidgets.QToolButton()
+        self.attach_btn.setText("Image...")
+        self.attach_btn.setToolTip("Attach photos, sketches or PDF drawings to your message.\n"
+                                   "You can also paste an image or drop files on the message box.")
+        self.attach_btn.clicked.connect(self.attach_files)
+        row.addWidget(self.attach_btn)
         self.attach_view = QtWidgets.QCheckBox("Attach view")
         self.attach_view.setToolTip("Send a screenshot of the 3D view with your message (vision models)")
         row.addWidget(self.attach_view)
@@ -269,11 +307,17 @@ class CopilotPanel(QtWidgets.QWidget):
 
     def send(self) -> None:
         text = self.input.toPlainText().strip()
-        if not text or self.busy:
+        if (not text and not self.attachments) or self.busy:
             return
         if not self._ensure_agent():
             return
-        images: List[ImageBlock] = []
+        from ..llm.attachments import provider_reason
+
+        problem = provider_reason(self.agent.provider, self.attachments)
+        if problem:  # keep the attachments: the user can switch the profile and send again
+            self._add_entry("error", text=problem)
+            return
+        images: List[Any] = list(self.attachments)
         if self.attach_view.isChecked():
             try:
                 from ..tools.view_tools import capture
@@ -283,8 +327,9 @@ class CopilotPanel(QtWidgets.QWidget):
                 self._add_entry("info", text="Could not capture the view: %s" % exc)
         self.input.clear()
         entry = self._add_entry("user", text=text)
-        if images:
-            entry["image"] = self.view.add_image(images[0].data)
+        self._show_attachments(entry, images)
+        self.attachments = []
+        self._render_attachments()
         self.cancel = CancelToken()
         self._set_busy(True)
         agent, cancel = self.agent, self.cancel
@@ -298,6 +343,74 @@ class CopilotPanel(QtWidgets.QWidget):
 
         self.worker = threading.Thread(target=work, name="cad-copilot-agent", daemon=True)
         self.worker.start()
+
+    # -- attachments ---------------------------------------------------
+    def attach_files(self) -> None:
+        from .attach import FILE_FILTER
+
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Attach images or PDF drawings", "", FILE_FILTER)
+        self._attach_paths(paths)
+
+    def _attach_paths(self, paths: List[str]) -> None:
+        from ..llm.attachments import AttachmentError
+        from .attach import block_from_file
+
+        for path in paths:
+            try:
+                self._add_attachment(block_from_file(path))
+            except (AttachmentError, OSError) as exc:
+                self._add_entry("error", text=str(exc))
+
+    def _attach_image(self, image: Any) -> None:
+        from ..llm.attachments import AttachmentError
+        from .attach import block_from_image
+
+        try:
+            self._add_attachment(block_from_image(image, "pasted-image.png"))
+        except AttachmentError as exc:
+            self._add_entry("error", text=str(exc))
+
+    def _add_attachment(self, block: Any) -> None:
+        from ..llm.attachments import MAX_ATTACHMENTS
+
+        if len(self.attachments) >= MAX_ATTACHMENTS:
+            self._add_entry("error", text="A message can carry at most %d attachments." % MAX_ATTACHMENTS)
+            return
+        self.attachments.append(block)
+        self._render_attachments()
+
+    def _render_attachments(self) -> None:
+        from ..llm.attachments import describe
+
+        while self.attach_layout.count():
+            widget = self.attach_layout.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        for i, block in enumerate(self.attachments):
+            chip = QtWidgets.QToolButton()
+            chip.setText("%s  \u2715" % describe(block))
+            chip.setToolTip("Remove this attachment")
+            if isinstance(block, ImageBlock):
+                img = QtGui.QImage.fromData(QtCore.QByteArray(base64.b64decode(block.data)))
+                if not img.isNull():
+                    chip.setIcon(QtGui.QIcon(QtGui.QPixmap.fromImage(img)))
+                    chip.setIconSize(QtCore.QSize(40, 40))
+                    chip.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+            chip.clicked.connect(lambda _=False, b=block: self._remove_attachment(b))
+            self.attach_layout.addWidget(chip)
+        self.attach_layout.addStretch(1)
+        self.attach_bar.setVisible(bool(self.attachments))
+
+    def _remove_attachment(self, block: Any) -> None:
+        self.attachments = [b for b in self.attachments if b is not block]
+        self._render_attachments()
+
+    def _show_attachments(self, entry: Dict[str, Any], blocks: List[Any]) -> None:
+        from ..llm.attachments import describe
+
+        entry["images"] = [self.view.add_image(b.data) for b in blocks if isinstance(b, ImageBlock)]
+        entry["files"] = [describe(b) for b in blocks if not isinstance(b, ImageBlock)]
 
     def stop(self) -> None:
         if self.cancel is not None:
@@ -371,8 +484,8 @@ class CopilotPanel(QtWidgets.QWidget):
                 self._add_entry("assistant", text=m.text)
             elif m.role == "user":
                 texts = [b.text for b in m.content if getattr(b, "type", "") == "text" and not b.text.startswith("<freecad_context>")]
-                if texts:
-                    self._add_entry("user", text="\n".join(texts))
+                if texts or m.attachments:
+                    self._show_attachments(self._add_entry("user", text="\n".join(texts)), m.attachments)
         self._add_entry("info", text="Conversation loaded (%d messages)." % len(self.agent.messages))
 
     def _set_busy(self, busy: bool) -> None:
@@ -506,7 +619,9 @@ class CopilotPanel(QtWidgets.QWidget):
         for i, e in enumerate(self.entries):
             k = e["kind"]
             if k == "user":
-                img = '<br><img src="%s">' % e["image"] if e.get("image") else ""
+                keys = e.get("images") or ([e["image"]] if e.get("image") else [])
+                img = "".join('<br><img src="%s">' % key for key in keys)
+                img += "".join('<br><i>&#128206; %s</i>' % html.escape(f) for f in e.get("files") or [])
                 parts.append(
                     '<table width="100%%" cellpadding="6" style="background-color:%s;"><tr><td>%s%s</td></tr></table>'
                     % (user_bg, html.escape(e["text"]).replace("\n", "<br>"), img)

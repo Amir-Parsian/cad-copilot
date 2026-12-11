@@ -131,6 +131,16 @@ leniently coerced before a tool runs: numeric strings, JSON-encoded arrays, a si
 was expected, case-insensitive enums. Different models make different small mistakes, so this keeps
 tools simple and models on track.
 
+### User attachments (images and PDFs)
+A user message can carry `ImageBlock`s and `DocumentBlock`s (PDF) before its text. `llm/attachments.py`
+checks them (type from the file signature, bytes, pixels, PDF pages) and decides from the profile what a
+model accepts (`Provider.supports_images` / `supports_documents`: options `vision` and `pdf`, else by
+provider and model name). Front-ends refuse what the model cannot take with a message for the user; an
+adapter that still meets one (a conversation continued on another model) sends a text note instead.
+Compaction treats them like screenshots (`images_upto`). The web app stores them content-addressed in
+`<project>/attachments/` (`web/attachments.py`); the page and the panel scale large images down before
+upload, since the standard library cannot. See [attachments.md](attachments.md).
+
 ### Transactions and rollback
 `FreeCADContext.invoke()` wraps every tool marked `mutates=True`:
 
@@ -629,7 +639,7 @@ Guidelines:
 
 Subclass `llm.base.Provider` and implement `generate(request, on_event, cancel)` and `list_models()`.
 Convert `Message` lists to the wire format (use `Message.raw_for(self.kind)` to replay your own turns
-unchanged) and return a `ChatResponse` whose assistant message stores the raw payload. If that payload
+unchanged; user messages may hold `ImageBlock` and `DocumentBlock` attachments) and return a `ChatResponse` whose assistant message stores the raw payload. If that payload
 must still be replayed after context compaction rewrote earlier history, override `Provider.detach`
 (the default drops it). Register the kind in `llm/__init__.py:create_provider` and, optionally, add
 presets (and context windows) in `llm/presets.py`. Write tests with the `FakeHttp` fixture from

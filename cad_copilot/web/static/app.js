@@ -334,6 +334,9 @@
       if (e.selection && e.selection.length) {
         node.append(h("span", { class: "msg-selection", text: `Selected: ${describeSelection(e.selection)}` }));
       }
+      if (e.attachments && e.attachments.length && window.CopilotAttachments) {
+        node.append(window.CopilotAttachments.thumbs(e.attachments));
+      }
     } else if (e.kind === "assistant") {
       node.className = "msg-assistant";
       node.textContent = "";
@@ -445,7 +448,7 @@
   function handleEvent(ev) {
     switch (ev.kind) {
       case "user":
-        addEntry({ kind: "user", text: ev.text, selection: ev.selection });
+        addEntry({ kind: "user", text: ev.text, selection: ev.selection, attachments: ev.attachments });
         break;
       case "status":
         setStatus(ev.state === "compacting" ? "Compacting the conversation…" : `Thinking… (step ${ev.step})`);
@@ -545,7 +548,8 @@
   async function send(e) {
     if (e) e.preventDefault();
     const text = els.input.value.trim();
-    if (!text || state.busy || !state.project) return;
+    const attach = window.CopilotAttachments;  // images and PDFs for this message (attachments.js)
+    if ((!text && !(attach && attach.count())) || state.busy || !state.project) return;
     const pid = state.project.id;
     const body = { message: text };
     if (state.viewer) {
@@ -556,11 +560,17 @@
     }
     setBusy(true);
     try {
+      if (attach && attach.count()) {
+        setStatus("Uploading the attachments…");
+        body.attachments = await attach.ready();
+      }
       const { turn } = await api("POST", projectUrl(pid, "/chat"), body);
       els.input.value = "";
+      if (attach) attach.clear();
       listen(pid, turn);
     } catch (err) {
       setBusy(false);
+      if (attach) setStatus("");
       addEntry({ kind: "notice", error: true, text: err.message });
     }
   }
@@ -657,6 +667,8 @@
 
   async function uploadFiles(fileList) {
     if (!state.project) return;
+    // images and PDFs go to the next chat message; CAD files into the project
+    if (window.CopilotAttachments) fileList = window.CopilotAttachments.claim([...fileList]);
     const pid = state.project.id;
     const allowed = state.info.upload_extensions || [];
     let added = false;
@@ -898,7 +910,7 @@
     }
     const switched = !state.project || state.project.id !== pid;
     state.project = p;
-    if (switched) { resetViewer(true); resetTree(); }
+    if (switched) { resetViewer(true); resetTree(); if (window.CopilotAttachments) window.CopilotAttachments.clear(); }
     if (location.hash !== `#/p/${pid}`) history.replaceState(null, "", `#/p/${pid}`);
     els.empty.hidden = true;
     els.project.hidden = false;
@@ -1925,6 +1937,10 @@
     els.quit.addEventListener("click", quitApp);
     if (window.CopilotSettings) {
       window.CopilotSettings.init({ api, toast, h, onSaved: () => { loadProfiles(); loadFeatures(); } });
+    }
+    if (window.CopilotAttachments) {
+      window.CopilotAttachments.init({ h, toast, getProject: () => state.project, getInfo: () => state.info,
+        getProfile: () => state.profiles.profiles.find((p) => p.id === (els.profile.value || state.profiles.default)) });
     }
     $("#new-project").addEventListener("click", () => openDialog("create"));
     $("#empty-new").addEventListener("click", () => openDialog("create"));

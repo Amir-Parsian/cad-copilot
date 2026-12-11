@@ -33,11 +33,13 @@ from ..agent.context import document_context, freecad_version
 from ..agent.prompts import build_system_prompt
 from ..agent.session import agent_to_json, load_agent, messages_from_json
 from ..config import Settings, load_settings
+from ..llm import attachments as llm_attachments
 from ..llm.http import CancelToken
-from ..llm.types import Message, TextBlock, ToolCall, ToolResult
+from ..llm.types import DocumentBlock, ImageBlock, Message, TextBlock, ToolCall, ToolResult
 from ..tools import standards
 from ..tools.materials import MATERIALS
 from ..tools.registry import ToolError, ToolOutput, truncate
+from .attachments import AttachmentStore, block_meta
 from .features import features_public
 from .settings import apply_update, profile_from_json, public_settings
 from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
@@ -327,6 +329,7 @@ class Turn:
         self.id = uuid.uuid4().hex[:10]
         self.text = text
         self.selection = selection or []
+        self.attachments: List[Any] = []  # ImageBlock / DocumentBlock the user attached
         self.started = time.time()
         self.cancel = CancelToken()
         self.events: List[Dict[str, Any]] = []
@@ -398,6 +401,7 @@ def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
     for m in messages:
         if m.role == "user":
             selection: List[Dict[str, Any]] = []
+            attached: List[Dict[str, Any]] = []  # attachments come before the text they go with
             for b in m.content:
                 if isinstance(b, TextBlock) and b.text.startswith("<freecad_context>"):
                     selection = parse_selection_line(b.text)
@@ -406,13 +410,22 @@ def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
                     if selection:
                         entry["selection"] = selection
                         selection = []
+                    if attached:
+                        entry["attachments"], attached = attached, []
                     out.append(entry)
+                elif isinstance(b, (ImageBlock, DocumentBlock)):
+                    attached.append(block_meta(b))
                 elif isinstance(b, ToolResult):
                     entry = tools.get(b.tool_call_id)
                     if entry is not None:
                         entry["result"] = truncate(b.text, 8000)
                         declined = b.is_error and b.text.startswith("The user did not approve")
                         entry["state"] = "declined" if declined else ("error" if b.is_error else "ok")
+            if attached:  # a message with attachments and no text
+                entry = {"kind": "user", "text": "", "attachments": attached}
+                if selection:
+                    entry["selection"] = selection
+                out.append(entry)
         else:
             if m.text:
                 out.append({"kind": "assistant", "text": m.text})
@@ -512,6 +525,7 @@ class ProjectService:
         from ..tools import build_registry
 
         self.store = store
+        self.attachments = AttachmentStore(store)
         self.backend = backend
         self.worker = worker
         self.load_settings = settings_loader or load_settings
@@ -583,6 +597,7 @@ class ProjectService:
             "settings_writable": self.save_settings is not None,
             "data_dir": self.store.root,
             "upload_extensions": UPLOAD_EXTENSIONS,
+            "attachments": llm_attachments.limits(),
             "formats": [{"id": f, "label": label, "ext": ext} for f, label, ext in DOWNLOAD_FORMATS],
             # for the command ribbon's forms
             "commands": {"tools": list(COMMAND_TOOLS), "hole_sizes": list(standards.SIZES),
@@ -595,8 +610,9 @@ class ProjectService:
         return {
             "default": active.id if active is not None else "",
             "profiles": [
-                {"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
-                 "ready": bool(p.has_key or not p.needs_key), "key_env": p.api_key_env}
+                dict({"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
+                      "ready": bool(p.has_key or not p.needs_key), "key_env": p.api_key_env},
+                     **llm_attachments.capabilities(p.kind, p.model, p.base_url, p.options))
                 for p in settings.profiles
             ],
         }
@@ -730,6 +746,27 @@ class ProjectService:
                 result["import_error"] = str(exc)
         result["files"] = self.store.list_files(pid)
         return result
+
+    def upload_attachment(self, pid: str, filename: str, stream: Any, length: int) -> Dict[str, Any]:
+        """Store an image or PDF for the next chat message (see ``web/attachments.py``)."""
+        return self.attachments.add(pid, filename, stream, length)
+
+    def attachment_file(self, pid: str, aid: str) -> Tuple[str, str]:
+        """(path, media type) of an attachment, written back from the conversation if its file is missing."""
+        try:
+            return self.attachments.find(pid, aid)
+        except NotFound:
+            text = self.store.load_conversation(pid)
+            found = None
+            if text:
+                try:
+                    blocks = [b for m in messages_from_json(text) for b in m.attachments]
+                except (ValueError, KeyError, TypeError):
+                    blocks = []
+                found = self.attachments.restore(pid, aid, blocks)
+            if found is None:
+                raise
+            return found
 
     def import_file(self, pid: str, name: str) -> Dict[str, Any]:
         """Add a project file to the model. Problems with the file itself are reported, not raised."""
@@ -907,12 +944,15 @@ class ProjectService:
         except (ValueError, KeyError, TypeError):
             return [{"kind": "error", "text": "The saved conversation could not be read."}]
 
-    def start_turn(self, pid: str, text: Any, selection: Any = None, camera: Any = None) -> str:
+    def start_turn(self, pid: str, text: Any, selection: Any = None, camera: Any = None,
+                   attachments: Any = None) -> str:
         """Start a chat turn. ``selection`` is what the user picked in the viewer
-        (``[{"object": "Pad", "elements": ["Edge3"]}]``) and ``camera`` the viewer's camera
-        (``{"direction", "up", "center", "height"}``); both are optional."""
+        (``[{"object": "Pad", "elements": ["Edge3"]}]``), ``camera`` the viewer's camera
+        (``{"direction", "up", "center", "height"}``) and ``attachments`` the ids of images and PDFs
+        uploaded with :meth:`upload_attachment`; all are optional."""
         text = str(text or "").strip()
-        if not text:
+        blocks = self.attachments.blocks(pid, attachments)
+        if not text and not blocks:
             raise StoreError("the message is empty")
         if len(text) > MAX_MESSAGE_CHARS:
             raise StoreError("the message is too long (%d characters; the limit is %d)" % (len(text), MAX_MESSAGE_CHARS))
@@ -923,6 +963,9 @@ class ProjectService:
             if rt.busy:
                 raise _busy_error()
             agent = self._prepare_agent(rt, self.store.get(pid))
+            problem = llm_attachments.provider_reason(agent.provider, blocks)
+            if problem:
+                raise StoreError(problem, 422)
 
             def use_view() -> List[Dict[str, Any]]:
                 checked = self.backend.check_selection(rt.ctx, items) if items else []
@@ -937,6 +980,7 @@ class ProjectService:
                 raise StoreError("The selection does not match the model any more (%s). Pick the faces or "
                                  "edges again." % exc, 409)
             turn = rt.turn = Turn(text, checked)
+            turn.attachments = blocks
             rt.undo_note = None
         threading.Thread(target=self._run_turn, args=(rt, agent, turn), name="cad-copilot-turn", daemon=True).start()
         return turn.id
@@ -1063,9 +1107,11 @@ class ProjectService:
         user: Dict[str, Any] = {"kind": "user", "text": turn.text}
         if turn.selection:
             user["selection"] = turn.selection
+        if turn.attachments:
+            user["attachments"] = [block_meta(b) for b in turn.attachments]
         turn.emit(user)
         try:
-            status = agent.run(turn.text, on_event=forward, cancel=turn.cancel).status
+            status = agent.run(turn.text, images=turn.attachments, on_event=forward, cancel=turn.cancel).status
         except Exception as exc:  # never let a turn die silently
             turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
             turn.emit({"kind": "turn_end", "status": "error", "error": str(exc)})

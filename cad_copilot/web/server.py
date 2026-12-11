@@ -29,7 +29,10 @@ JSON API (all paths under ``/api``)::
     GET    /projects/<id>/properties?object=Pad[&element=Face3]
                                            what the Properties panel shows for an object or one of its
                                            faces and edges (cad_copilot/scene/properties.py)
-    POST   /projects/<id>/chat                {message, selection?, camera?} -> {turn}
+    POST   /projects/<id>/attachments?name=F  an image (PNG, JPEG, WebP, GIF) or PDF for the next chat
+                                           message (raw request body) -> {id, media_type, name, size, ...}
+    GET    /projects/<id>/attachments/<aid>   an attachment of the conversation (thumbnails)
+    POST   /projects/<id>/chat                {message, selection?, camera?, attachments?: [aid]} -> {turn}
     POST   /projects/<id>/command             {tool, args} -> {tool, changed, result}: a toolbar command
                                            (fillet, measure, ...; service.COMMAND_TOOLS) run directly
     GET    /projects/<id>/events?turn=T       Server-Sent Events of a turn (replayable)
@@ -68,6 +71,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .. import ICON_PATH, __version__
+from .attachments import MAX_UPLOAD as ATTACHMENT_MAX_UPLOAD
 from .store import StoreError
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -107,6 +111,8 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("GET", r"/api/projects/%s/mesh" % _PID, "mesh"),
         ("GET", r"/api/projects/%s/tree" % _PID, "tree"),
         ("GET", r"/api/projects/%s/properties" % _PID, "properties"),
+        ("POST", r"/api/projects/%s/attachments" % _PID, "attach"),
+        ("GET", r"/api/projects/%s/attachments/(?P<aid>[0-9a-f]{24})" % _PID, "attachment"),
         ("POST", r"/api/projects/%s/chat" % _PID, "chat"),
         ("POST", r"/api/projects/%s/command" % _PID, "command"),
         ("GET", r"/api/projects/%s/events" % _PID, "events"),
@@ -316,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
             # files are data: never let one run scripts, even an SVG opened directly
             extra["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
         else:
-            extra["Content-Security-Policy"] = _CSP
+            extra.setdefault("Content-Security-Policy", _CSP)
         ctype = ctype or mimetypes.guess_type(path)[0] or "application/octet-stream"
         self._headers(200, ctype, size, extra)
         with open(path, "rb") as fh:
@@ -491,10 +497,26 @@ class Handler(BaseHTTPRequestHandler):
     def h_properties(self, pid: str) -> None:
         self._json(self.svc.properties(pid, self.query.get("object") or "", self.query.get("element") or ""))
 
+    def h_attach(self, pid: str) -> None:
+        if self.headers.get("Content-Length") is None:
+            raise HttpError(411, "Content-Length is required")
+        length = self._length()
+        limit = min(self.app.max_upload, ATTACHMENT_MAX_UPLOAD)
+        if length > limit:
+            raise HttpError(413, "the attachment is larger than the %.1f MB limit" % (limit / 1048576.0))
+        self._json(self.svc.upload_attachment(pid, self.query.get("name") or "", self.rfile, length), 201)
+
+    def h_attachment(self, pid: str, aid: str) -> None:
+        path, ctype = self.svc.attachment_file(pid, aid)
+        # content-addressed: the bytes of an id never change. PDFs download; images show inline.
+        name = "attachment-%s%s" % (aid[:8], os.path.splitext(path)[1]) if ctype == "application/pdf" else None
+        self._send_file(path, name, ctype=ctype, cache="private, max-age=31536000, immutable",
+                        headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"})
+
     def h_chat(self, pid: str) -> None:
         data = self._body_json()
-        self._json({"turn": self.svc.start_turn(pid, data.get("message"), data.get("selection"), data.get("camera"))},
-                   202)
+        self._json({"turn": self.svc.start_turn(pid, data.get("message"), data.get("selection"), data.get("camera"),
+                                                data.get("attachments"))}, 202)
 
     def h_command(self, pid: str) -> None:
         data = self._body_json()
