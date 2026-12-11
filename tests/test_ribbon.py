@@ -72,8 +72,14 @@ def test_edges_and_faces_together_or_on_meshes():
     assert why(gs, "fillet") == "Select only edges, all on one part"
     assert why(gs, "hole") == "Select only faces, all on one part"
     _, gs = groups([{"object": "Mesh", "elements": ["Edge1"]}])
-    assert why(gs, "fillet") == "Meshes have no edges to round"
-    assert why(gs, "material") == "Meshes have no solid volume; ask the copilot to convert them"
+    assert why(gs, "fillet") == "Meshes have no edges to round; convert the mesh to a solid first"
+    assert why(gs, "material") is None  # closed meshes have a volume (the tool says when one is open)
+    # a whole mesh: convert it to a solid, or repair it
+    a, gs = groups([{"object": "Mesh", "elements": []}])
+    assert ids(gs)["Mesh"] == ["tosolid", "repair"]
+    assert rb.command_args("tosolid", a, {"refine": True}) == {"object": "Mesh", "refine": True}
+    assert rb.command_args("repair", a, {"fill": True, "intersections": False})["steps"] == [
+        "remove_duplicates", "remove_degenerate", "remove_non_manifolds", "fill_holes", "fix_normals"]
 
 
 def test_faces_and_holes():
@@ -92,11 +98,20 @@ def test_faces_and_holes():
     assert "depth" not in checked and "diameter" not in checked
     assert rb.command_args("hole", a, checked) == {"object": "Box", "face": "Face6", "positions": [[1, 2, 3]],
                                                    "kind": "clearance", "through_all": True, "size": "M5",
-                                                   "fit": "normal", "head": "none"}
+                                                   "fit": "normal", "head": "none", "units": "mm"}
     plain = rb.check_values(hole.form, dict(values, kind="plain", diameter=4.2, through=False, depth=8))
     assert rb.command_args("hole", a, plain) == {"object": "Box", "face": "Face6", "positions": [[1, 2, 3]],
                                                  "kind": "plain", "through_all": False, "size": "custom",
-                                                 "diameter": 4.2, "depth": 8}
+                                                 "diameter": 4.2, "depth": 8, "units": "mm"}
+    # inch sizes, an optional thread depth
+    assert ("1/4-20 UNC", "1/4-20 UNC") in fields["size"].options
+    tapped = rb.check_values(hole.form, dict(values, kind="tapped", size="1/4-20 UNC", units="in", through=False,
+                                             depth=0.5, threadDepth=None))
+    assert tapped["threadDepth"] is None
+    x = rb.command_args("hole", a, tapped)
+    assert (x["units"], x["depth"], "thread_depth" in x) == ("in", 0.5, False)
+    x = rb.command_args("hole", a, dict(tapped, threadDepth=0.375))
+    assert x["thread_depth"] == 0.375
     with pytest.raises(ToolError, match="^Enter a positive number for depth.$"):
         rb.check_values(hole.form, dict(values, through=False, depth=0))
     with pytest.raises(ToolError, match="^Enter a position.$"):
@@ -127,7 +142,7 @@ def test_sketches():
     pocket = rb.find_command(gs, "pocket")
     v = rb.check_values(pocket.form, {"through": True, "depth": 5, "reversed": False})
     assert rb.command_args("pocket", a, v) == {"profile": "Sketch", "through_all": True, "reversed": False}
-    assert why(gs, "material") == "Only solids have a material and mass"
+    assert why(gs, "material") == "Only solids and meshes have a material and mass"
     _, gs = groups([{"object": "Loose", "elements": []}])
     assert why(gs, "pocket").startswith("Pocket cuts with sketches inside a Body")
 
@@ -282,7 +297,7 @@ def _js():
 def _all_commands():
     seen = {}
     for items in ([{"object": "Box", "elements": ["Edge1"]}], [{"object": "Box", "elements": ["Face6"]}],
-                  [{"object": "Sketch", "elements": []}]):
+                  [{"object": "Sketch", "elements": []}], [{"object": "Mesh", "elements": []}]):
         for g in groups(items)[1]:
             for c in g.commands:
                 seen[c.id] = (g.name, c)

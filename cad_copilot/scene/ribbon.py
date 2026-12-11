@@ -32,13 +32,21 @@ from ..tools.registry import ToolError, ToolOutput
 # runs code.
 COMMAND_TOOLS = ("fillet", "chamfer", "shell", "hole", "extrude", "pocket", "measure", "mass_properties",
                  "set_material", "set_appearance", "delete_objects", "check_printability",
-                 "check_manufacturability")
+                 "check_manufacturability", "mesh_to_solid", "repair_mesh")
 # ... and the web Properties panel's edits and the feature commands of the web ribbon and design tree
 COMMAND_TOOLS += ("set_property", "suppress_feature", "reorder_feature", "set_tip", "reattach_sketch")
 # commands that change the model outside an undo step (a colour is kept on the object)
 NO_UNDO_COMMANDS = ("set_appearance",)
 
 HOLE_SIZES = list(standards.SIZES)
+HOLE_SIZES_INCH = list(getattr(standards, "INCH_SIZES", ()))  # '1/4-20 UNC', '#10-32 UNF', ...
+# the Size list in the Hole form, in these groups (the page shows the group names; the add-on lists them in order)
+HOLE_SIZE_GROUPS = (
+    ("Metric", HOLE_SIZES),
+    ("Inch, coarse (UNC)", [s for s in HOLE_SIZES_INCH if s.endswith(" UNC")]),
+    ("Inch, fine (UNF)", [s for s in HOLE_SIZES_INCH if s.endswith(" UNF")]),
+    ("Inch, extra fine (UNEF)", [s for s in HOLE_SIZES_INCH if s.endswith(" UNEF")]),
+)
 MATERIAL_NAMES = [m.name for m in MATERIALS]
 
 COLOURS = (
@@ -210,6 +218,8 @@ class Field(NamedTuple):
     note: str = ""
     remember: bool = True  # kept as the next default
     reset: Optional[List[float]] = None  # point: the "Face centre" button's value
+    optional: bool = False  # number: may be left empty (None)
+    unit_field: str = ""  # number: its unit is the value of this other field (e.g. "units": mm or in)
 
 
 class Form(NamedTuple):
@@ -261,7 +271,7 @@ def command_groups(a: Analysis, face_info: Optional[Callable[[str, str], Optiona
         if not a.only_edges:
             why = "Select only edges, all on one part"
         elif obj is not None and obj.mesh:
-            why = "Meshes have no edges to round"
+            why = "Meshes have no edges to round; convert the mesh to a solid first"
         target = "%s of %s" % (count_text(a.one["elements"]), obj.label) if a.only_edges and obj else ""
         out.append(Group("Edges", (
             Command("fillet", "Fillet", "fillet", "Round the selected edges", why, tool="fillet",
@@ -298,19 +308,25 @@ def command_groups(a: Analysis, face_info: Optional[Callable[[str, str], Optiona
                         Field("kind", "Type", "select", hole("kind", "clearance"), options=(
                             ("clearance", "Clearance for a screw"), ("tapped", "Tapped (threaded)"),
                             ("plain", "Plain, any diameter"))),
-                        Field("size", "Size", "select", hole("size", "M5"), options=tuple((s, s) for s in HOLE_SIZES),
+                        Field("size", "Size", "select", hole("size", "M5"),
+                              options=tuple((s, s) for _, sizes in HOLE_SIZE_GROUPS for s in sizes),
                               when=("kind", "!=", "plain")),
                         Field("fit", "Fit", "select", hole("fit", "normal"),
                               options=(("close", "Close"), ("normal", "Normal"), ("loose", "Loose")),
                               when=("kind", "==", "clearance")),
+                        Field("units", "Units", "select", hole("units", "mm"),
+                              options=(("mm", "Millimetres"), ("in", "Inches (the centre stays in mm)"))),
                         Field("diameter", "Diameter", "number", hole("diameter", 5), unit="mm", positive=True,
-                              when=("kind", "==", "plain")),
+                              when=("kind", "==", "plain"), unit_field="units"),
                         Field("head", "Head", "select", hole("head", "none"),
                               options=(("none", "None"), ("counterbore", "Counterbore"), ("countersink", "Countersink")),
                               when=("kind", "==", "clearance")),
                         Field("through", "Through all", "check", hole("through", True)),
                         Field("depth", "Depth", "number", hole("depth", 10), unit="mm", positive=True,
-                              when=("through", "==", False)),
+                              when=("through", "==", False), unit_field="units"),
+                        Field("threadDepth", "Thread depth", "number", hole("threadDepth", ""), unit="mm",
+                              positive=True, optional=True, unit_field="units",
+                              when=("kind", "==", "tapped"), note="Leave empty to thread the whole depth."),
                         Field("position", "Centre", "point", [_round(x, 2) for x in start] if start else [0, 0, 0],
                               remember=False, reset=[_round(x, 3) for x in face["center"]] if face else None,
                               note="Where you clicked the face. Edit it, or use the face's centre."),
@@ -345,12 +361,32 @@ def command_groups(a: Analysis, face_info: Optional[Callable[[str, str], Optiona
                     ))),
         )))
 
+    if a.whole and obj is not None and obj.mesh:
+        ts = lambda key, default: _remembered(r, "tosolid", key, default)  # noqa: E731
+        rp = lambda key, default: _remembered(r, "repair", key, default)  # noqa: E731
+        out.append(Group("Mesh", (
+            Command("tosolid", "Convert to solid", "tosolid",
+                    "Turn the mesh into a solid you can drill, fillet and export as STEP (it must be watertight)",
+                    None, tool="mesh_to_solid",
+                    form=Form("Convert to solid", obj.label, (
+                        Field("refine", "Merge flat triangles into faces", "check", ts("refine", True)),),
+                        note="The mesh is sewn into a closed solid and checked. Run Repair first if it has holes. "
+                             "The mesh is hidden, not deleted.")),
+            Command("repair", "Repair", "repair",
+                    "Fix holes, flipped and duplicate triangles, and non-manifold parts of the mesh", None,
+                    tool="repair_mesh",
+                    form=Form("Repair mesh", obj.label, (
+                        Field("fill", "Fill holes", "check", rp("fill", True)),
+                        Field("intersections", "Fix self-intersections", "check", rp("intersections", True))),
+                        note="Also merges duplicate points and triangles, removes degenerate and non-manifold "
+                             "triangles and turns the normals outwards.")),
+        )))
+
     # the parts the selection belongs to
     labels = [o.label for o in objs]
     solid_why = None
-    if not all(o.solid for o in objs):
-        solid_why = ("Meshes have no solid volume; ask the copilot to convert them" if any(o.mesh for o in objs)
-                     else "Only solids have a material and mass")
+    if not all(o.solid or o.mesh for o in objs):  # closed meshes have a volume too (the tool says when one is open)
+        solid_why = "Only solids and meshes have a material and mass"
     out.append(Group("Part", (
         Command("material", "Material", "material", "Assign a material to %s (for mass and drawings)" % names(labels),
                 solid_why, tool="set_material", form=Form("Material", names(labels), (
@@ -439,6 +475,9 @@ def check_values(form: Form, values: Dict[str, Any]) -> Dict[str, Any]:
         if not field_shown(f, values):
             continue
         v = values.get(f.name, f.value)
+        if f.type == "number" and f.optional and (v is None or v == ""):
+            out[f.name] = None
+            continue
         if f.type == "number":
             bad = not _finite(v) or (f.positive and v <= 0)
         elif f.type == "point":
@@ -473,7 +512,7 @@ def command_args(command: str, a: Analysis, v: Dict[str, Any]) -> Dict[str, Any]
         return {"object": one["object"], "edges": list(one["elements"]), "size": v["size"]}
     if command == "hole":
         x: Dict[str, Any] = {"object": one["object"], "face": a.faces[0].element, "positions": [v["position"]],
-                             "kind": v["kind"], "through_all": v["through"]}
+                             "kind": v["kind"], "through_all": v["through"], "units": v.get("units") or "mm"}
         if v["kind"] == "plain":
             x.update(size="custom", diameter=v["diameter"])
         else:
@@ -482,7 +521,15 @@ def command_args(command: str, a: Analysis, v: Dict[str, Any]) -> Dict[str, Any]
             x.update(fit=v["fit"], head=v["head"])
         if not v["through"]:
             x["depth"] = v["depth"]
+        if v["kind"] == "tapped" and not v["through"] and v.get("threadDepth") is not None:
+            x["thread_depth"] = v["threadDepth"]
         return x
+    if command == "tosolid":
+        return {"object": one["object"], "refine": v["refine"]}
+    if command == "repair":
+        return {"object": one["object"], "steps": ["remove_duplicates", "remove_degenerate", "remove_non_manifolds"]
+                + (["fix_self_intersections"] if v["intersections"] else []) + (["fill_holes"] if v["fill"] else [])
+                + ["fix_normals"]}
     if command == "shell":
         return {"object": one["object"], "faces": list(one["elements"]), "thickness": v["thickness"],
                 "inward": v["inward"]}

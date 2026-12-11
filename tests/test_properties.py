@@ -421,3 +421,25 @@ def test_measures_are_kept_until_the_geometry_changes(monkeypatch):
     version["Box"] = "2"  # the shape changed
     object_properties(obj, shape_of=lambda o: o.Shape, cache=cache)
     assert Counted.reads > reads and len(cache["properties_measures"]) == 2
+
+
+def test_mesh_defects():
+    class Mesh:
+        CountPoints, CountFacets, BoundBox, Area, Volume = 8, 10, BoundBox(10, 10, 10), 500.0, 0.0
+
+        def isSolid(self):
+            return False
+
+        def hasNonManifolds(self):
+            return True
+
+        def countNonUniformOrientedFacets(self):
+            return 2
+
+        def hasSelfIntersections(self):
+            return False
+
+    data = object_properties(Obj("Scan", "Mesh::Feature", Mesh=Mesh()), shape_of=lambda o: None)
+    assert flat(data["sections"][0]) == [("Points", "8"), ("Facets", "10"), ("Size", "10 × 10 × 10 mm"),
+                                         ("Surface area", "500 mm²"), ("Closed", "No"), ("Manifold", "No"),
+                                         ("Normals", "2 flipped"), ("Self-intersections", "No")]

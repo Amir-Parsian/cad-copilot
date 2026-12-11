@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import materials as mat
 from .fc import FreeCADContext, global_placement, r
+from .mesh_tools import is_mesh, mesh_mass_properties
 from .registry import ToolError, ToolRegistry, array, num, string
 
 Matrix3 = List[List[float]]
@@ -164,6 +165,26 @@ def solid_props(solid: Any, density_kg_m3: float) -> Tuple[float, float, List[fl
     tensor = [[sign * mat.inertia_kg_mm2(x, density_kg_m3) for x in row] for row in unit]
     volume = abs(volume)
     return volume, mat.mass_kg(volume, density_kg_m3), [c.x, c.y, c.z], tensor
+
+
+def mesh_props(obj: Any, density_kg_m3: float) -> Tuple[float, float, List[float], Matrix3]:
+    """(volume mm^3, mass kg, centre of mass mm, inertia kg*mm^2) of the solid a closed mesh encloses."""
+    m = obj.Mesh
+    if not m.isSolid():
+        raise ToolError("%s is a mesh that is not closed, so it has no volume. Repair it with repair_mesh, then "
+                        "measure again" % obj.Name)
+    points, facets = m.Topology
+    return mesh_mass_properties(points, facets, density_kg_m3)
+
+
+class _MeshWalk:
+    """A mesh object counted like a solid (one instance, global coordinates)."""
+
+    def __init__(self, obj: Any) -> None:
+        self.root = obj
+        self.instances = [Instance(obj, "", obj, [])]
+        self.reached = [obj]
+        self.hidden: List[str] = []
 
 
 # ----------------------------------------------------------------------
@@ -366,7 +387,11 @@ def register(reg: ToolRegistry) -> None:
                     target, note = inst.write_target(doc)
                     targets.append((target, note, obj.Name))
             else:
-                if not _has_solids(obj) and not mat.is_partdesign_feature(obj) and obj.TypeId != "PartDesign::Body":
+                if is_mesh(obj) and not obj.Mesh.isSolid():
+                    raise ToolError("%s is a mesh that is not closed, so it has no volume; repair it with repair_mesh "
+                                    "first" % obj.Name)
+                if not _has_solids(obj) and not mat.is_partdesign_feature(obj) and obj.TypeId != "PartDesign::Body" \
+                        and not is_mesh(obj):
                     raise ToolError("%s has no solid volume; materials apply to solids" % obj.Name)
                 target, note = mat.write_target(obj)
                 targets.append((target, note, obj.Name))
@@ -394,7 +419,10 @@ def register(reg: ToolRegistry) -> None:
                 if back is None or abs(back.density - res.density) > 1e-6 * res.density:
                     raise ToolError("could not store the material on %s" % target.Name)
                 try:
-                    volume = sum(abs(s.Volume) for s in target.Shape.Solids)
+                    if is_mesh(target):
+                        volume = abs(float(target.Mesh.Volume))
+                    else:
+                        volume = sum(abs(s.Volume) for s in target.Shape.Solids)
                     if volume > 0:
                         row["mass_g"] = sig(mat.mass_g(volume, res.density))
                 except Exception:
@@ -417,8 +445,9 @@ def register(reg: ToolRegistry) -> None:
         (mm, global coordinates), the inertia tensor in kg*mm^2 about the centre of mass along the
         global axes (off-diagonal terms are -products of inertia, e.g. Ixy = -sum(m*x*y)), the
         principal moments and axes, and the radii of gyration about the principal axes. Containers
-        and assemblies count their visible parts, and every link instance counts once. Use this
-        instead of computing mass yourself.
+        and assemblies count their visible parts, and every link instance counts once. Closed meshes
+        (STL, OBJ, 3MF imports) count the volume they enclose. Use this instead of computing mass
+        yourself.
         """,
         {
             "objects": array({"type": "string"}, "Object names or labels (parts, bodies, App::Part, assemblies)."),
@@ -431,7 +460,10 @@ def register(reg: ToolRegistry) -> None:
     )
     def mass_properties(ctx: FreeCADContext, a: Dict[str, Any]):
         override = mat.resolve(a.get("material"), a.get("density"))
-        walks, notes = collect(ctx, a["objects"])
+        names = [n for n in a["objects"] if not is_mesh(ctx.get(n))]
+        meshes = [_MeshWalk(ctx.get(n)) for n in a["objects"] if is_mesh(ctx.get(n))]
+        walks, notes = collect(ctx, names) if names else ([], [])
+        walks = walks + [m for i, m in enumerate(meshes) if m.root not in [x.root for x in meshes[:i]]]
         missing: List[str] = []
         per_object: List[Tuple[Walk, MassProps, Dict[Tuple[str, str, float], Dict[str, Any]]]] = []
         total = MassProps()
@@ -452,7 +484,9 @@ def register(reg: ToolRegistry) -> None:
                         continue
                     name, density, source = assigned.name, assigned.density, "assigned"
                 part = MassProps()
-                for solid in inst.shape().Solids:
+                if is_mesh(inst.leaf):
+                    part.add(*mesh_props(inst.leaf, density))
+                for solid in ([] if is_mesh(inst.leaf) else inst.shape().Solids):
                     part.add(*solid_props(solid, density))
                 props.extend(part)
                 key = (inst.leaf.Name, name, density)

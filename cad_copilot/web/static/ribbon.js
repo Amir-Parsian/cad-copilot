@@ -40,6 +40,8 @@
     attach: '<path d="M1.8 11.5 8 14.4l6.2-2.9L8 8.6z"/><path d="M5 2.2h6v4.2H5z"/><path d="M8 6.4v2.2"/>',
     print: '<path d="M2.5 14h11M3.5 11.5h9M5 9h6"/><path d="M6.3 1.8h3.4v2.8L8 6.4 6.3 4.6z"/>',
     mill: '<path d="M5.8 1.6h4.4v3.6H5.8z"/><path d="M6.4 5.2v6.6L8 14.4l1.6-2.6V5.2"/><path d="M6.4 7.4l3.2 1.6M6.4 10l3.2 1.6"/>',
+    tosolid: '<path d="M1.6 13.8 5.2 4.6l3.6 9.2z"/><path d="M5.2 4.6 1.6 13.8M3.4 9.2h3.6"/><path d="M10.4 6.2h4v7.6h-4z"/>',
+    repair: '<path d="M10.6 1.8a3.4 3.4 0 0 0-3.2 4.5L2 11.7a1.6 1.6 0 0 0 2.3 2.3l5.4-5.4a3.4 3.4 0 0 0 4.5-3.2l-2 2-2-.4-.4-2z"/>',
   };
   const COLOURS = [
     ["Red", [0.84, 0.24, 0.22]], ["Orange", [0.93, 0.55, 0.18]], ["Yellow", [0.95, 0.8, 0.25]],
@@ -145,6 +147,28 @@
   const round3 = (x) => Math.round(x * 1000) / 1000;
   const round2 = (x) => Math.round(x * 100) / 100;  // a clicked point is no finer than this
 
+  // ------------------------------------------------------------------ lengths with units
+  const LENGTH_UNITS = { mm: 1, cm: 10, m: 1000, in: 25.4, inch: 25.4, inches: 25.4, '"': 25.4, ft: 304.8 };
+
+  /** A length typed into a field whose unit is `unit` (mm or in): "6", "6.35 mm", "1/4 in", '1 1/2"', or in an
+   *  inch field "1/4". Returns the value in the field's unit, or NaN. */
+  function parseLength(text, unit) {
+    const m = String(text).trim().toLowerCase().match(/^([-+]?(?:\d+(?:[ -]+\d+\/\d+|\/\d+|\.\d*)?|\.\d+))\s*(mm|cm|m|inches|inch|in|"|ft)?$/);
+    if (!m) return NaN;
+    let value;
+    const frac = m[1].match(/^([-+]?)(?:(\d+)[ -]+)?(\d+)\/(\d+)$/);
+    if (frac) {
+      if (!m[2] && unit !== "in") return NaN; // "1/4" in a mm field is ambiguous: write "1/4 in"
+      value = (+(frac[2] || 0) + +frac[3] / +frac[4]) * (frac[1] === "-" ? -1 : 1);
+    } else value = parseFloat(m[1]);
+    if (!Number.isFinite(value)) return NaN;
+    const to = LENGTH_UNITS[unit] || 1;
+    const from = m[2] ? LENGTH_UNITS[m[2]] : to;
+    return from === to ? value : (value * from) / to;
+  }
+  const isLength = (f) => f.type === "number" && (f.unit === "mm" || typeof f.unit === "function");
+  const unitOf = (f, v) => (typeof f.unit === "function" ? f.unit(v || {}) : f.unit);
+
   // ------------------------------------------------------------------ the commands
   /** The command groups for a selection. A command: {id, label, icon, title, why (why it cannot run
    *  now, or null), and one of: form {title, fields, args(values), done(result)} | run() | result()}. */
@@ -157,7 +181,8 @@
     const r = st.remembered;
 
     if (a.edges.length) {
-      const why = !a.onlyEdges ? "Select only edges, all on one part" : obj.mesh ? "Meshes have no edges to round" : null;
+      const why = !a.onlyEdges ? "Select only edges, all on one part"
+        : obj.mesh ? "Meshes have no edges to round; convert the mesh to a solid first" : null;
       const target = a.onlyEdges ? `${countText(a.one.elements)} of ${obj.label}` : "";
       out.push({ name: "Edges", commands: [
         { id: "fillet", tool: "fillet", label: "Fillet", icon: "fillet", why, title: "Round the selected edges",
@@ -182,6 +207,14 @@
       }
       const hole = r.hole || {};
       const start = a.faces[0] && (a.faces[0].point || (face && face.center));
+      const cmds = host.info().commands || {};
+      const inchSizes = cmds.hole_sizes_inch || [];
+      const sizeOptions = inchSizes.length
+        ? [{ group: "Metric", options: cmds.hole_sizes || [] }, { group: "Inch, coarse (UNC)", options: inchSizes.filter((x) => / UNC$/.test(x)) },
+          { group: "Inch, fine (UNF)", options: inchSizes.filter((x) => / UNF$/.test(x)) },
+          { group: "Inch, extra fine (UNEF)", options: inchSizes.filter((x) => / UNEF$/.test(x)) }]
+        : cmds.hole_sizes || ["M3", "M4", "M5", "M6", "M8", "M10"];
+      const holeUnit = (v) => v.units || "mm";
       out.push({ name: "Faces", commands: [
         { id: "hole", tool: "hole", label: "Hole", icon: "hole", why: holeWhy, closeOnChange: true,
           title: "Drill a hole where you clicked the face: screw clearance, tapped or plain",
@@ -189,27 +222,33 @@
             { name: "kind", label: "Type", type: "select", value: hole.kind || "clearance", options: [
               ["clearance", "Clearance for a screw"], ["tapped", "Tapped (threaded)"], ["plain", "Plain, any diameter"]] },
             { name: "size", label: "Size", type: "select", value: hole.size || "M5", when: (v) => v.kind !== "plain",
-              options: (host.info().commands || {}).hole_sizes || ["M3", "M4", "M5", "M6", "M8", "M10"] },
+              options: sizeOptions },
             { name: "fit", label: "Fit", type: "select", value: hole.fit || "normal", when: (v) => v.kind === "clearance",
               options: [["close", "Close"], ["normal", "Normal"], ["loose", "Loose"]] },
-            { name: "diameter", label: "Diameter", type: "number", unit: "mm", value: hole.diameter ?? 5, positive: true,
+            { name: "units", label: "Units", type: "select", value: hole.units || "mm",
+              options: [["mm", "Millimetres"], ["in", "Inches (the centre stays in mm)"]] },
+            { name: "diameter", label: "Diameter", type: "number", unit: holeUnit, value: hole.diameter ?? 5, positive: true,
               when: (v) => v.kind === "plain" },
             { name: "head", label: "Head", type: "select", value: hole.head || "none", when: (v) => v.kind === "clearance",
               options: [["none", "None"], ["counterbore", "Counterbore"], ["countersink", "Countersink"]] },
             { name: "through", label: "Through all", type: "check", value: hole.through ?? true },
-            { name: "depth", label: "Depth", type: "number", unit: "mm", value: hole.depth ?? 10, positive: true,
+            { name: "depth", label: "Depth", type: "number", unit: holeUnit, value: hole.depth ?? 10, positive: true,
               when: (v) => !v.through },
+            { name: "threadDepth", label: "Thread depth", type: "number", unit: holeUnit, value: hole.threadDepth ?? "",
+              positive: true, optional: true, when: (v) => v.kind === "tapped" && !v.through,
+              note: "Leave empty to thread the whole depth." },
             { name: "position", label: "Centre", type: "point", remember: false,
               value: start ? start.map(round2) : [0, 0, 0], reset: face ? face.center.map(round3) : null,
               note: "Where you clicked the face. Edit it, or use the face's centre." },
           ],
           args: (v) => {
             const x = { object: a.one.object, face: a.faces[0].element, positions: [v.position], kind: v.kind,
-              through_all: v.through };
+              through_all: v.through, units: v.units };
             if (v.kind === "plain") Object.assign(x, { size: "custom", diameter: v.diameter });
             else x.size = v.size;
             if (v.kind === "clearance") Object.assign(x, { fit: v.fit, head: v.head });
             if (!v.through) x.depth = v.depth;
+            if (v.kind === "tapped" && !v.through && Number.isFinite(v.threadDepth)) x.thread_depth = v.threadDepth;
             return x;
           } } },
         { id: "shell", tool: "shell", label: "Shell", icon: "shell", why: onePart,
@@ -250,13 +289,44 @@
 
     const history = featureGroup(a);  // suppress, move, tip, re-attach (cad_copilot/tools/feature_tools.py)
     if (history) out.push(history);
+    if (a.whole && obj && obj.mesh) {
+      out.push({ name: "Mesh", commands: [
+        { id: "tosolid", tool: "mesh_to_solid", label: "Convert to solid", icon: "tosolid", why: null,
+          title: "Turn the mesh into a solid you can drill, fillet and export as STEP (it must be watertight)",
+          form: { title: "Convert to solid", subtitle: obj.label, fields: [
+            { name: "refine", label: "Merge flat triangles into faces", type: "check", value: (r.tosolid || {}).refine ?? true }],
+          note: "The mesh is sewn into a closed solid and checked. Run Repair first if it has holes. The mesh is hidden, not deleted.",
+          args: (v) => ({ object: a.one.object, refine: v.refine }),
+          done: (res) => {
+            const x = res.result;
+            const c = x.created || {};
+            host.toast(`${c.label || c.name || "Solid"}: a solid with ${x.faces} faces, ${num(x.volume, 1)} mm³`
+              + `${x.note ? ` (curved areas stay faceted)` : ""}.`, "ok");
+          } } },
+        { id: "repair", tool: "repair_mesh", label: "Repair", icon: "repair", why: null,
+          title: "Fix holes, flipped and duplicate triangles, and non-manifold parts of the mesh",
+          form: { title: "Repair mesh", subtitle: obj.label, fields: [
+            { name: "fill", label: "Fill holes", type: "check", value: (r.repair || {}).fill ?? true },
+            { name: "intersections", label: "Fix self-intersections", type: "check", value: (r.repair || {}).intersections ?? true }],
+          note: "Also merges duplicate points and triangles, removes degenerate and non-manifold triangles and turns the normals outwards.",
+          args: (v) => ({ object: a.one.object, steps: ["remove_duplicates", "remove_degenerate", "remove_non_manifolds"]
+            .concat(v.intersections ? ["fix_self_intersections"] : [], v.fill ? ["fill_holes"] : [], ["fix_normals"]) }),
+          done: (res) => {
+            const x = res.result;
+            const left = x.remaining_problems || [];
+            host.toast(left.length ? `Repaired as far as possible; still: ${left.join("; ")}.`
+              : `Mesh repaired: ${x.after.triangles} triangles, ${x.after.watertight ? "watertight" : "open"}.`,
+            left.length ? "info" : "ok", left.length ? 10000 : 5000);
+          } } },
+      ] });
+    }
 
     // the parts the selection belongs to
     const labels = objs.map((o) => o.label);
     const partNames = objs.map((o) => o.name);
-    const solids = objs.every((o) => o.solid);
-    const solidWhy = solids ? null : objs.some((o) => o.mesh) ? "Meshes have no solid volume; ask the copilot to convert them"
-      : "Only solids have a material and mass";
+    // closed meshes have a volume too (the server says when one is open)
+    const solids = objs.every((o) => o.solid || o.mesh);
+    const solidWhy = solids ? null : "Only solids and meshes have a material and mass";
     const material = (host.info().commands || {}).materials || [];
     out.push({ name: "Part", commands: [
       { id: "material", tool: "set_material", label: "Material", icon: "material", why: solidWhy,
@@ -594,7 +664,12 @@
   function fieldRow(f, values, onChange) {
     const id = `rp-${f.name}`;
     let control;
-    if (f.type === "number") {
+    if (isLength(f)) { // lengths also take a unit: "1/4 in", "6 mm"
+      control = h("span", { class: "rp-num" },
+        h("input", { id, type: "text", class: "rp-len", value: String(f.value), inputmode: "decimal", autocomplete: "off",
+          spellcheck: "false", maxlength: "40", title: "A number, or a length with its unit such as 6 mm or 1/4 in" }),
+        h("span", { class: "muted small rp-unit", text: unitOf(f, values) }));
+    } else if (f.type === "number") {
       control = h("span", { class: "rp-num" },
         h("input", { id, type: "number", step: "any", min: f.positive ? "0" : null, value: String(f.value), inputmode: "decimal" }),
         f.unit ? h("span", { class: "muted small", text: f.unit }) : null);
@@ -604,9 +679,16 @@
       return h("label", { class: "rp-check", "data-field": f.name }, box, document.createTextNode(f.label));
     } else if (f.type === "select") {
       control = h("select", { id });
-      for (const o of f.options) {
+      const option = (o) => {
         const [value, label] = Array.isArray(o) ? o : [o, o];
-        control.append(h("option", { value, text: label }));
+        return h("option", { value, text: label });
+      };
+      for (const o of f.options) {
+        if (o && o.group) { // {group, options}: an <optgroup>
+          const g = h("optgroup", { label: o.group });
+          for (const x of o.options) g.append(option(x));
+          control.append(g);
+        } else control.append(option(o));
       }
       control.value = f.value;
     } else if (f.type === "text") {
@@ -641,9 +723,11 @@
 
   function readValues(cmd, el) {
     const v = {};
+    // lengths are read as text first, then parsed in the unit the form shows (which may depend on other fields)
     for (const f of cmd.form.fields) {
       const row = el.querySelector(`[data-field="${f.name}"]`);
-      if (f.type === "number") v[f.name] = parseFloat(row.querySelector("input").value);
+      if (isLength(f)) v[f.name] = row.querySelector("input").value.trim();
+      else if (f.type === "number") v[f.name] = parseFloat(row.querySelector("input").value);
       else if (f.type === "check") v[f.name] = row.querySelector("input").checked;
       else if (f.type === "select") v[f.name] = row.querySelector("select").value;
       else if (f.type === "text") v[f.name] = row.querySelector("input").value.trim();
@@ -652,6 +736,9 @@
         const hex = row.querySelector("input[type=color]").value;
         v[f.name] = [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) / 255 * 1000) / 1000);
       }
+    }
+    for (const f of cmd.form.fields) {
+      if (isLength(f)) v[f.name] = v[f.name] === "" ? NaN : parseLength(v[f.name], unitOf(f, v));
     }
     return v;
   }
@@ -669,18 +756,24 @@
       for (const f of form.fields) {
         const row = el.querySelector(`[data-field="${f.name}"]`);
         row.hidden = !!(f.when && !f.when(v));
+        const unit = row.querySelector(".rp-unit");
+        if (unit) unit.textContent = unitOf(f, v);
       }
     };
     const submit = async () => {
       const v = readValues(cmd, el);
       for (const f of form.fields) {
         const row = el.querySelector(`[data-field="${f.name}"]`);
-        if (row.hidden) { delete v[f.name]; continue; }
+        if (row.hidden || (f.optional && f.type === "number" && row.querySelector("input").value.trim() === "")) {
+          delete v[f.name];
+          continue;
+        }
         const bad = f.type === "number" ? (!Number.isFinite(v[f.name]) || (f.positive && v[f.name] <= 0))
           : f.type === "point" ? !v[f.name].every(Number.isFinite) : f.type === "text" && f.required && !v[f.name];
         if (bad) {
           error.textContent = f.required && f.type === "text" ? `${f.required}.`
-            : `Enter ${f.type === "point" ? "a position" : `a ${f.positive ? "positive " : ""}number for ${f.label.toLowerCase()}`}.`;
+            : isLength(f) ? `Enter a ${f.positive ? "positive " : ""}length for ${f.label.toLowerCase()}, such as 6 or 1/4 in.`
+              : `Enter ${f.type === "point" ? "a position" : `a ${f.positive ? "positive " : ""}number for ${f.label.toLowerCase()}`}.`;
           error.hidden = false;
           (row.querySelector("input:not([type=checkbox])") || row.querySelector("input, select")).focus();
           return;
@@ -741,6 +834,7 @@
       if (r.closest_points) add("Closest points", `${vec(r.closest_points[0])} – ${vec(r.closest_points[1])}`);
       return rows;
     }
+    if (r.kind === "mesh") return meshRows(r, add, rows);
     if (r.type) add("Type", TYPE_NAMES[r.type] || r.type);
     if (r.length !== undefined) add("Length", `${num(r.length)} ${UNITS.mm}`);
     if (r.radius !== undefined) {
@@ -759,6 +853,23 @@
     if (r.solids !== undefined) {
       add("Topology", `${r.solids} solid${r.solids === 1 ? "" : "s"}, ${r.faces} faces, ${r.edges} edges`);
     }
+    return rows;
+  }
+
+  /** measure / check_geometry of a mesh (see mesh_tools.mesh_report) */
+  function meshRows(r, add, rows) {
+    const yes = (b) => (b ? "Yes" : "No");
+    add("Triangles", num(r.triangles, 0));
+    if (r.size) add("Size", `${r.size.map((x) => num(x)).join(" × ")} ${UNITS.mm}`);
+    add("Area", `${num(r.area, 2)} ${UNITS.mm2}`);
+    if (r.volume !== undefined) add("Volume", `${num(r.volume, 1)} ${UNITS.mm3} (${num(r.volume / 1000, 3)} cm³)`);
+    if (r.mass_g !== undefined) add("Mass", `${num(r.mass_g, 2)} g${r.material ? ` (${r.material})` : ""}`);
+    add("Closed", r.closed ? "Yes" : `No${r.open_edges ? ` (${num(r.open_edges, 0)} open edges)` : ""}`);
+    add("Manifold", yes(r.manifold));
+    if (r.self_intersecting !== undefined) add("Self-intersections", yes(r.self_intersecting));
+    add("Normals", r.normals_inward ? "Inward" : r.consistent_normals ? "Consistent" : `${num(r.flipped_triangles || 0, 0)} flipped`);
+    if (r.components > 1) add("Pieces", num(r.components, 0));
+    add("Watertight", r.watertight ? "Yes: it can be converted to a solid" : "No: use Repair first");
     return rows;
   }
 

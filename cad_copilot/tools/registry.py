@@ -33,6 +33,18 @@ class SchemaError(ToolError):
     pass
 
 
+class Measured(float):
+    """A number argument that was written with a unit ('0.25 in', '1/4 in', '6 mm', '30 deg'), converted to mm
+    or degrees. Tools with a ``units`` option use the type to avoid converting it twice."""
+
+    unit: str = ""
+
+    def __new__(cls, value: float, unit: str = "") -> "Measured":
+        obj = float.__new__(cls, value)
+        obj.unit = unit
+        return obj
+
+
 @dataclass
 class ToolOutput:
     """Rich tool result: text (or JSON-able data) plus optional images."""
@@ -327,7 +339,7 @@ def validate(schema: Dict[str, Any], value: Any, path: str) -> Any:
             try:
                 value = float(value.strip())
             except ValueError:
-                raise SchemaError("%s must be a number, got %r" % (where, value))
+                value = _quantity(value, where)
         if not isinstance(value, (int, float)):
             raise SchemaError("%s must be a number" % where)
         if t == "integer":
@@ -365,6 +377,20 @@ def validate(schema: Dict[str, Any], value: Any, path: str) -> Any:
         return value
 
     return value
+
+
+def _quantity(text: str, where: str) -> float:
+    """A number written with a unit: lengths become mm ('0.25 in', '1/4 in', '1 1/2"', '2.5 cm'), angles degrees."""
+    from .units import parse_quantity, split_unit
+
+    try:
+        value, kind = parse_quantity(text)
+    except ValueError as exc:
+        number, unit = split_unit(text)
+        if number and (unit or "/" in text):
+            raise SchemaError("%s: %s" % (where, exc))
+        raise SchemaError("%s must be a number, got %r" % (where, text))
+    return Measured(value, split_unit(text)[1]) if kind else value
 
 
 def _maybe_json(text: str, expected: type, where: str) -> Any:

@@ -370,6 +370,13 @@ class FreeCADContext(ToolContext):
                     assigned = object_material(obj)
                     if assigned is not None:
                         d["material"] = assigned.name
+        elif str(obj.TypeId).startswith("Mesh::") and getattr(obj, "Mesh", None) is not None:
+            try:
+                from .mesh_tools import mesh_summary
+
+                d["mesh"] = mesh_summary(obj)
+            except Exception:  # pragma: no cover - a description never fails on a mesh
+                pass
         if detail and hasattr(obj, "Placement"):
             d["placement"] = self.describe_placement(obj.Placement)
         return d

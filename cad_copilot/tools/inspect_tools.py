@@ -9,6 +9,7 @@ from .document_tools import describe_element
 from .fc import FreeCADContext, r, rv
 from .material_tools import sig
 from .materials import mass_g, object_material
+from .mesh_tools import is_mesh, mesh_report
 from .registry import ToolError, ToolRegistry, boolean, string
 
 
@@ -32,6 +33,34 @@ def resolve_reference(ctx: FreeCADContext, ref: str):
         raise ToolError("%s has no element %s" % (obj.Name, sub))
 
 
+def _mesh_reference(ctx: FreeCADContext, ref: str):
+    """The mesh object ``ref`` names ('Scan', or 'Scan:Face1' which meshes do not have), or None."""
+    name = ref
+    for sep in (":", "."):
+        if sep in ref:
+            head, tail = ref.rsplit(sep, 1)
+            if tail[:4].lower() in ("face", "edge", "vert"):
+                name = head
+                break
+    try:
+        obj = ctx.get(name)
+    except ToolError:
+        return None
+    if not is_mesh(obj):
+        return None
+    if name != ref:
+        raise ToolError("%s is a mesh: it has triangles, no faces, edges or vertices. Measure the whole mesh, or "
+                        "convert it with mesh_to_solid" % obj.Name)
+    return obj
+
+
+def _mesh_mass(out: Dict[str, Any], obj) -> None:
+    assigned = object_material(obj)
+    if assigned is not None and out.get("volume"):
+        out["material"] = assigned.name
+        out["mass_g"] = sig(mass_g(out["volume"], assigned.density))
+
+
 def _direction(shape):
     """Normal of a planar face or direction of a straight edge (or None)."""
     t = type(shape).__name__
@@ -53,6 +82,8 @@ def register(reg: ToolRegistry) -> None:
         """
         Measure geometry. With one reference: size, volume, area, center of mass, length or radius
         (and mass_g when the object has a material; mass_properties gives full mass and inertia).
+        For a mesh (imported STL, OBJ, 3MF, PLY): triangles, bounding box, area, volume, and whether
+        it is closed, manifold, consistently oriented and free of self-intersections.
         With two references: minimum distance (with the closest points) and, for planar faces or
         straight edges, the angle between them. References are object names or 'Object:Face3' /
         'Object:Edge5' / 'Object:Vertex2' sub-elements.
@@ -65,6 +96,17 @@ def register(reg: ToolRegistry) -> None:
         category="inspect",
     )
     def measure(ctx: FreeCADContext, args: Dict[str, Any]):
+        mesh_a = _mesh_reference(ctx, args["a"])
+        if mesh_a is not None:
+            if args.get("b"):
+                raise ToolError("%s is a mesh: measure gives its size, volume and defects on its own. For distances, "
+                                "convert it with mesh_to_solid first" % mesh_a.Name)
+            out_m: Dict[str, Any] = {"object": mesh_a.Name}
+            out_m.update(mesh_report(mesh_a.Mesh))
+            _mesh_mass(out_m, mesh_a)
+            return out_m
+        if args.get("b") and _mesh_reference(ctx, args["b"]) is not None:
+            raise ToolError("%s is a mesh; convert it with mesh_to_solid to measure distances to it" % args["b"])
         obj_a, sh_a, sub_a = resolve_reference(ctx, args["a"])
         if not args.get("b"):
             if sub_a:
@@ -102,7 +144,8 @@ def register(reg: ToolRegistry) -> None:
         "check_geometry",
         """
         Validate an object's shape: B-rep validity, number of solids, closed shells and any errors
-        FreeCAD reports. Use after complex operations or before export.
+        FreeCAD reports. Use after complex operations or before export. For a mesh: closed,
+        manifold, orientation, self-intersections and open edges (repair_mesh fixes them).
         """,
         {
             "object": string("Object name or label."),
@@ -112,6 +155,16 @@ def register(reg: ToolRegistry) -> None:
         category="inspect",
     )
     def check_geometry(ctx: FreeCADContext, args: Dict[str, Any]):
+        mesh_obj = _mesh_reference(ctx, args["object"])
+        if mesh_obj is not None:
+            rep = mesh_report(mesh_obj.Mesh)
+            res: Dict[str, Any] = {"object": mesh_obj.Name}
+            res.update(rep)
+            res["errors"] = rep["problems"] or None
+            res["ok"] = not rep["problems"]
+            if rep["problems"]:
+                res["hint"] = "repair_mesh fixes these; mesh_to_solid then converts the mesh to an editable solid"
+            return res
         obj = ctx.get_shape_obj(args["object"])
         sh = obj.Shape
         out: Dict[str, Any] = {"object": obj.Name}

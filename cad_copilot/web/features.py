@@ -82,9 +82,10 @@ FEATURES: Tuple[Feature, ...] = (
        "bevel bevelled edge break corner", "chamfer",
        "Chamfer the top edges by 1 mm."),
     _f("holes", "Holes for screws", "Modify",
-       "Clearance, tapped, counterbored and countersunk holes for metric screws M1.6 to M24.",
+       "Clearance, tapped, counterbored and countersunk holes for metric screws M1.6 to M24 and inch screws "
+       "#0 to 1\" (UNC, UNF, UNEF).",
        "hole drill drilled thread threaded tap tapped metric bolt screw counterbore counterbored countersink "
-       "countersunk cbore csk m3 m4 m5 m6 m8 iso", "hole",
+       "countersunk cbore csk m3 m4 m5 m6 m8 iso inch imperial unc unf unef 1/4-20 #10-32 asme", "hole",
        "Add four M5 through holes, 8 mm from each corner of the top face."),
     _f("pocket", "Pocket (cut a sketch)", "Modify",
        "Cut a sketch into the part: recesses, slots, windows.",
@@ -180,6 +181,22 @@ FEATURES: Tuple[Feature, ...] = (
        "cnc mill milling machining machinable machinability manufacturability dfm undercut corner radius drill "
        "draft injection molding moulding mould sheet metal bend", "check_manufacturability",
        "Check the part for 3-axis CNC milling with a 6 mm end mill and fix the problems."),
+    # -- meshes (STL, OBJ, 3MF) -----------------------------------------------------------------------
+    _f("mesh-repair", "Repair a mesh (STL, OBJ, 3MF)", "Meshes",
+       "Fix an imported mesh: holes, flipped or duplicate triangles, non-manifold parts, self-intersections.",
+       "mesh stl obj 3mf ply repair fix holes watertight manifold normals flipped broken 3d print printing",
+       "repair_mesh",
+       "Check the uploaded STL for problems and repair it."),
+    _f("mesh-to-solid", "Convert a mesh to a solid", "Meshes",
+       "Turn a watertight STL, OBJ or 3MF into an editable solid with flat faces, to drill, fillet or export "
+       "as STEP.",
+       "mesh stl obj 3mf convert solid brep step editable faces refine shape from mesh", "mesh_to_solid",
+       "Convert the uploaded STL into a solid so I can add holes to it."),
+    _f("mesh-edit", "Scale or combine meshes", "Meshes",
+       "Scale a mesh (inches to mm), join or subtract meshes, or reduce the triangle count.",
+       "mesh stl scale inch inches resize union subtract boolean combine decimate reduce simplify triangles",
+       "edit_mesh",
+       "The STL was saved in inches: scale it by 25.4 to millimetres."),
     # -- view --------------------------------------------------------------------------------------
     _f("appearance", "Colour, transparency and visibility", "View",
        "Colour objects, make them see-through, or hide and show them.",

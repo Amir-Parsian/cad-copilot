@@ -262,8 +262,15 @@ class ParamDialog(QtWidgets.QDialog):
     def _field(self, f: rb.Field, grid: Any, row: int) -> List[Any]:
         label = QtWidgets.QLabel(f.label)
         if f.type == "number":
-            box = self._spin(f.value, f.positive, f.unit)
-            self.read[f.name] = box.value
+            # a field whose unit another field chooses (mm or in) shows no suffix; an optional one may be
+            # left at 0, shown as "(none)", which reads as empty
+            empty = f.value is None or f.value == ""
+            box = self._spin(0.0 if empty else f.value, f.positive, "" if f.unit_field else f.unit)
+            if f.optional:
+                box.setSpecialValueText("(none)")
+                self.read[f.name] = lambda b=box: None if b.value() == b.minimum() else b.value()
+            else:
+                self.read[f.name] = box.value
             control: Any = box
         elif f.type == "check":
             box = QtWidgets.QCheckBox(f.label)

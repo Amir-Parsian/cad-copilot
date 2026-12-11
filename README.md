@@ -52,11 +52,14 @@ installing anything else.
     a Body's features and set its tip, re-attach sketches, trim and offset sketch geometry
     (see [docs/editing.md](docs/editing.md))
   - holes: clearance, tapped, counterbored and countersunk holes for metric screws (M1.6 to M24), with
-    sizes from ISO tables. See [docs/holes.md](docs/holes.md).
+    sizes from ISO tables, and inch screws (#0 to 1", UNC/UNF/UNEF) from ASME tables. See
+    [docs/holes.md](docs/holes.md).
   - parametric: parameter spreadsheets and expressions
   - assemblies: add parts as links, mate them with joints (FreeCAD's Assembly workbench), check for
     collisions and clearances, bill of materials
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
+  - meshes: measure imported STL/OBJ/3MF/PLY meshes (volume, watertightness), repair them, convert
+    them to editable solids, scale and combine them ([guide](docs/meshes.md))
   - 2D: DXF and SVG drawings import as sketches; faces, sections and projections export as DXF or SVG
     for laser, waterjet, plasma and CNC-router cutting (see [2D drawings](docs/dxf-svg.md))
   - drawings: dimensioned engineering drawings (TechDraw) on ISO sheets with a filled-in title block,
@@ -414,8 +417,9 @@ How it behaves:
 - Assemblies download with their structure: in STEP each part is a component, and repeated parts are
   instances of one shape. Bills of materials the copilot writes appear in the file list.
 - STEP, IGES and BREP can't hold meshes. If the model has meshes (from STL uploads, for example), those
-  downloads leave them out and the page says so. Download STL, OBJ or 3MF to include them, or ask the
-  copilot to convert them to solids.
+  downloads leave them out and the page says so. Download STL, OBJ, 3MF or PLY to include them, or
+  convert them to solids first: select the mesh and use **Convert to solid**, or ask the copilot
+  (see [Meshes](docs/meshes.md)).
 
 **Security.** The engine listens only on `127.0.0.1`, on a port chosen at start, and answers only
 requests that carry the session token the app made for this start, so other users and programs on the

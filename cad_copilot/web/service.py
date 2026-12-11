@@ -338,8 +338,9 @@ class FreeCADBackend:
                                                    if o.TypeId.startswith("Mesh::")]
         if not objs:
             if meshes:
-                raise ToolError("the model is a mesh, which can only be downloaded as STL, OBJ, 3MF or PLY. "
-                                "Ask the copilot to convert it to a solid for STEP, IGES or BREP.")
+                raise ToolError("the model is a mesh, which can only be downloaded as STL, OBJ, 3MF or PLY. For "
+                                "STEP, IGES or BREP, convert it to a solid first: select it and use Convert to "
+                                "solid, or ask the copilot.")
             if any(_is_2d(o) for o in self.App.ActiveDocument.Objects):
                 raise ToolError("the model has only 2D geometry (sketches or wires). Ask the copilot to extrude it "
                                 "into a solid, or to export it as DXF or SVG with export_2d.")
@@ -707,6 +708,7 @@ class ProjectService:
             "formats": [{"id": f, "label": label, "ext": ext} for f, label, ext in DOWNLOAD_FORMATS],
             # for the command ribbon's forms
             "commands": {"tools": list(COMMAND_TOOLS), "hole_sizes": list(standards.SIZES),
+                         "hole_sizes_inch": list(standards.INCH_SIZES),
                          "materials": [m.name for m in MATERIALS]},
         }
 

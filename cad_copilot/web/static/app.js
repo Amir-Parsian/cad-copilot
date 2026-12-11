@@ -833,7 +833,8 @@
         let labels = [];
         try { labels = JSON.parse(decodeURIComponent(omitted)); } catch (_) { /* ignore */ }
         toast(`${label} files cannot hold meshes, so ${labels.join(", ") || "the meshes"} ${labels.length === 1 ? "is" : "are"} `
-          + "not in the download. Download STL, OBJ or 3MF to include them, or ask the copilot to convert them to solids.",
+          + "not in the download. Download STL, OBJ, 3MF or PLY to include them, or convert them to solids first "
+          + "(select one and use Convert to solid, or ask the copilot).",
         "info", 12000);
       }
       const url = URL.createObjectURL(blob);
