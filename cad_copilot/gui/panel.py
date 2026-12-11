@@ -151,6 +151,7 @@ class CopilotPanel(QtWidgets.QWidget):
         menu.addAction("MCP server...", self.open_mcp)
         menu.addAction("Undo last AI turn", self.undo_turn)
         menu.addAction("Compact conversation", self.compact_conversation)
+        menu.addAction("Usage and cost...", self.show_usage)
         menu.addSeparator()
         menu.addAction("Export transcript (Markdown)...", lambda: self.export("md"))
         menu.addAction("Save conversation (JSON)...", lambda: self.export("json"))
@@ -245,10 +246,32 @@ class CopilotPanel(QtWidgets.QWidget):
             self._add_entry("error", text="Profile '%s' has no API key. Open Settings (☰ menu) to add one%s." % (
                 profile.name, " or set %s" % profile.api_key_env if profile.api_key_env else ""))
             return False
+        from ..agent.usage import UsageLedger
+        from ..config import usage_path
         from ..copilot import create_agent
 
-        self.agent = create_agent(self.settings, profile, gui=True, executor=self.executor, approver=self._approve)
+        self.agent = create_agent(self.settings, profile, gui=True, executor=self.executor, approver=self._approve,
+                                  ledger=UsageLedger(usage_path("freecad")))
         return True
+
+    def show_usage(self) -> None:
+        """Tokens and estimated cost (last request, conversation, today, all time), prices and budgets."""
+        if not self._ensure_agent():
+            return
+        from ..agent.usage import usage_report
+
+        QtWidgets.QMessageBox.information(self, "Usage and cost", usage_report(self.agent.meter) + "\n\n"
+                                          "Costs are estimates from the reported tokens and published prices. "
+                                          "Set budgets in the settings (Behaviour); see docs/cost.md.")
+
+    def _continue_over_budget(self, stop: Dict[str, Any]) -> None:
+        """A day or project budget stopped the turn: offer to run one more request past it."""
+        answer = QtWidgets.QMessageBox.question(
+            self, "Budget reached", "%s\n\nContinue anyway with one more request?" % stop.get("message", ""))
+        if answer == QtWidgets.QMessageBox.Yes and self.agent is not None and not self.busy:
+            self.agent.meter.allow_over_budget_once()
+            self.input.setPlainText("continue")
+            self.send()
 
     def _approve(self, tool: str, args: Dict[str, Any]) -> bool:
         if self.session_auto_approve:
@@ -445,6 +468,19 @@ class CopilotPanel(QtWidgets.QWidget):
             total = d["total"]
             self._usage_text = "Tokens: %s in (%s cached) / %s out" % (
                 _k(total.input_tokens + total.cache_write_tokens), _k(total.cache_read_tokens), _k(total.output_tokens))
+            cost = d.get("cost")
+            if cost:
+                from ..agent.usage import Tally
+
+                self._usage_text += " · this request %s · conversation %s" % (
+                    Tally.from_dict(cost.get("turn")).cost_text(), Tally.from_dict(cost.get("conversation")).cost_text())
+        elif k == "budget":
+            self._add_entry("info", text=d.get("message", ""))
+            if d.get("level") == "stop" and d.get("scope") != "turn":
+                self._budget_stop = d
+        elif k == "loop_guard":
+            if d.get("action") == "nudge":
+                self._add_entry("info", text="Loop guard: %s" % d.get("message", ""))
         elif k == "error":
             self._close_assistant()
             self._add_entry("error", text=d.get("message", "error"))
@@ -455,6 +491,10 @@ class CopilotPanel(QtWidgets.QWidget):
             if res is not None and res.status == "cancelled":
                 self._add_entry("info", text="Stopped.")
             self.status.setText(getattr(self, "_usage_text", ""))
+            stop = getattr(self, "_budget_stop", None)
+            self._budget_stop = None
+            if stop is not None and res is not None and res.status == "budget":
+                QtCore.QTimer.singleShot(0, lambda: self._continue_over_budget(stop))
         self._schedule_render()
 
     def _close_assistant(self) -> None:

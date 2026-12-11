@@ -32,6 +32,8 @@ from ..agent.agent import Agent, AgentEvent
 from ..agent.context import document_context, freecad_version
 from ..agent.prompts import build_system_prompt
 from ..agent.session import agent_to_json, load_agent, messages_from_json
+from ..agent.guard import NUDGE_PREFIX as LOOP_GUARD_PREFIX
+from ..agent.usage import CostMeter, UsageLedger
 from ..config import Settings, load_settings
 from ..llm.http import CancelToken
 from ..llm.types import Message, TextBlock, ToolCall, ToolResult
@@ -380,8 +382,16 @@ def event_json(ev: AgentEvent) -> Optional[Dict[str, Any]]:
         return {"kind": k, "text": d["message"].text, "stop_reason": d.get("stop_reason")}
     if k == "usage":
         total = d["total"]
-        return {"kind": k, "input": total.input_tokens + total.cache_write_tokens, "cached": total.cache_read_tokens,
-                "output": total.output_tokens, "model": d.get("model") or ""}
+        out = {"kind": k, "input": total.input_tokens + total.cache_write_tokens, "cached": total.cache_read_tokens,
+               "output": total.output_tokens, "model": d.get("model") or ""}
+        if d.get("cost"):
+            out["cost"] = d["cost"]
+        return out
+    if k == "budget":
+        return {"kind": k, "level": d.get("level") or "warn", "scope": d.get("scope") or "", "unit": d.get("unit") or "",
+                "limit": d.get("limit") or 0, "used": d.get("used") or 0, "message": d.get("message") or ""}
+    if k == "loop_guard":
+        return {"kind": k, "guard": d.get("kind") or "", "action": d.get("action") or "", "message": d.get("message") or ""}
     if k in ("retry", "error"):
         return {"kind": k, "message": d.get("message", "")}
     if k == "turn_end":
@@ -401,6 +411,8 @@ def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
             for b in m.content:
                 if isinstance(b, TextBlock) and b.text.startswith("<freecad_context>"):
                     selection = parse_selection_line(b.text)
+                elif isinstance(b, TextBlock) and b.text.startswith(LOOP_GUARD_PREFIX):
+                    out.append({"kind": "notice", "text": "Loop guard: " + b.text[len(LOOP_GUARD_PREFIX):].strip()})
                 elif isinstance(b, TextBlock):
                     entry = {"kind": "user", "text": b.text}
                     if selection:
@@ -460,6 +472,7 @@ class _Runtime:
         self.commands: List[str] = []
         # the note in 'commands' of the toolbar command "Undo turn" now reverts (instead of a turn)
         self.undo_note: Optional[str] = None
+        self.ledger: Optional[UsageLedger] = None  # tokens and cost of the project (usage.json)
 
     @property
     def busy(self) -> bool:
@@ -907,10 +920,12 @@ class ProjectService:
         except (ValueError, KeyError, TypeError):
             return [{"kind": "error", "text": "The saved conversation could not be read."}]
 
-    def start_turn(self, pid: str, text: Any, selection: Any = None, camera: Any = None) -> str:
+    def start_turn(self, pid: str, text: Any, selection: Any = None, camera: Any = None,
+                   over_budget: bool = False) -> str:
         """Start a chat turn. ``selection`` is what the user picked in the viewer
         (``[{"object": "Pad", "elements": ["Edge3"]}]``) and ``camera`` the viewer's camera
-        (``{"direction", "up", "center", "height"}``); both are optional."""
+        (``{"direction", "up", "center", "height"}``); both are optional. ``over_budget`` lets this
+        turn run past the day and project budgets (the user chose to continue)."""
         text = str(text or "").strip()
         if not text:
             raise StoreError("the message is empty")
@@ -923,6 +938,8 @@ class ProjectService:
             if rt.busy:
                 raise _busy_error()
             agent = self._prepare_agent(rt, self.store.get(pid))
+            if over_budget:
+                agent.meter.allow_over_budget_once()
 
             def use_view() -> List[Dict[str, Any]]:
                 checked = self.backend.check_selection(rt.ctx, items) if items else []
@@ -972,8 +989,34 @@ class ProjectService:
         turn.emit({"kind": "done", "status": status})
         turn.finish()
 
+    def _ledger(self, rt: _Runtime) -> UsageLedger:
+        if rt.ledger is None:
+            rt.ledger = UsageLedger(os.path.join(self.store.project_dir(rt.pid), "usage.json"))
+        return rt.ledger
+
+    def usage(self, pid: str) -> Dict[str, Any]:
+        """The project's tokens and estimated cost (this conversation, all time, today, recent turns),
+        the price of its model and its budgets."""
+        from ..copilot import budget_from
+        from ..llm.pricing import PRICES_CHECKED, profile_price
+
+        rt = self._rt(pid)
+        project = self.store.get(pid)
+        settings = self.load_settings()
+        profile = (settings.get_profile(project.profile) if project.profile else None) or settings.active()
+        ledger = self._ledger(rt)
+        if rt.agent is not None:
+            meter = rt.agent.meter
+        else:
+            meter = CostMeter(profile_price(profile) if profile else None, budget_from(settings), ledger,
+                              profile.model if profile else "")
+        data = meter.snapshot()
+        data.update({"turns": list(ledger.turns[-20:]), "since": ledger.since, "prices_checked": PRICES_CHECKED,
+                     "profile": profile.name if profile else ""})
+        return data
+
     def _prepare_agent(self, rt: _Runtime, project: Project) -> Agent:
-        from ..copilot import agent_settings, summary_provider
+        from ..copilot import agent_settings, configure_meter, summary_provider
 
         settings = self.load_settings()
         profile = (settings.get_profile(project.profile) if project.profile else None) or settings.active()
@@ -1004,6 +1047,7 @@ class ProjectService:
             agent.provider, agent.registry, agent.system_prompt = provider, registry, system
             agent.settings = agent_settings(settings, profile)
         agent.summary_provider, agent.summary_window = summary_provider(settings, self.provider_factory)
+        configure_meter(agent, settings, profile, self._ledger(rt))
         return agent
 
     def _context(self, rt: _Runtime) -> str:
@@ -1133,6 +1177,8 @@ class ProjectService:
                 raise _busy_error()
             if rt.agent is not None:
                 rt.agent.reset()
+            else:
+                self._ledger(rt).reset_conversation()
             rt.auto_approve = False
             rt.turn = None
             self.store.save_conversation(pid, None)

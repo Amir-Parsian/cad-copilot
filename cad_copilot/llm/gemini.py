@@ -13,6 +13,12 @@ Options (``ProviderConfig.options``):
 
 Model turns are replayed with their raw parts so thought signatures survive, also in
 compacted conversations (``detach`` keeps them).
+
+Prompt caching: Gemini 2.5 and later cache repeated request prefixes implicitly (no
+storage fee) and report the cached share as ``cachedContentTokenCount``. The request
+puts the stable parts first (system instruction, tools) and the conversation only grows
+at the end between compactions, so consecutive steps share their prefix. Explicit
+context caches (``cachedContents``) are not used: they bill storage per hour.
 """
 
 from __future__ import annotations

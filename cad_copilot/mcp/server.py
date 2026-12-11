@@ -188,7 +188,7 @@ class McpServer:
         return {
             "name": tool.name,
             "title": annotations["title"],
-            "description": tool.description,
+            "description": tool.spec().description,  # as the agent sends it (without docstring indentation)
             "inputSchema": tool.parameters,
             "annotations": annotations,
         }

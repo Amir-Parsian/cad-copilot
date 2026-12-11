@@ -30,7 +30,16 @@ MAX_JSON_FIELD = 20000
 MAX_INSTRUCTIONS = 20000
 
 # Settings the page edits; the others (the FreeCAD panel's own) keep their values.
-_BOOLS = ("auto_approve_python", "include_context", "context_management")
+_BOOLS = ("auto_approve_python", "include_context", "context_management", "loop_guard")
+# Budgets (docs/cost.md): name -> (what the page calls it, largest value, whole number)
+_BUDGETS = {
+    "budget_turn_usd": ("the budget per request", 100000.0, False),
+    "budget_turn_tokens": ("the token budget per request", 1e10, True),
+    "budget_day_usd": ("the daily budget", 100000.0, False),
+    "budget_day_tokens": ("the daily token budget", 1e11, True),
+    "budget_project_usd": ("the project budget", 1000000.0, False),
+    "budget_project_tokens": ("the project token budget", 1e12, True),
+}
 _PROFILE_FIELDS = [f.name for f in fields(Profile) if f.name != "api_key"]
 
 
@@ -51,7 +60,7 @@ def public_settings(settings: Settings, tools: Iterable[Any] = (), path: str = "
     """The settings as the page sees them (no API keys)."""
     active = settings.active()
     threshold = float(settings.compact_threshold or 0.7)
-    return {
+    out = {
         "path": path,
         "writable": writable,
         "active_profile": active.id if active is not None else "",
@@ -65,6 +74,9 @@ def public_settings(settings: Settings, tools: Iterable[Any] = (), path: str = "
         "keep_recent_turns": int(settings.keep_recent_turns),
         "compact_threshold": threshold / 100.0 if threshold > 1 else threshold,
         "summary_profile": settings.summary_profile,
+        "loop_guard": bool(settings.loop_guard),
+        "tool_set": settings.tool_set if settings.tool_set in ("full", "lean") else "full",
+        "budget_warn_at": float(settings.budget_warn_at or 0.8),
         "kinds": list(PROVIDER_KINDS),
         "presets": [
             {"id": p.id, "label": p.label, "kind": p.kind, "base_url": p.base_url, "model": p.model,
@@ -77,6 +89,9 @@ def public_settings(settings: Settings, tools: Iterable[Any] = (), path: str = "
             for t in tools
         ],
     }
+    for name in _BUDGETS:
+        out[name] = getattr(settings, name) or 0
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -214,6 +229,17 @@ def apply_update(settings: Settings, data: Any, tool_names: Iterable[str] = ()) 
         if not 0.2 <= value <= 0.95:
             raise StoreError("the compaction threshold must be between 20% and 95%")
         new.compact_threshold = value
+    for name, (what, high, integer) in _BUDGETS.items():
+        if name in data:
+            setattr(new, name, _number(data[name] or 0, what, 0, high, integer=integer))
+    if "budget_warn_at" in data:
+        value = _number(data["budget_warn_at"], "the budget warning level", 0.1, 100, integer=False)
+        value = value / 100.0 if value > 1 else value
+        new.budget_warn_at = min(max(value, 0.1), 1.0)
+    if "tool_set" in data:
+        if data["tool_set"] not in ("full", "lean"):
+            raise StoreError("the tool set must be full or lean")
+        new.tool_set = data["tool_set"]
     if "custom_instructions" in data:
         value = data["custom_instructions"]
         if not isinstance(value, str) or len(value) > MAX_INSTRUCTIONS:

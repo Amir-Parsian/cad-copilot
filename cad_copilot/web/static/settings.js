@@ -35,6 +35,32 @@
     tabs: [$("#st-tab-models"), $("#st-tab-behaviour")], panels: [$("#st-panel-models"), $("#st-panel-behaviour")],
   };
 
+  // Cost and limits (Behaviour tab): input id -> setting
+  const BUDGET_FIELDS = [["st-budget-turn-usd", "budget_turn_usd"], ["st-budget-turn-tokens", "budget_turn_tokens"],
+    ["st-budget-day-usd", "budget_day_usd"], ["st-budget-day-tokens", "budget_day_tokens"],
+    ["st-budget-project-usd", "budget_project_usd"], ["st-budget-project-tokens", "budget_project_tokens"]];
+
+  function fillCost() {
+    for (const [id, key] of BUDGET_FIELDS) if ($(`#${id}`)) $(`#${id}`).value = draft[key] || 0;
+    if ($("#st-loop-guard")) $("#st-loop-guard").checked = draft.loop_guard !== false;
+    if ($("#st-lean")) $("#st-lean").checked = draft.tool_set === "lean";
+  }
+
+  function storeCost() {
+    for (const [id, key] of BUDGET_FIELDS) if ($(`#${id}`)) draft[key] = Math.max(0, Number($(`#${id}`).value) || 0);
+    if ($("#st-loop-guard")) draft.loop_guard = $("#st-loop-guard").checked;
+    if ($("#st-lean")) draft.tool_set = $("#st-lean").checked ? "lean" : "full";
+  }
+
+  function costBody() {
+    const body = { loop_guard: draft.loop_guard !== false, tool_set: draft.tool_set === "lean" ? "lean" : "full" };
+    for (const [, key] of BUDGET_FIELDS) {
+      const value = Number(draft[key]) || 0;
+      body[key] = key.endsWith("_tokens") ? Math.round(value) : value;
+    }
+    return body;
+  }
+
   const newId = () => [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const clone = (v) => JSON.parse(JSON.stringify(v));
 
@@ -277,6 +303,7 @@
     f.compact.checked = draft.context_management;
     f.keep.value = draft.keep_recent_turns;
     f.threshold.value = Math.round(draft.compact_threshold * 100);
+    fillCost();
     renderSummaryChoices();
     f.tools.textContent = "";
     const off = new Set(draft.disabled_tools);
@@ -298,6 +325,7 @@
     draft.keep_recent_turns = Number(f.keep.value) || 0;
     draft.compact_threshold = (Number(f.threshold.value) || 0) / 100;
     draft.summary_profile = f.summary.value;
+    storeCost();
     draft.disabled_tools = [...f.tools.querySelectorAll("input[type=checkbox]")]
       .filter((box) => !box.checked).map((box) => box.value);
   }
@@ -354,6 +382,7 @@
       keep_recent_turns: draft.keep_recent_turns,
       compact_threshold: draft.compact_threshold,
       disabled_tools: draft.disabled_tools,
+      ...costBody(),
     };
     busy = true;
     f.save.disabled = true;

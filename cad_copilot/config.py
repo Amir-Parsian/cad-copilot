@@ -114,6 +114,18 @@ class Settings:
     keep_recent_turns: int = 6
     compact_threshold: float = 0.7
     summary_profile: str = ""
+    # Cost control (docs/cost.md): budgets per request (turn), per day and per project, in US dollars
+    # or tokens (0 = no limit), a warning at budget_warn_at of a limit; the loop guard; and the tool set
+    # ("lean" sends the specialised tool groups only when the model asks for them).
+    budget_turn_usd: float = 0.0
+    budget_turn_tokens: int = 0
+    budget_day_usd: float = 0.0
+    budget_day_tokens: int = 0
+    budget_project_usd: float = 0.0
+    budget_project_tokens: int = 0
+    budget_warn_at: float = 0.8
+    loop_guard: bool = True
+    tool_set: str = "full"
     # MCP server in the FreeCAD GUI (CAD Copilot > MCP server)
     mcp_on_start: bool = False
     mcp_port: int = 8766
@@ -208,6 +220,12 @@ def data_dir(standalone: bool = False) -> str:
     if base:
         return os.path.join(base, "cad_copilot", "projects")
     return os.path.join(_user_base("data"), "cad-copilot", "projects")
+
+
+def usage_path(app: str, standalone: bool = False) -> str:
+    """The usage ledger (tokens and cost, for budgets) of the FreeCAD add-on (``app`` "freecad") or the
+    CLI ("cli"), next to the settings file. The web app keeps one per project instead."""
+    return os.path.join(os.path.dirname(os.path.abspath(config_path(standalone))), "usage-%s.json" % app)
 
 
 def import_addon_settings(path: str) -> Optional[str]:

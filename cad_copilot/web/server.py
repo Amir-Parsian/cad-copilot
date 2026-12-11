@@ -115,6 +115,7 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("POST", r"/api/projects/%s/reset" % _PID, "reset"),
         ("POST", r"/api/projects/%s/compact" % _PID, "compact"),
         ("POST", r"/api/projects/%s/approve" % _PID, "approve"),
+        ("GET", r"/api/projects/%s/usage" % _PID, "usage"),
     )
 ]
 
@@ -493,8 +494,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_chat(self, pid: str) -> None:
         data = self._body_json()
-        self._json({"turn": self.svc.start_turn(pid, data.get("message"), data.get("selection"), data.get("camera"))},
-                   202)
+        self._json({"turn": self.svc.start_turn(pid, data.get("message"), data.get("selection"), data.get("camera"),
+                                                over_budget=data.get("over_budget") is True)}, 202)
+
+    def h_usage(self, pid: str) -> None:
+        self._json(self.svc.usage(pid))
 
     def h_command(self, pid: str) -> None:
         data = self._body_json()

@@ -84,6 +84,22 @@ SCRIPTS = {
 }
 
 
+# Runaway tool loops for the loop guard's tests (tests/test_cost.py). They call the tools of a small
+# test registry (get_value, set_value, undo, fail_tool), not FreeCAD's, and are never recorded.
+LOOP_SCRIPTS = {
+    "loop-repeat": ("Loop test: repeat", [("", [call("get_value", key="a")])] * 12),
+    "loop-fail": ("Loop test: fail", [("", [call("fail_tool", attempt=i)]) for i in range(12)]),
+    "loop-idle": ("Loop test: idle", [("", [call("get_value", key="k%d" % i)]) for i in range(30)]),
+    "loop-oscillate": ("Loop test: oscillate", [("", [call("set_value", value=i % 2)]) for i in range(12)]),
+    "loop-undo": ("Loop test: undo", [("", [call("set_value", value=5)])]
+                  + [("", [call("undo", redo=bool(i % 2))]) for i in range(12)]),
+    "loop-recover": ("Loop test: recover", [("", [call("get_value", key="a")])] * 3
+                     + [("The value of a is 1.", [])]),
+    "loop-progress": ("Loop test: progress", [("", [call("set_value", value=i)]) for i in range(30)]
+                      + [("Set the value 30 times.", [])]),
+}
+
+
 def _text(content):
     if isinstance(content, str):
         return content
@@ -94,10 +110,11 @@ def respond(body):
     """(text, tool calls) for a Chat Completions request body."""
     messages = body.get("messages") or []
     first_user = next((_text(m.get("content")) for m in messages if m.get("role") == "user"), "")
-    task = next((tid for tid, (start, _steps) in SCRIPTS.items() if start in first_user), None)
+    scripts = dict(SCRIPTS, **LOOP_SCRIPTS)
+    task = next((tid for tid, (start, _steps) in scripts.items() if start in first_user), None)
     if task is None:
         return "I don't know this task.", []
-    steps = SCRIPTS[task][1]
+    steps = scripts[task][1]
     index = sum(1 for m in messages if m.get("role") == "assistant")
     if index >= len(steps):
         return "Done.", []

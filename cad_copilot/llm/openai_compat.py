@@ -17,12 +17,20 @@ Options (``ProviderConfig.options``):
                       ("user_message") images are sent in a follow-up user
                       message. "drop" omits them.
 ``extra_body``        dict merged into the request body.
+``prompt_cache_key``  OpenAI's prompt caching is automatic for prompts over 1024
+                      tokens; a ``prompt_cache_key`` helps requests that share a
+                      prefix reach the same cache. "auto" (default) sends a key
+                      derived from the system prompt and tool names to
+                      api.openai.com only (other servers may reject unknown
+                      fields); a string sends that key; False or "" sends none.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from .base import Provider, ProviderError, StreamCallback
 from .http import CancelToken, HTTPStatusError
@@ -90,6 +98,9 @@ class OpenAICompatProvider(Provider):
             ]
         if opts.get("reasoning_effort"):
             body["reasoning_effort"] = opts["reasoning_effort"]
+        key = self._cache_key(request)
+        if key:
+            body["prompt_cache_key"] = key
         if stream:
             body["stream"] = True
             if opts.get("stream_usage", True):
@@ -98,6 +109,22 @@ class OpenAICompatProvider(Provider):
         if isinstance(extra, dict):
             body.update(extra)
         return body
+
+    def _cache_key(self, request: ChatRequest) -> str:
+        """The ``prompt_cache_key`` to send ("" for none): stable for one system prompt and tool set."""
+        opt = self.config.options.get("prompt_cache_key", "auto")
+        if opt is False or opt is None or opt == "":
+            return ""
+        if opt != "auto":
+            return str(opt)[:64]
+        try:
+            host = (urlparse(self.config.base_url or "").hostname or "").lower()
+        except ValueError:
+            host = ""
+        if host != "api.openai.com":
+            return ""
+        seed = request.system + "\n" + ",".join(t.name for t in request.tools)
+        return "cad-copilot-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
 
     def convert_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []

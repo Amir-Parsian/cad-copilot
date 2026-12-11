@@ -406,6 +406,7 @@
   // ------------------------------------------------------------------
   function setBusy(busy) {
     state.busy = busy;
+    if (window.CopilotCost) window.CopilotCost.onBusy(busy);
     els.send.disabled = busy;
     els.stop.disabled = !busy;
     els.undo.disabled = busy;
@@ -509,6 +510,15 @@
       }
       case "usage":
         state.usageText = `Tokens: ${k(ev.input)} in (${k(ev.cached)} cached) / ${k(ev.output)} out`;
+        if (window.CopilotCost) window.CopilotCost.onUsage(ev);
+        break;
+      case "budget":  // cost.js: a budget nearly used up (warn) or reached (stop, with a Continue button)
+        closeAssistant();
+        addEntry({ kind: "notice", text: ev.message });
+        if (window.CopilotCost) window.CopilotCost.onBudget(ev);
+        break;
+      case "loop_guard":
+        if (ev.action === "nudge") addEntry({ kind: "notice", text: `Loop guard: ${ev.message}` });
         break;
       case "error":
         closeAssistant();
@@ -548,6 +558,7 @@
     if (!text || state.busy || !state.project) return;
     const pid = state.project.id;
     const body = { message: text };
+    if (state.overBudget) { body.over_budget = true; state.overBudget = false; }  // cost.js: "Continue anyway"
     if (state.viewer) {
       const picked = state.viewer.selection();
       if (picked.length) body.selection = picked.map(({ object, elements }) => ({ object, elements }));
@@ -876,6 +887,7 @@
     closeStream();
     resetViewer();
     state.project = null;
+    if (window.CopilotCost) window.CopilotCost.clear();
     resetTree();
     els.project.hidden = true;
     els.empty.hidden = false;
@@ -903,6 +915,7 @@
     els.empty.hidden = true;
     els.project.hidden = false;
     state.usageText = "";
+    if (switched && window.CopilotCost) window.CopilotCost.load(pid);
     renderHeader();
     renderProfiles();
     renderSetup();
@@ -985,10 +998,13 @@
         setBusy(false);
         toast(err.message, "error");
       }
+    } else if (action === "usage") {
+      if (window.CopilotCost) window.CopilotCost.showDetails();
     } else if (action === "reset") {
       if (!confirm("Start a new conversation? The model and its files stay as they are.")) return;
       try {
         await api("POST", projectUrl(p.id, "/reset"));
+        if (window.CopilotCost) window.CopilotCost.reset();
         clearTranscript();
         showHints();
         setStatus("");
@@ -1923,6 +1939,14 @@
     $("#open-settings").addEventListener("click", () => openSettings());
     $("#setup-open").addEventListener("click", () => openSettings());
     els.quit.addEventListener("click", quitApp);
+    if (window.CopilotCost) {
+      window.CopilotCost.init({ h, api, toast, continueTurn: (overBudget) => {
+        if (state.busy || !state.project) return;
+        state.overBudget = !!overBudget;
+        els.input.value = "continue";
+        send();
+      } });
+    }
     if (window.CopilotSettings) {
       window.CopilotSettings.init({ api, toast, h, onSaved: () => { loadProfiles(); loadFeatures(); } });
     }

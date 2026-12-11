@@ -316,6 +316,26 @@ class SettingsDialog(QtWidgets.QDialog):
         self.g_instr = QtWidgets.QPlainTextEdit(s.custom_instructions)
         self.g_instr.setPlaceholderText("Extra instructions added to the system prompt, e.g. house rules: "
                                         "'Always use PartDesign. Default wall thickness 2 mm. Inch units for display.'")
+        # cost control (docs/cost.md); the token budgets are in the settings file
+        self.g_budget_turn = QtWidgets.QDoubleSpinBox()
+        self.g_budget_turn.setRange(0, 100000)
+        self.g_budget_turn.setDecimals(2)
+        self.g_budget_turn.setSingleStep(0.05)
+        self.g_budget_turn.setPrefix("$ ")
+        self.g_budget_turn.setSpecialValueText("no limit")
+        self.g_budget_turn.setValue(float(s.budget_turn_usd or 0))
+        self.g_budget_day = QtWidgets.QDoubleSpinBox()
+        self.g_budget_day.setRange(0, 100000)
+        self.g_budget_day.setDecimals(2)
+        self.g_budget_day.setPrefix("$ ")
+        self.g_budget_day.setSpecialValueText("no limit")
+        self.g_budget_day.setValue(float(s.budget_day_usd or 0))
+        self.g_budget_day.setToolTip("Estimated cost of all requests today; warns at 80% and pauses at the limit")
+        self.g_loop_guard = QtWidgets.QCheckBox("Stop the copilot when it goes round in circles")
+        self.g_loop_guard.setToolTip("The same call again and again, repeated failures, or many steps without a change")
+        self.g_loop_guard.setChecked(bool(s.loop_guard))
+        self.g_lean = QtWidgets.QCheckBox("Lean tool set: drawing, assembly and cutting-file tools only on request")
+        self.g_lean.setChecked(s.tool_set == "lean")
         self.g_tools = QtWidgets.QListWidget()
         for t in build_registry():
             item = QtWidgets.QListWidgetItem(t.name)
@@ -333,6 +353,10 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("Compact at", self.g_threshold)
         form.addRow("Summarize with", self.g_summary)
         form.addRow("Custom instructions", self.g_instr)
+        form.addRow("Budget per request", self.g_budget_turn)
+        form.addRow("Budget per day", self.g_budget_day)
+        form.addRow(self.g_loop_guard)
+        form.addRow(self.g_lean)
         form.addRow("Enabled tools", self.g_tools)
         return w
 
@@ -351,6 +375,10 @@ class SettingsDialog(QtWidgets.QDialog):
         s.compact_threshold = self.g_threshold.value() / 100.0
         s.summary_profile = self.g_summary.currentData() or ""
         s.custom_instructions = self.g_instr.toPlainText()
+        s.budget_turn_usd = float(self.g_budget_turn.value())
+        s.budget_day_usd = float(self.g_budget_day.value())
+        s.loop_guard = self.g_loop_guard.isChecked()
+        s.tool_set = "lean" if self.g_lean.isChecked() else "full"
         s.disabled_tools = [
             self.g_tools.item(i).text()
             for i in range(self.g_tools.count())

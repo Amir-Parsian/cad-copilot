@@ -87,6 +87,8 @@ class Printer:
         self.verbose = verbose
         self.color = sys.stdout.isatty() if color is None else color
         self._in_text = False
+        self.cost: Optional[Dict[str, Any]] = None  # the last usage event's cost snapshot
+        self.stopped_by: Optional[Dict[str, Any]] = None  # the budget that stopped the last turn
 
     def c(self, code: str, text: str) -> str:
         return "\033[%sm%s\033[0m" % (code, text) if self.color else text
@@ -135,8 +137,29 @@ class Printer:
         elif k == "error":
             self._end_text()
             print(self.c("31", "Error: %s" % d["message"]))
+        elif k == "usage" and d.get("cost"):
+            self.cost = d["cost"]
+        elif k == "budget":
+            self._end_text()
+            if d.get("level") == "stop":
+                self.stopped_by = d
+            print(self.c("33" if d.get("level") == "warn" else "31", "  (budget) %s" % d.get("message", "")))
+        elif k == "loop_guard" and d.get("action") == "nudge":
+            self._end_text()
+            print(self.c("33", "  (loop guard) %s" % d.get("message", "")))
         elif k == "turn_end":
             self._end_text()
+            if self.cost and self.cost.get("turn", {}).get("calls"):
+                print(self.c("2", "  [%s]" % cost_line(self.cost)))
+
+
+def cost_line(snapshot: Dict[str, Any]) -> str:
+    """'this request: 12.3k in (10.1k cached) / 1.2k out, $0.021 · conversation $0.14'."""
+    from .agent.usage import Tally
+
+    turn = Tally.from_dict(snapshot.get("turn"))
+    conv = Tally.from_dict(snapshot.get("conversation"))
+    return "this request: %s · conversation %s" % (turn.summary(), conv.cost_text())
 
 
 def cli_approver(auto: bool):
@@ -236,7 +259,16 @@ def cmd_chat(args) -> int:
     except Exception:
         pass
 
-    agent = create_agent(settings, profile, gui=False, approver=cli_approver(args.yes))
+    if args.max_steps:
+        settings.max_steps = args.max_steps
+    if args.budget is not None:
+        settings.budget_turn_usd = args.budget
+    from .agent.usage import UsageLedger
+    from .config import usage_path
+
+    ledger = UsageLedger(os.path.join(os.path.dirname(os.path.abspath(args.config)), "usage-cli.json")
+                         if args.config else usage_path("cli"))
+    agent = create_agent(settings, profile, gui=False, approver=cli_approver(args.yes), ledger=ledger)
     if args.resume:
         with open(args.resume, "r", encoding="utf-8") as fh:
             load_agent(agent, fh.read())
@@ -244,12 +276,23 @@ def cmd_chat(args) -> int:
 
     def run(text: str) -> Any:
         cancel = CancelToken()
+        printer.stopped_by = None
         try:
-            return agent.run(text, on_event=printer, cancel=cancel)
+            res = agent.run(text, on_event=printer, cancel=cancel)
         except KeyboardInterrupt:
             cancel.cancel()
             print("\n(interrupted)")
             return None
+        stop = printer.stopped_by
+        if res.status == "budget" and stop and stop.get("scope") != "turn" and not args.prompt:
+            try:
+                again = input("Continue anyway (one more request past this budget)? [y/N] ").strip().lower()
+            except EOFError:
+                again = ""
+            if again in ("y", "yes"):
+                agent.meter.allow_over_budget_once()
+                return run("continue")
+        return res
 
     def save_doc() -> None:
         if args.save and FreeCAD.ActiveDocument is not None:
@@ -278,6 +321,7 @@ def cmd_chat(args) -> int:
                     break
                 elif cmd == "/help":
                     print("/new  /undo  /compact  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
+                    print("(when a budget pauses a turn, any message continues it with a fresh request budget)")
                 elif cmd == "/new":
                     agent.reset()
                     print("(new conversation)")
@@ -295,6 +339,9 @@ def cmd_chat(args) -> int:
                     u = agent.usage
                     print("input %d (+%d cached, %d cache writes), output %d" % (
                         u.input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens))
+                    from .agent.usage import usage_report
+
+                    print(usage_report(agent.meter))
                     size, window = agent.context_estimate()
                     print("context: about %d of %d tokens%s" % (
                         size, window, " (compacted)" if not agent.checkpoint.empty else ""))
@@ -472,6 +519,9 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--save", help="save the document here at the end")
     chat.add_argument("--resume", help="continue a conversation saved with /export x.json")
     chat.add_argument("--yes", action="store_true", help="auto-approve run_python")
+    chat.add_argument("--max-steps", type=int, metavar="N", help="model calls allowed per request (default: settings)")
+    chat.add_argument("--budget", type=float, metavar="USD",
+                      help="estimated cost allowed per request in US dollars (default: settings; 0 = no limit)")
     chat.add_argument("-v", "--verbose", action="store_true")
     chat.set_defaults(func=cmd_chat)
 
