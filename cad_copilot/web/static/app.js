@@ -1381,6 +1381,7 @@
         h("span", { class: "tlabel", text: n.label }),
         n.error ? h("span", { class: "tbadge", text: "!" }) : null);
         row.style.paddingLeft = `${2 + depth * 14}px`;
+        if (window.CopilotEdit) window.CopilotEdit.decorateTreeRow(row, n);  // suppressed; move, suppress buttons
         if (shown.has(n.name)) {
           const on = shown.get(n.name);
           row.append(h("button", { type: "button", class: "teye", tabindex: "-1", "aria-pressed": String(on),
@@ -1508,6 +1509,7 @@
     const key = JSON.stringify([pid, cur.object, cur.element]);
     if (key !== p.key) {
       Object.assign(p, { key, data: null, error: "" });
+      if (window.CopilotEdit) window.CopilotEdit.reset();
       refetch = true;
     }
     if (els.props.hidden) {
@@ -1556,11 +1558,13 @@
     if (p.collapsed) return;
 
     const icon = d && d.icon in TREE_ICONS ? d.icon : "object";
+    const nameEl = h("div", { class: "props-name", text: d ? d.label : cur.label, title: `Internal name: ${cur.object}` });
     body.append(h("div", { class: "props-object" },
       svgIcon(TREE_ICONS[icon], `ticon ti-${icon}`),
       h("div", { class: "props-titles" },
-        h("div", { class: "props-name", text: d ? d.label : cur.label, title: `Internal name: ${cur.object}` }),
+        nameEl,
         d ? h("div", { class: "props-type", text: d.type }) : null)));
+    if (window.CopilotEdit) window.CopilotEdit.decorateTitle(nameEl, d);  // rename
     if (d && d.error) body.append(h("p", { class: "props-error", role: "status", text: d.error }));
     const count = v.selection().reduce((n, s) => n + Math.max(1, s.elements.length), 0);
     if (count > 1) {
@@ -1574,9 +1578,10 @@
     for (const sec of d.sections) {
       const rows = h("dl", { class: "props-rows" });
       for (const r of sec.rows) {
-        rows.append(h("dt", { title: r.detail || r.name, text: r.name }),
-          h("dd", {}, document.createTextNode(r.value),
-            r.expression ? h("span", { class: "props-expr", title: "Set by an expression", text: r.expression }) : null));
+        const dd = h("dd", {}, document.createTextNode(r.value),
+          r.expression ? h("span", { class: "props-expr", title: "Set by an expression", text: r.expression }) : null);
+        if (r.edit && window.CopilotEdit) window.CopilotEdit.decorateValue(dd, r, d);  // editable properties
+        rows.append(h("dt", { title: r.detail || r.name, text: r.name }), dd);
       }
       const details = h("details", { class: "props-section", "data-id": sec.id },
         h("summary", {}, svgIcon(CHEVRON), h("span", { text: sec.title })), rows);
@@ -1588,6 +1593,18 @@
       body.append(details);
     }
     body.scrollTop = scroll;  // reading the same pick again (the model changed) keeps the place
+  }
+
+  /** Editing properties in place, and the design tree's feature buttons (propedit.js). */
+  function wireEdit() {
+    if (!window.CopilotEdit) return;
+    window.CopilotEdit.init({
+      api, toast, h, treeNode, treePath,
+      projectId: () => (state.project ? state.project.id : null),
+      busy: () => state.busy,
+      changed: afterCommand,
+      redraw: renderProperties,
+    });
   }
 
   function wireProperties() {
@@ -2014,6 +2031,7 @@
     wireTree();
     wireRibbon();
     wireProperties();
+    wireEdit();
     wireSearch();
     createViewer();
     try {

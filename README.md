@@ -43,6 +43,9 @@ installing anything else.
   - create: primitives, sketches with constraints, extrude/pad, pocket, revolve/groove, loft, sweep,
     PartDesign bodies
   - modify: booleans, fillet, chamfer, shell, linear/polar/mirror patterns, move/rotate, copy, delete
+  - edit in place: set any property from text with units or an expression, suppress features, reorder
+    a Body's features and set its tip, re-attach sketches, trim and offset sketch geometry
+    (see [docs/editing.md](docs/editing.md))
   - holes: clearance, tapped, counterbored and countersunk holes for metric screws (M1.6 to M24), with
     sizes from ISO tables. See [docs/holes.md](docs/holes.md).
   - parametric: parameter spreadsheets and expressions
@@ -81,7 +84,8 @@ installing anything else.
   properties show under the tree, as in FreeCAD's property view: a face's surface type, area, centre,
   normal or radius and diameter; an edge's length, direction or radius; the object's size, volume,
   centre of mass, material and mass, and its parameters (a Pad's length, a box's width) with the
-  expressions that drive them.
+  expressions that drive them. Click a value to change it (`12`, `0.5 in`, `30 deg` or
+  `=Params.thickness`), tick a checkbox, pick a choice, or click the name to rename the object.
 - **Search (Ctrl+K).** Find any command, anything the copilot can do (type "fillet", "laser",
   "countersunk" or "weight"), a project, an object in the model or a file. Typos and initials work.
   A CAD feature puts a starter request in the message box for you to adjust and send.
@@ -274,6 +278,14 @@ How you work in the app:
    Clicking an object in the design tree shows its properties too, also for objects the 3D view does
    not draw, such as sketches (with their constraints and whether they are fully constrained). The
    panel follows the copilot's changes; its header folds it away.
+   **Change values there:** click a value, type `12`, `12 mm`, `0.5 in`, `30 deg` or an expression such
+   as `=Params.thickness * 2`, and press Enter (Esc cancels). Yes/no properties are checkboxes and
+   choices are menus. A sketch's dimensions are listed under *Dimensions* and change the same way;
+   click the object's name to rename it. ✕ next to an expression removes it and keeps the value.
+   Read-only properties (a one-sided Pad's second length) cannot be changed, and a value the model
+   cannot take (a fillet too large for its edge) is rolled back with FreeCAD's message under the field.
+   In the design tree, the selected feature of a Body has buttons to move it up or down in the history
+   and to suppress it (suppressed features are struck through). See [docs/editing.md](docs/editing.md).
 5. **Use the commands for the selection.** The ribbon under the project's title shows what you picked
    and the commands that suit it:
    - **Edges:** Fillet and Chamfer (edges of one part).
@@ -282,6 +294,9 @@ How you work in the app:
      part, leaving the selected faces open).
    - **Sketch:** Extrude (along the sketch's normal, reversed or both sides) and Pocket (sketches in a
      Body).
+   - **Feature:** Suppress or Unsuppress, Move (before or after another feature of its Body) and Set
+     tip for PartDesign features; Re-attach for sketches (to XY, XZ, YZ or a face picked with the
+     sketch, with an offset).
    - **Part:** Material (from the materials table), Colour, Mass (with the material's density) and
      Delete (asks first, and again if other features use the object).
    - **Inspect:** Measure one face or edge (area, length, radius), or the distance and angle between
