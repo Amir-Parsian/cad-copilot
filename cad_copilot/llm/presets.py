@@ -15,7 +15,7 @@ from typing import Any, Dict, List
 class Preset:
     id: str
     label: str
-    kind: str  # anthropic | openai | gemini
+    kind: str  # anthropic | openai | openai_responses | gemini
     base_url: str
     model: str
     api_key_env: str = ""
@@ -41,14 +41,13 @@ PRESETS: List[Preset] = [
     Preset(
         "openai",
         "OpenAI",
-        "openai",
+        "openai_responses",
         "https://api.openai.com/v1",
-        "gpt-6-sol",
+        "gpt-6.2-astra",
         "OPENAI_API_KEY",
-        # GPT-6.1+ only take tools on the Responses API; GPT-6 Sol takes them on Chat Completions
-        # with reasoning off.
-        options={"max_tokens_param": "max_completion_tokens", "reasoning_effort": "none"},
-        max_tokens=32000,
+        # GPT-6.1 and later call tools only through the Responses API.
+        options={"reasoning_effort": "high", "reasoning_summary": "auto"},
+        max_tokens=64000,
     ),
     Preset(
         "gemini",

@@ -106,7 +106,7 @@ def test_settings_never_contain_keys(web):
     assert not ollama["has_saved_key"] and ollama["ready"] and not ollama["needs_key"]
     assert s["writable"] and s["path"] == web.path and s["active_profile"] == ollama["id"]
     assert {p["id"] for p in s["presets"]} >= {"anthropic", "openai", "gemini", "ollama", "custom"}
-    assert s["kinds"] == ["anthropic", "openai", "gemini"]
+    assert s["kinds"] == ["anthropic", "openai", "openai_responses", "gemini"]
     # the tools the copilot can use here; manage_document is never offered in the app
     assert [t["name"] for t in s["tools"]] == ["add_object", "danger"]
     assert [t["approval"] for t in s["tools"]] == [False, True]
