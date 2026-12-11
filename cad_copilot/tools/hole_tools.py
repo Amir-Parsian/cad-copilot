@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import standards
-from .fc import FreeCADContext, parse_subelements, r, rv
-from .modeling_tools import _label, _set_if, is_partdesign_feature, pd_base_feature
+from .fc import FreeCADContext, add_to_frame, feature_frame, frame_placement, parse_subelements, r, rv
+from .modeling_tools import _input_in, _label, _set_if, is_partdesign_feature, pd_base_feature
 from .registry import ToolError, ToolRegistry, array, boolean, enum, num, string
 from .sketch_tools import _support_prop
 
@@ -255,16 +255,6 @@ def _pick_enum(obj, prop: str, candidates: Sequence[str], prefix: bool = False) 
     return None
 
 
-def _shape_to_body(obj, body):
-    """Placement mapping obj.Shape coordinates to the Body's local coordinates.
-
-    A Body's Shape includes the Body placement; the shapes of features inside it do not.
-    """
-    if obj is body:
-        return body.Placement.inverse()
-    return None
-
-
 def _count_cylinders(shape, radius: float) -> int:
     n = 0
     for f in shape.Faces:
@@ -354,10 +344,13 @@ def register(reg: ToolRegistry) -> None:
         if obj.TypeId.startswith("Sketcher::") or not obj.Shape.Solids:
             raise ToolError("%s is not a solid; give a Body or a solid object" % obj.Name)
         face_name = parse_subelements([a["face"]], "Face")[0]
+        # Faces and positions in document coordinates, as get_topology and measure report them (also for
+        # objects inside moved App::Part containers, assemblies and Bodies).
+        shape = ctx.shape_of(obj)
         try:
-            face = obj.Shape.getElement(face_name)
+            face = shape.getElement(face_name)
         except Exception:
-            raise ToolError("%s has no %s (it has %d faces; see get_topology)" % (obj.Name, face_name, len(obj.Shape.Faces)))
+            raise ToolError("%s has no %s (it has %d faces; see get_topology)" % (obj.Name, face_name, len(shape.Faces)))
         if type(face.Surface).__name__ != "Plane":
             raise ToolError("%s of %s is a %s; holes need a planar face" % (face_name, obj.Name, type(face.Surface).__name__))
         normal, points = _points_on_face(ctx, obj, face, face_name, a["positions"])
@@ -485,12 +478,12 @@ def _partdesign_hole(ctx: FreeCADContext, a, spec: HoleSpec, obj, body, base, fa
     sk.MapMode = "FlatFace"
     doc.recompute()  # places the sketch on the face
 
-    to_body = _shape_to_body(obj, body)
+    to_body = frame_placement(body).inverse()  # document -> Body coordinates
     inv = sk.Placement.inverse()
     rad = spec.drill / 2.0
     V = App.Vector
     for p in points:
-        q = to_body.multVec(p) if to_body is not None else p
+        q = to_body.multVec(p)
         loc = inv.multVec(q)
         x = 0.0 if abs(loc.x) < 1e-9 else loc.x
         y = 0.0 if abs(loc.y) < 1e-9 else loc.y
@@ -505,7 +498,7 @@ def _partdesign_hole(ctx: FreeCADContext, a, spec: HoleSpec, obj, body, base, fa
     _configure_pd_hole(feat, spec, notes)
     # The hole cuts against the sketch normal; make sure that is into the material.
     sk_normal = sk.Placement.Rotation.multVec(V(0, 0, 1))
-    face_normal = to_body.Rotation.multVec(normal) if to_body is not None else normal
+    face_normal = to_body.Rotation.multVec(normal)
     if sk_normal.dot(face_normal) < 0:
         _set_if(feat, "Reversed", True)
     ctx.hide(sk)
@@ -574,16 +567,21 @@ def _part_hole(ctx: FreeCADContext, a, spec: HoleSpec, target, points, axis, war
         length = spec.depth
     solids = [hole_solid(App, Part, p, axis, spec, length) for p in points]
     shape = solids[0] if len(solids) == 1 else solids[0].fuse(solids[1:])
+    # The holes are in document coordinates; cut them where the target is, in its container.
+    frame = feature_frame(target)
+    shape.Placement = frame_placement(frame).inverse().multiply(shape.Placement)
     tools = doc.addObject("Part::Feature", "HoleTools")
     tools.Shape = shape
+    add_to_frame(tools, frame)
     cut = doc.addObject("Part::Cut", "Holes")
-    cut.Base, cut.Tool = target, tools
+    cut.Base, cut.Tool = _input_in(ctx, target, frame), tools
+    add_to_frame(cut, frame)
     _set_if(cut, "Refine", True)
     ctx.hide(target, tools)
     _label(cut, a.get("label"))
     doc.recompute()
     out = {"created": ctx.describe(cut, detail=True), "workflow": "Part", "tool_shape": tools.Name, "_feature": cut}
-    out.update(_verify(target.Shape, cut.Shape, spec, len(points), warnings))
+    out.update(_verify(cut.Base.Shape, cut.Shape, spec, len(points), warnings))
     return out
 
 

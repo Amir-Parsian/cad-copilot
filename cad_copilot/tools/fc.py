@@ -143,6 +143,42 @@ def is_link(obj) -> bool:
     return obj.TypeId in ("App::Link", "App::LinkElement")
 
 
+def frame_placement(frame):
+    """Placement from the local coordinates of a container (App::Part, assembly, Body) to document
+    coordinates; the identity for None (the document itself)."""
+    if frame is None:
+        return _freecad().Placement()
+    return document_placement(frame)
+
+
+def feature_frame(obj):
+    """The container a new Part feature made from ``obj`` goes into, so that it sits where ``obj`` is:
+    ``obj``'s App::Part or assembly (the one above a Body, which holds only PartDesign features), or
+    None at the top level."""
+    node = geo_parent(obj)
+    while node is not None and node.TypeId == "PartDesign::Body":
+        node = geo_parent(node)
+    return node
+
+
+def to_frame(obj, frame):
+    """Placement taking ``obj.Shape`` into the local coordinates of ``frame`` (None: the document)."""
+    return frame_placement(frame).inverse().multiply(frame_placement(geo_parent(obj)))
+
+
+def add_to_frame(obj, frame) -> None:
+    """Put a new top-level object into ``frame`` (an App::Part or assembly); nothing for None."""
+    if frame is not None and geo_parent(obj) is None:
+        frame.addObject(obj)
+
+
+def is_identity(pl, tol: float = 1e-9) -> bool:
+    try:
+        return pl.isIdentity(tol)
+    except Exception:  # pragma: no cover - older FreeCAD
+        return pl.Base.Length <= tol and abs(pl.Rotation.Angle) <= tol
+
+
 def center_of(geom):
     """Center of a conic curve/surface: 'Location' in new FreeCAD, 'Center' in older versions."""
     with warnings.catch_warnings():
@@ -330,10 +366,10 @@ class FreeCADContext(ToolContext):
         )
 
     def shape_of(self, obj):
-        """The shape to measure: in document coordinates for links and for parts inside App::Part
-        containers or assemblies (so moved assembly parts measure where they are); otherwise
+        """The shape to measure: in document coordinates for links and for objects inside App::Part
+        containers, assemblies or Bodies (so moved parts measure where they are); otherwise
         ``obj.Shape`` as it is."""
-        if is_link(obj) or in_container(obj):
+        if is_link(obj) or geo_parent(obj) is not None:
             try:
                 shape = global_shape(obj)
                 if not shape.isNull():
@@ -464,13 +500,16 @@ class FreeCADContext(ToolContext):
                 if detail:
                     d.update(self.shape_summary(shape))
             else:
-                d.update(self.shape_summary(shape))
+                d.update(self.shape_summary(self.shape_of(obj)))
                 if d.get("solids"):
                     assigned = object_material(obj)
                     if assigned is not None:
                         d["material"] = assigned.name
         if detail and hasattr(obj, "Placement"):
             d["placement"] = self.describe_placement(obj.Placement)
+            parent = geo_parent(obj)
+            if parent is not None and not is_identity(frame_placement(parent)):
+                d["global_placement"] = self.describe_placement(document_placement(obj))
         return d
 
     @staticmethod
