@@ -167,6 +167,17 @@ For a local model, start Ollama (`ollama serve`), pull a model with tool-calling
 *Ollama (local)* profile. Small local models often struggle with 30+ tools. In **Settings → Behaviour →
 Enabled tools**, you can disable tools you don't need.
 
+The system prompt and tool definitions take about 15k tokens on every request, more than the context
+Ollama gives a model by default (4k tokens on GPUs with less than 24 GiB), and Ollama silently cuts what
+does not fit. The *Ollama (local)* profile therefore talks to Ollama's native API and asks for the
+profile's **Context window** as `num_ctx` (32k tokens when left on *Automatic*; more needs more GPU
+memory). Ollama's OpenAI-compatible `/v1` endpoint cannot set it; to use it anyway, put `"num_ctx": 0` in
+the profile's options and raise the server's context instead (`OLLAMA_CONTEXT_LENGTH=32768 ollama serve`).
+For other local servers (LM Studio, llama.cpp, vLLM) load the model with at least that context and set
+the profile's context window to match. When a request does not fit the profile's context window, the
+copilot says so instead of letting the server cut it: a turn whose fixed prompt alone does not fit is
+refused.
+
 ## Use it
 
 Create a project, add CAD files if you have some, type a request and press **Enter**. Some examples:
@@ -220,8 +231,8 @@ Settings (**Settings → Behaviour**): turn automatic compaction off, change how
 verbatim and the share of the context window that triggers it, and pick a cheaper model for the summaries
 (*Summarize with*). Each profile has a **Context window** field: *Automatic* uses the known size for the
 model (or 128k tokens, adjusted when a provider reports its real limit). Set a smaller value to compact
-earlier and keep each request cheaper; for local models, set it to the server's context length (for
-example Ollama's `num_ctx`). In `config.json` these are `context_management`, `keep_recent_turns`,
+earlier and keep each request cheaper; for local models, set it to the server's context length (an
+Ollama profile sends it as `num_ctx`). In `config.json` these are `context_management`, `keep_recent_turns`,
 `compact_threshold` (0.7 = 70%), `summary_profile` (a profile name or id) and each profile's
 `context_window`.
 

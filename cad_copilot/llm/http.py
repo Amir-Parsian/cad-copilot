@@ -252,6 +252,33 @@ class HttpClient:
                 pass
 
 
+    def stream_lines(
+        self, url: str, headers: Dict[str, str], body: Dict[str, Any], cancel: Optional[CancelToken] = None
+    ) -> Iterator[str]:
+        """POST and yield the non-empty lines of a streamed response (newline-delimited JSON, as Ollama's
+        native API sends)."""
+        resp = self._request("POST", url, headers, body, cancel)
+        if cancel:
+            cancel.register(resp)
+        try:
+            for line in _iter_lines(resp):
+                if cancel:
+                    cancel.raise_if_cancelled()
+                if line.strip():
+                    yield line
+        except (OSError, ValueError, AttributeError):
+            if cancel and cancel.cancelled:
+                raise CancelledError("cancelled")
+            raise
+        finally:
+            if cancel:
+                cancel.unregister(resp)
+            try:
+                resp.close()
+            except Exception:  # pragma: no cover
+                pass
+
+
 def _retry_delay(attempt: int, retry_after: Optional[str]) -> float:
     if retry_after:
         try:

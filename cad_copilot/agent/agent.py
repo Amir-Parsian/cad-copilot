@@ -205,10 +205,19 @@ class Agent:
         except CancelledError:
             result.status = "cancelled"
             return
+        warned = False
         for step in range(self.settings.max_steps):
             if cancel.cancelled:
                 result.status = "cancelled"
                 return
+            problem, fatal = self._window_problem(tools)
+            if problem and fatal:
+                result.status, result.error = "error", problem
+                emit(AgentEvent("error", {"message": problem}))
+                return
+            if problem and not warned:
+                warned = True
+                emit(AgentEvent("error", {"message": problem, "warning": True}))
             result.steps = step + 1
             emit(AgentEvent("status", {"state": "thinking", "step": step + 1}))
             streamed: List[str] = []
@@ -298,6 +307,31 @@ class Agent:
         tools = self.tool_specs()
         view = build_view(self.messages, self.checkpoint, self.provider.detach)
         return self._estimate_current(view, tools), self.context_window()
+
+    def _window_problem(self, tools: Sequence[ToolSpec]) -> Tuple[Optional[str], bool]:
+        """(message, fatal) when the next request does not fit the profile's declared context window.
+
+        Local servers (Ollama, LM Studio, llama.cpp) often cut an over-long prompt silently instead of
+        reporting an error, so the model would work without its instructions or tools. If even the
+        system prompt and tool definitions do not fit, the turn is refused; a request that is too long
+        only because of the conversation gets a warning (compaction could not shrink it enough)."""
+        if int(self.settings.context_window or 0) <= 0:  # unknown window: the provider reports the limit
+            return None, False
+        window = self.context_window()
+        fixed = int(self._fixed_tokens(tools) * self._ratio)
+        hint = ("Raise the profile's context window (Settings, provider profile: Context window; for Ollama "
+                "this sets num_ctx, for other local servers also raise the server's context length) or "
+                "disable tools you do not need.")
+        if fixed > window:
+            return ("The system prompt and tool definitions alone need about %d tokens, more than this "
+                    "profile's context window of %d tokens, so the model would not see all of its "
+                    "instructions. %s" % (fixed, window, hint)), True
+        size = self._estimate_current(self._request_messages(), tools)
+        if size > window:
+            return ("This request (about %d tokens) is larger than the profile's context window of "
+                    "%d tokens; a local server may silently drop its beginning. Start a new chat, compact "
+                    "the conversation, or %s" % (size, window, hint[0].lower() + hint[1:])), False
+        return None, False
 
     def context_window(self) -> int:
         window = int(self.settings.context_window or 0) or compaction.DEFAULT_CONTEXT_WINDOW

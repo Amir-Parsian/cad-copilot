@@ -15,6 +15,7 @@ string / number / integer / boolean, ``enum``, ``required``, ``items``,
 from __future__ import annotations
 
 import json
+import textwrap
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -94,6 +95,7 @@ class ToolRegistry:
         if tool.name in self._tools:
             raise ValueError("duplicate tool %r" % tool.name)
         _check_schema(tool.parameters, tool.name)
+        tool.description = clean_description(tool.description)
         self._tools[tool.name] = tool
         return tool
 
@@ -215,6 +217,26 @@ def format_result(call: ToolCall, out: Any) -> ToolResult:
 # --------------------------------------------------------------------------
 # schema helpers
 # --------------------------------------------------------------------------
+
+
+def clean_description(text: str) -> str:
+    """A description without the indentation of the triple-quoted string it was written in (every tool
+    definition is sent with every request, so stray whitespace costs tokens on each call)."""
+    lines = [line.rstrip() for line in (text or "").strip().splitlines()]
+    if len(lines) > 1:
+        return lines[0] + "\n" + textwrap.dedent("\n".join(lines[1:]))
+    return lines[0] if lines else ""
+
+
+def without_descriptions(schema: Any) -> Any:
+    """A copy of ``schema`` without its descriptions, validating the same: for a schema that a tool shares
+    with another one whose definition already explains it."""
+    if isinstance(schema, dict):
+        return {k: without_descriptions(v) if k != "properties" else {n: without_descriptions(p) for n, p in v.items()}
+                for k, v in schema.items() if k != "description"}
+    if isinstance(schema, list):
+        return [without_descriptions(v) for v in schema]
+    return schema
 
 
 def object_schema(properties: Dict[str, Any], required: Iterable[str] = ()) -> Dict[str, Any]:

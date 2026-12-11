@@ -1,6 +1,7 @@
 """Record provider HTTP exchanges to a cassette file, and replay them without network or API keys.
 
-Providers talk to their API through an ``HttpClient`` (``post_json``, ``stream_sse``, ``get_json``).
+Providers talk to their API through an ``HttpClient`` (``post_json``, ``stream_sse``, ``stream_lines``,
+``get_json``).
 :class:`RecordingHttp` wraps the real client and stores every exchange; :class:`ReplayHttp` stands in
 for it and serves the stored responses in order, like the ``FakeHttp`` used by the unit tests.
 
@@ -166,6 +167,20 @@ class RecordingHttp:
                 entry["error"] = _error_entry(exc)
             raise
 
+    def stream_lines(self, url: str, headers: Dict[str, str], body: Dict[str, Any],
+                     cancel: Optional[CancelToken] = None) -> Iterator[str]:
+        entry = self._entry("stream_lines", url, body)
+        lines: List[str] = []
+        entry["lines"] = lines
+        try:
+            for line in self.inner.stream_lines(url, headers, body, cancel):
+                lines.append(line)
+                yield line
+        except BaseException as exc:
+            if not isinstance(exc, GeneratorExit):
+                entry["error"] = _error_entry(exc)
+            raise
+
     def post_json(self, url: str, headers: Dict[str, str], body: Dict[str, Any], cancel: Optional[CancelToken] = None) -> Any:
         entry = self._entry("post_json", url, body)
         try:
@@ -220,6 +235,15 @@ class ReplayHttp:
             if cancel is not None:
                 cancel.raise_if_cancelled()
             yield event, data
+        _raise_error(entry.get("error"))
+
+    def stream_lines(self, url: str, headers: Dict[str, str], body: Dict[str, Any],
+                     cancel: Optional[CancelToken] = None) -> Iterator[str]:
+        entry = self._next("stream_lines", url, body)
+        for line in entry.get("lines") or []:
+            if cancel is not None:
+                cancel.raise_if_cancelled()
+            yield line
         _raise_error(entry.get("error"))
 
     def post_json(self, url: str, headers: Dict[str, str], body: Dict[str, Any], cancel: Optional[CancelToken] = None) -> Any:

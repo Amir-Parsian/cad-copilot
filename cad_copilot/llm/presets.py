@@ -67,8 +67,8 @@ PRESETS: List[Preset] = [
     ),
     Preset("ollama", "Ollama (local)", "openai", "http://localhost:11434/v1", "qwen3:14b", needs_key=False,
            options={"stream_usage": False}, context_window=32768,
-           note="Pick a model with tool-calling support, and set the context window to the server's context "
-                "length (Ollama's num_ctx)."),
+           note="Pick a model with tool-calling support. The context window is sent to Ollama as num_ctx "
+                "(through its native API; the prompt and tools need about 16k tokens)."),
     Preset("lmstudio", "LM Studio (local)", "openai", "http://localhost:1234/v1", "local-model", needs_key=False,
            options={"stream_usage": False}, context_window=32768),
     Preset("groq", "Groq", "openai", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "GROQ_API_KEY",
