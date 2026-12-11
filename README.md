@@ -62,6 +62,9 @@ installing anything else.
   - drawings: dimensioned engineering drawings (TechDraw) on ISO sheets with a filled-in title block,
     views in first- or third-angle projection, overall dimensions, hole callouts and positions,
     section views; exported as PDF, SVG and DXF, also without the GUI ([guide](docs/drawings.md))
+  - manufacturing checks: 3D printing (FDM/SLA overhangs, bridges, thin walls, small holes, build volume,
+    print orientation) and CNC milling, sheet metal and injection moulding (corner radii, undercuts, drill
+    sizes, draft); the web app highlights each issue's faces. See [docs/dfm.md](docs/dfm.md).
   - view: screenshots for vision models (rendered on the server when FreeCAD runs without its GUI)
   - escape hatch: `run_python` (asks for your approval) and `inspect_api` for FreeCAD API lookup
 - **Works with both FreeCAD workflows.** Tools detect Part (CSG) versus PartDesign (Body and feature
@@ -199,6 +202,7 @@ Create a project, add CAD files if you have some, type a request and press **Ent
 - *"Assemble the housing, bearing and shaft: bearing flush in the housing bore, shaft through the
   bearing. Then check for collisions and write a bill of materials to bom.csv."* (see
   [Assemblies](docs/assemblies.md))
+- *"Check the bracket for FDM printing and fix what would fail."* (see [manufacturing checks](docs/dfm.md))
 - *"Export the body as STEP and STL to ~/exports."*
 - *"Import outline.dxf, pad it 3 mm and add the holes."* / *"Export the top face as DXF for laser cutting."*
 - *"Make an A3 drawing with front, top, right and iso views, dimensions and hole callouts, and export

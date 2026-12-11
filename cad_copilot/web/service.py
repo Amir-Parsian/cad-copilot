@@ -59,7 +59,8 @@ WEB_DISABLED_TOOLS = ("manage_document",)
 # Tools the page's command ribbon runs directly for the selection, without the copilot (run_command).
 # Nothing here writes files or runs code.
 COMMAND_TOOLS = ("fillet", "chamfer", "shell", "hole", "extrude", "pocket", "measure", "mass_properties",
-                 "set_material", "set_appearance", "delete_objects")
+                 "set_material", "set_appearance", "delete_objects", "check_printability",
+                 "check_manufacturability")
 # ... and the Properties panel's edits and the feature commands of the ribbon and the design tree
 COMMAND_TOOLS += ("set_property", "suppress_feature", "reorder_feature", "set_tip", "reattach_sketch")
 # toolbar commands that change the model outside an undo step (a colour is kept on the object)

@@ -1,0 +1,49 @@
+/* The results of a printability / manufacturability check, over the 3D view (dfm.js). */
+.dfm-panel {
+  /* docked under the 3D view (in the viewer pane's column), so the highlighted faces stay visible */
+  flex: 0 1 auto; max-height: 52%; overflow: auto; padding: 8px 12px 10px; box-sizing: border-box;
+  background: var(--panel); color: var(--text); border-top: 1px solid var(--border); font-size: 13px;
+}
+.dfm-head { display: flex; align-items: center; gap: 8px; }
+.dfm-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dfm-verdict { padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.dfm-verdict.v-pass { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.dfm-verdict.v-warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.dfm-verdict.v-fail { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.dfm-panel p { margin: 6px 0; }
+.dfm-summary { font-weight: 500; }
+.dfm-stale { padding: 4px 8px; border-radius: 6px; color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.dfm-orient:not(.muted) { padding: 4px 8px; border-radius: 6px; background: var(--accent-soft); }
+.dfm-list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.dfm-row { border: 1px solid var(--border); border-left-width: 3px; border-radius: 6px; }
+.dfm-row.sev-error { border-left-color: var(--danger); }
+.dfm-row.sev-warning { border-left-color: var(--warn); }
+.dfm-row.sev-info { border-left-color: var(--muted); }
+.dfm-row.active { background: var(--sunken); }
+.dfm-issue {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; width: 100%; padding: 6px 8px;
+  border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.dfm-issue:hover { background: var(--sunken); }
+.dfm-issue:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dfm-sev { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em; }
+.dfm-sev.sev-error { color: var(--danger); }
+.dfm-sev.sev-warning { color: var(--warn); }
+.dfm-sev.sev-info { color: var(--muted); }
+.dfm-msg { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.dfm-val { flex-basis: 100%; font-variant-numeric: tabular-nums; }
+.dfm-detail { padding: 0 8px 8px; }
+.dfm-detail p { margin: 0 0 6px; }
+.dfm-fix::before { content: "Fix: "; font-weight: 600; }
+.dfm-checks { margin: 8px 0; }
+.dfm-checks summary { cursor: pointer; color: var(--muted); }
+.dfm-checks ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.dfm-checks li { padding: 2px 0; }
+.dfm-st { display: inline-block; width: 18px; font-weight: 700; text-align: center; }
+.st-pass .dfm-st { color: var(--ok); }
+.st-warn .dfm-st { color: var(--warn); }
+.st-fail .dfm-st { color: var(--danger); }
+.st-skipped .dfm-st { color: var(--muted); }
+.dfm-actions { display: flex; gap: 8px; }
+.dfm-actions:empty { display: none; }
+.dfm-note { margin-bottom: 0; }

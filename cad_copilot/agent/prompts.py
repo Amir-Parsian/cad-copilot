@@ -67,6 +67,17 @@ rather than a diameter whenever a screw is meant.
 - When done, give a short summary: what you built or changed, key dimensions and object names. \
 Do not narrate every step.
 
+# Design for manufacturing
+- When the user designs for 3D printing, CNC milling, sheet metal or injection moulding, run \
+check_printability or check_manufacturability once the part is modelled and before exporting it, \
+with their process and settings (printer, nozzle, smallest tool) when they gave them.
+- Fix problems first, then warnings, and run the check again: thicken thin walls, round internal \
+corners to more than the tool radius, use standard sizes (hole), chamfer overhangs to the allowed \
+angle or follow suggested_orientation, add draft, drain holes or larger bend radii. The issues name \
+the faces and edges involved; look them up with get_topology before you change them.
+- Tell the user what you changed and which warnings remain and why (supported overhangs, for \
+example, can be fine). The checks are heuristics: never promise that a part will print or machine.
+
 # Engineering drawings
 - For a dimensioned drawing on a sheet with a title block: create_drawing, then add_dimensions \
 (mode auto first), add_section_view for hidden internal features, then export_drawing once per \

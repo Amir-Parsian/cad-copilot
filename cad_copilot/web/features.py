@@ -170,6 +170,16 @@ FEATURES: Tuple[Feature, ...] = (
        "Weigh parts from their materials, and find their centre of mass and inertia.",
        "weight weigh heavy density center centre gravity cog moment inertia", "mass_properties",
        "What does the part weigh in aluminium 6061, and where is its centre of mass?"),
+    _f("printability", "Check for 3D printing", "Inspect",
+       "Find overhangs, thin walls, small holes and parts too big for the printer, and a better print orientation.",
+       "3d print printing printable printability fdm sla resin overhang support orientation wall thickness "
+       "bridge slicer dfm", "check_printability",
+       "Check the part for FDM printing and fix what would fail."),
+    _f("machinability", "Check for CNC, sheet metal or moulding", "Inspect",
+       "Find sharp internal corners, deep pockets, odd hole sizes, undercuts, missing draft and tight bends.",
+       "cnc mill milling machining machinable machinability manufacturability dfm undercut corner radius drill "
+       "draft injection molding moulding mould sheet metal bend", "check_manufacturability",
+       "Check the part for 3-axis CNC milling with a 6 mm end mill and fix the problems."),
     # -- view --------------------------------------------------------------------------------------
     _f("appearance", "Colour, transparency and visibility", "View",
        "Colour objects, make them see-through, or hide and show them.",
