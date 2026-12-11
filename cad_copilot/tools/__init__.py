@@ -7,6 +7,8 @@ from .registry import Tool, ToolContext, ToolError, ToolOutput, ToolRegistry
 _MODULES = (
     "document_tools",
     "sketch_tools",
+    "sketch_edit_tools",
+    "feature_tools",
     "modeling_tools",
     "hole_tools",
     "inspect_tools",

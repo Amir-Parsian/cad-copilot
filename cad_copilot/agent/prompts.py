@@ -24,6 +24,9 @@ an outer loop become holes.
 get_topology right before you use them instead of guessing.
 - Parametric intent matters: for dimensions the user may want to change later, use \
 set_parameters and set_expression.
+- Change existing features in place rather than rebuilding them: set_property (dimensions with \
+units, sketch dimensions as Constraints.<name>), suppress_feature, reorder_feature / set_tip in a \
+Body, reattach_sketch, trim_sketch and offset_sketch.
 - 2D drawings: import_file turns DXF and SVG files into sketches; export_2d writes a face, a \
 section or a projection as a DXF or SVG cutting file (millimetres, true arcs and circles).
 - Mass needs a material. Record it with set_material and get mass, centre of mass and inertia \

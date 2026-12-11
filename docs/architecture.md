@@ -400,6 +400,15 @@ is the same page the web app serves, so there is one UI to maintain.
   names are checked before FreeCAD is asked. The page asks when the pick changes and again after every
   mesh refetch (after the viewer has dropped picks whose object changed), and keeps the last answer
   while a new one is on its way.
+- **Editing properties.** Rows the user can change carry `prop` (a `set_property` path such as `Length`,
+  `Placement`, `Constraints.width`) and `edit` (`kind`, the editor's starting text, enumeration
+  `options`, the bound `expression`); sketches add a *Dimensions* section. `tools/values.py` parses the
+  text (units, vectors, placements, `=expression`) without FreeCAD and `tools/property_edit.py` applies it:
+  read-only properties (editor mode or status) are refused with the reason, a plain value removes the
+  expressions on that path, above and below it. `static/propedit.js` draws the editors and the design
+  tree's feature buttons and sends each edit as a ribbon command (`set_property`, `suppress_feature`,
+  `reorder_feature`, `set_tip`, `reattach_sketch` are in `COMMAND_TOOLS`), so it gets the same undo step,
+  rollback, save and note for the copilot. See [editing.md](editing.md).
 - **Search (Ctrl+K).** `static/search.js` is a command palette: a modal `<dialog>` with a combobox
   and a listbox (`aria-activedescendant`), and the matching. Text is folded (case, accents,
   separators) to one UTF-16 unit per code point, so match positions are positions in the shown text.

@@ -33,6 +33,11 @@
     showall: '<path d="M1.5 8S3.9 3.6 8 3.6 14.5 8 14.5 8 12.1 12.4 8 12.4 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>',
     ask: '<path d="M2 3.6c0-.9.7-1.6 1.6-1.6h8.8c.9 0 1.6.7 1.6 1.6v5.8c0 .9-.7 1.6-1.6 1.6H7.2L4.2 14v-3h-.6c-.9 0-1.6-.7-1.6-1.6z"/><path d="M5.4 6.5h5.2"/>',
     selection: '<path d="M3 2.2l9.6 5.2-4.1 1.1 2.6 4.6-1.6.9-2.6-4.6L3.6 12.4z"/>',
+    suppress: '<circle cx="8" cy="8" r="5.8"/><path d="M3.9 12.1 12.1 3.9"/>',
+    unsuppress: '<circle cx="8" cy="8" r="5.8"/><path d="M5.4 8.2 7.2 10l3.5-3.8"/>',
+    reorder: '<path d="M5 13.5V2.5M2.6 4.9 5 2.5l2.4 2.4M11 2.5v11M8.6 11.1l2.4 2.4 2.4-2.4"/>',
+    tip: '<path d="M2.5 4h7M2.5 8h7M2.5 12h4"/><path d="M11.5 9.5v4M9.5 11.5l2 2 2-2" /><circle cx="11.5" cy="5" r="1.6"/>',
+    attach: '<path d="M1.8 11.5 8 14.4l6.2-2.9L8 8.6z"/><path d="M5 2.2h6v4.2H5z"/><path d="M8 6.4v2.2"/>',
   };
   const COLOURS = [
     ["Red", [0.84, 0.24, 0.22]], ["Orange", [0.93, 0.55, 0.18]], ["Yellow", [0.95, 0.8, 0.25]],
@@ -241,6 +246,9 @@
       ] });
     }
 
+    const history = featureGroup(a);  // suppress, move, tip, re-attach (cad_copilot/tools/feature_tools.py)
+    if (history) out.push(history);
+
     // the parts the selection belongs to
     const labels = objs.map((o) => o.label);
     const partNames = objs.map((o) => o.name);
@@ -308,6 +316,106 @@
         title: "Ask the copilot to do something with the selection (it is sent with your message)" },
     ] });
     return out;
+  }
+
+  /** A feature of a Body or a sketch: suppress it, move it in the history, make it the tip, re-attach it. */
+  function featureGroup(a) {
+    const r = st.remembered;
+    // a sketch with a face picked elsewhere: re-attach the sketch to that face
+    let sketchItem = null;
+    let faceRef = null;
+    if (a.whole && a.one) sketchItem = a.objects[0].sketch ? a.objects[0] : null;
+    else if (a.items.length === 2) {
+      const i = a.items.findIndex((it, k) => !it.elements.length && a.objects[k].sketch);
+      const other = a.items[1 - i];
+      if (i >= 0 && other && other.elements.length === 1 && other.elements[0].startsWith("Face")) {
+        sketchItem = a.objects[i];
+        faceRef = { object: other.object, face: other.elements[0], label: a.objects[1 - i].label };
+      }
+    }
+    const obj = a.whole && a.one ? a.objects[0] : null;
+    const node = obj ? host.treeNode(obj.name) : null;
+    const type = obj ? obj.type : "";
+    const pdFeature = !!obj && type.startsWith("PartDesign::") && type !== "PartDesign::Body";
+    const path = obj ? host.treePath(obj.name) : [];
+    const body = [...path].reverse().find((n) => n.type === "PartDesign::Body") || null;
+    if (!pdFeature && !(obj && obj.sketch && body) && !sketchItem) return null;
+    const commands = [];
+    if (pdFeature) {
+      const suppressed = !!(node && node.suppressed);
+      commands.push({ id: "suppress", tool: "suppress_feature", label: suppressed ? "Unsuppress" : "Suppress",
+        icon: suppressed ? "unsuppress" : "suppress", why: null,
+        title: suppressed ? `Bring ${obj.label} back into the model` : `Leave ${obj.label} out of the model without deleting it`,
+        run: () => runSimple("suppress", "suppress_feature", { features: [obj.name], suppress: !suppressed },
+          suppressed ? `${obj.label} is back in the model.` : `${obj.label} is suppressed.`) });
+    }
+    if (obj && body) {
+      const siblings = (body.children || []).map((c) => c.name).filter((n) => n !== obj.name);
+      const options = siblings.map((n) => [n, (host.treeNode(n) || { label: n }).label]);
+      const mv = r.move || {};
+      commands.push({ id: "move", tool: "reorder_feature", label: "Move", icon: "reorder",
+        why: siblings.length ? null : `${obj.label} is the only feature of ${body.label}`,
+        title: `Move ${obj.label} earlier or later in ${body.label}'s history (its sketch goes with it)`,
+        form: { title: "Move in the history", subtitle: obj.label, fields: [
+          { name: "where", label: "Place it", type: "select", value: mv.where || "before",
+            options: [["before", "Before"], ["after", "After"]] },
+          { name: "target", label: "Feature", type: "select", remember: false,
+            value: options.length ? options[0][0] : "", options }],
+        note: "Features cannot move before what they are built on.",
+        args: (v) => ({ feature: obj.name, [v.where]: v.target }),
+        done: () => host.toast(`${obj.label} moved.`, "ok") } });
+      if (pdFeature) {
+        const tip = body.tip === obj.name;
+        commands.push({ id: "tip", tool: "set_tip", label: "Set tip", icon: "tip",
+          why: tip ? `${obj.label} is already the tip` : null,
+          title: `End ${body.label}'s model at ${obj.label} (later features are kept but not applied)`,
+          run: () => runSimple("tip", "set_tip", { feature: obj.name }, `${obj.label} is the tip of ${body.label}.`) });
+      }
+    }
+    if (sketchItem) {
+      const ra = r.reattach || {};
+      commands.push({ id: "reattach", tool: "reattach_sketch", label: "Re-attach", icon: "attach", why: null,
+        closeOnChange: true,
+        title: faceRef ? `Attach ${sketchItem.label} to ${faceRef.face} of ${faceRef.label}`
+          : `Attach ${sketchItem.label} to another face or plane (pick a face with it to use that face)`,
+        form: { title: "Re-attach sketch", subtitle: sketchItem.label, fields: [
+          { name: "support", label: "Support", type: "text", remember: false,
+            value: faceRef ? faceRef.object : "XY", list: ["XY", "XZ", "YZ"],
+            placeholder: "an object, or XY, XZ, YZ", required: "Name the support (an object, or XY, XZ or YZ)" },
+          { name: "face", label: "Face", type: "text", remember: false, value: faceRef ? faceRef.face : "",
+            placeholder: "for example Face6 (empty for a plane)" },
+          { name: "map_mode", label: "Mode", type: "select", value: ra.map_mode || "auto", options: [
+            ["auto", "Automatic"], ["FlatFace", "On the face"], ["ObjectXY", "Object's XY"], ["ObjectXZ", "Object's XZ"],
+            ["ObjectYZ", "Object's YZ"], ["Translate", "Translate only"], ["Deactivated", "Detach here"]] },
+          { name: "offset", label: "Offset", type: "point", value: [0, 0, 0], remember: false,
+            note: "Along the new plane's x and y, and its normal (mm)." },
+          { name: "rotation", label: "Rotation", type: "number", unit: "°", value: 0, remember: false },
+          { name: "reversed", label: "Flip to the other side", type: "check", value: false, remember: false }],
+        args: (v) => {
+          const x = { sketch: sketchItem.name, map_mode: v.map_mode, offset: v.offset, rotation_deg: v.rotation,
+            reversed: v.reversed };
+          if (v.map_mode !== "Deactivated") x.support = v.support;
+          if (v.face) x.face = v.face;
+          return x;
+        },
+        done: (res) => host.toast(res.result.support ? `${sketchItem.label} is attached to ${res.result.support}.`
+          : `${sketchItem.label} is detached.`, "ok") } });
+    }
+    return commands.length ? { name: "Feature", commands } : null;
+  }
+
+  async function runSimple(id, tool, args, ok) {
+    st.running = id;
+    render();
+    try {
+      await exec(tool, args);
+      host.toast(ok, "ok");
+    } catch (err) {
+      host.toast(err.message, "error", 9000);
+    } finally {
+      st.running = null;
+      render();
+    }
   }
 
   /** Requests about the selection, for the "Ask copilot" menu; they fill the message box. */
