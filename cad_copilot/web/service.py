@@ -40,10 +40,12 @@ from ..config import Settings, load_settings
 from ..llm import attachments as llm_attachments
 from ..llm.http import CancelToken
 from . import consent_api
-from ..llm.types import DocumentBlock, ImageBlock, Message, TextBlock, ToolCall, ToolResult
+from . import project_lock
+from ..llm.types import DocumentBlock, ImageBlock, Message, TextBlock, ToolResult
+from ..scene.ribbon import COMMAND_TOOLS, NO_UNDO_COMMANDS, CommandError, describe_command, execute_command, prepare_command
 from ..tools import standards
 from ..tools.materials import MATERIALS
-from ..tools.registry import ToolError, ToolOutput, truncate
+from ..tools.registry import ToolError, truncate
 from .attachments import AttachmentStore, block_meta
 from .conversations import ConversationArchive, user_texts
 from .conversation import (IMAGE_REF, changed_model, clean_notices, image_ref, make_notice, notices_before,
@@ -56,15 +58,9 @@ from .store import MODEL_FILE, MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project
 # One project is one document, which the server opens and saves itself.
 WEB_DISABLED_TOOLS = ("manage_document",)
 
-# Tools the page's command ribbon runs directly for the selection, without the copilot (run_command).
-# Nothing here writes files or runs code.
-COMMAND_TOOLS = ("fillet", "chamfer", "shell", "hole", "extrude", "pocket", "measure", "mass_properties",
-                 "set_material", "set_appearance", "delete_objects", "check_printability",
-                 "check_manufacturability")
-# ... and the Properties panel's edits and the feature commands of the ribbon and the design tree
-COMMAND_TOOLS += ("set_property", "suppress_feature", "reorder_feature", "set_tip", "reattach_sketch")
-# toolbar commands that change the model outside an undo step (a colour is kept on the object)
-NO_UNDO_COMMANDS = ("set_appearance",)
+# The page's command ribbon runs COMMAND_TOOLS directly for the selection, without the copilot
+# (run_command); they are shared with the FreeCAD add-on's ribbon in scene/ribbon.py.
+_REEXPORTED = (NO_UNDO_COMMANDS, describe_command)  # importable from here too, as before
 COMMANDS_PREFIX = "Changes the user made with the toolbar since your last turn: "
 HISTORY_PREFIX = "Changes to the model's version history since your last turn: "
 THUMBNAIL_SIZE = (192, 144)
@@ -655,6 +651,10 @@ class ProjectService:
             opened = fresh = False
             if rt.doc_name is None or not self.backend.is_open(rt.doc_name):
                 project = self.store.get(rt.pid)
+                try:  # not while FreeCAD (the add-on) has the project open: both would save the model
+                    project_lock.acquire(self.store.project_dir(rt.pid), "desktop" if self.desktop else "web")
+                except project_lock.ProjectLocked as exc:
+                    raise StoreError(str(exc), 423)
                 fresh = not os.path.exists(self.store.model_path(rt.pid))
                 rt.doc_name = self.backend.open_document(self.store.model_path(rt.pid), project.name)
                 opened = True
@@ -681,6 +681,11 @@ class ProjectService:
         for rt in runtimes:
             if rt.busy:
                 rt.turn.cancel.cancel()
+            if rt.doc_name is not None:
+                try:
+                    project_lock.release(self.store.project_dir(rt.pid))
+                except Exception:  # e.g. the project was deleted
+                    pass
 
     def any_busy(self) -> bool:
         """True while a turn is running (or still saving) in any project."""
@@ -1001,40 +1006,26 @@ class ProjectService:
         as after a turn, and the copilot hears of it at the start of its next turn.
 
         Returns {tool, changed, result}; a tool error is a 422 with the tool's message."""
-        name = str(tool or "")
-        if name not in COMMAND_TOOLS:
-            raise StoreError("%r is not a toolbar command" % name[:80])
-        if args is None:
-            args = {}
-        if not isinstance(args, dict):
-            raise StoreError("args must be an object")
-        registry = self._command_registry()
-        t = registry.get(name)
-        if t is None:
-            raise StoreError("the %s command is not available" % name, 404)
         try:
-            checked = registry.prepare(ToolCall("command", name, args))
-        except ToolError as exc:
-            raise StoreError(str(exc))
-        changes = t.mutates or name in NO_UNDO_COMMANDS
+            t, checked = prepare_command(self._command_registry(), tool, args)
+        except CommandError as exc:
+            raise StoreError(str(exc), exc.status)
         rt = self._rt(pid)
         with rt.lock:
             if rt.busy:
                 raise _busy_error()
 
             def job() -> Any:
-                result = rt.ctx.run_command(t, checked)
-                if changes:
+                changed, result, note = execute_command(rt.ctx, t, checked)
+                if changed:
                     self.backend.save()
-                    data = result.data if isinstance(result, ToolOutput) else result
-                    note = describe_command(name, checked, data)
                     rt.commands.append(note)
                     del rt.commands[:-MAX_COMMAND_LOG]
                     self._record_version(rt, "command", note, note=note)
-                return result
+                return changed, result
 
             try:
-                result = self.in_project(rt, job)
+                changes, result = self.in_project(rt, job)
             except StoreError:
                 raise
             except ToolError as exc:
@@ -1043,9 +1034,7 @@ class ProjectService:
                 raise StoreError("%s: %s" % (type(exc).__name__, exc), 422)
         if changes:
             self.store.update(pid, lambda p: None)  # bumps 'updated'
-        if isinstance(result, ToolOutput):
-            result = result.data
-        return {"tool": name, "changed": changes, "result": json.loads(json.dumps(result, default=str))}
+        return {"tool": t.name, "changed": changes, "result": result}
 
     # ------------------------------------------------------------------
     # chat
@@ -1799,27 +1788,6 @@ def format_selection(selection: List[Dict[str, Any]]) -> str:
         elements = item.get("elements") or []
         parts.append(name + (": " + ", ".join(elements) if elements else ""))
     return "; ".join(parts)
-
-
-def describe_command(tool: str, args: Dict[str, Any], result: Any) -> str:
-    """A toolbar command for the copilot's context, like 'fillet(object=Box, edges=["Edge1"], radius=2) ->
-    created Fillet'. Arguments left at false or unset are left out."""
-    parts = []
-    for key, value in args.items():
-        if value is None or value is False or value == []:
-            continue
-        shown = json.dumps(value, ensure_ascii=False, separators=(", ", ":")) if isinstance(value, list) else value
-        parts.append("%s=%s" % (key, shown))
-    text = "%s(%s)" % (tool, ", ".join(parts))
-    if isinstance(result, dict):
-        created = result.get("created")
-        if isinstance(created, dict):
-            created = created.get("name")
-        if created and isinstance(created, str):
-            text += " -> created %s" % created
-        elif result.get("deleted"):
-            text += " -> deleted %s" % ", ".join(str(n) for n in result["deleted"])
-    return " ".join(clean_text(text, 400).split())
 
 
 _SELECTED = re.compile(r'^(?P<object>[^\s":;]+)(?: "(?P<label>[^"]*)")?(?:: (?P<elements>.*))?$')

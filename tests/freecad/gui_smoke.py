@@ -7,8 +7,10 @@ Run inside the FreeCAD GUI (CI uses Xvfb):
 It exercises the worker thread, the main-thread tool executor, a GUI-only tool
 (capture_view), transcript rendering and the undo-turn action, then a second turn
 that makes a TechDraw drawing and exports it as PDF and SVG through TechDrawGui.
-Finally an MCP client drives the same FreeCAD window through the MCP listener and
-the --connect relay.
+Then an MCP client drives the same FreeCAD window through the MCP listener and
+the --connect relay. Finally the panel's projects, command ribbon, Properties
+section and search run against FreeCAD's own selection (parity with the desktop
+app); SMOKE_PHASE=parity runs only that part.
 It writes SMOKE_OUT/result.json and screenshots and exits FreeCAD with status 0/1.
 """
 
@@ -26,12 +28,13 @@ OUT = os.path.abspath(os.environ.get("SMOKE_OUT") or "smoke")
 os.makedirs(OUT, exist_ok=True)
 os.environ.setdefault("CAD_COPILOT_CONFIG", os.path.join(tempfile.mkdtemp(), "config.json"))
 os.environ.setdefault("CAD_COPILOT_MCP_CONNECTION", os.path.join(OUT, "mcp.json"))
+os.environ.setdefault("CAD_COPILOT_DATA", os.path.join(tempfile.mkdtemp(), "projects"))  # the desktop app's projects
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import FreeCAD as App  # noqa: E402
 import FreeCADGui as Gui  # noqa: E402
-from PySide import QtCore  # noqa: E402
+from PySide import QtCore, QtWidgets  # noqa: E402
 
 state = {"started": time.time(), "checks": {}, "phase": "start"}
 script = []  # the scripted model's replies, consumed in order
@@ -104,6 +107,9 @@ def start():
         panel.agent = Agent(Scripted(), build_registry(), ctx, "system", AgentSettings(),
                             executor=panel.executor, approver=panel._approve,
                             context_builder=lambda: document_context(ctx))
+        if os.environ.get("SMOKE_PHASE") == "parity":
+            parity_start(panel)
+            return
         panel.input.setPlainText("Make a 20 mm diameter shaft, 30 mm long, and show me")
         panel.send()
         check("worker_started", panel.busy)
@@ -329,7 +335,342 @@ def mcp_verify(doc, box, replies):
     check("mcp_selection", box.Name in selection, selection)
     listener().stop()
     check("mcp_stopped", not listener().running)
-    finish(True)
+    from cad_copilot.gui.panel import get_dock
+
+    parity_start(get_dock().widget())
+
+
+# ----------------------------------------------------------------------
+# parity with the desktop app: the ribbon, Properties, search and projects in the panel
+# ----------------------------------------------------------------------
+
+def later(fn, ms=250):
+    """Run ``fn`` after Qt had time to handle events (selection observers, timers, repaints)."""
+    def run():
+        try:
+            fn()
+        except Exception:
+            finish(False, traceback.format_exc())
+
+    QtCore.QTimer.singleShot(ms, run)
+
+
+def wait_for(cond, then, what, timeout=60, detail=None):
+    deadline = time.time() + timeout
+
+    def step():
+        try:
+            if cond():
+                then()
+            elif time.time() > deadline:
+                finish(False, "timed out waiting for %s: %s" % (what, detail() if detail else ""))
+            else:
+                QtCore.QTimer.singleShot(100, step)
+        except Exception:
+            finish(False, traceback.format_exc())
+
+    step()
+
+
+def shoot(widget, name):
+    widget.grab().save(os.path.join(OUT, name))
+
+
+def select(doc, obj, *subs, **kw):
+    Gui.Selection.clearSelection()
+    if not subs:
+        Gui.Selection.addSelection(doc.Name, obj)
+    for sub in subs:
+        point = kw.get("point")
+        if point:
+            Gui.Selection.addSelection(doc.Name, obj, sub, *point)
+        else:
+            Gui.Selection.addSelection(doc.Name, obj, sub)
+
+
+def parity_start(panel):
+    state["phase"] = "parity"
+    ws = panel.workspace
+    check("parity_workspace", ws is not None, [e for e in panel.entries if e["kind"] == "error"])
+    lay = panel.layout()
+    check("parity_layout", [lay.indexOf(w) for w in (ws.project_bar, ws.ribbon, ws.properties)] == [1, 2, 3]
+          and lay.indexOf(panel.view) == 4, [lay.indexOf(w) for w in (ws.project_bar, ws.ribbon, ws.properties)])
+    dock = panel.parent()
+    dock.resize(460, dock.height())
+    doc = App.newDocument("Parity")
+    App.setActiveDocument(doc.Name)
+    box = doc.addObject("Part::Box", "Box")
+    box.Length, box.Width, box.Height = 40, 30, 20
+    box.Label = "Block"
+    doc.recompute()
+    Gui.SendMsgToActiveView("ViewFit")
+    ws.properties.header.setChecked(True)
+    select(doc, "Box", "Edge1", "Edge3")
+    later(lambda: parity_edges(panel, ws, doc))
+
+
+def parity_edges(panel, ws, doc):
+    rb = ws.ribbon
+    check("ribbon_edges", rb.analysis.only_edges and "fillet" in rb.buttons and rb.buttons["fillet"].isEnabled(),
+          (rb.analysis, list(rb.buttons)))
+    check("ribbon_summary", "Block · 2 edges" in rb.context.text(), rb.context.text())
+    check("ribbon_hole_hidden", "hole" not in rb.buttons, list(rb.buttons))
+    shoot(panel, "parity_panel_edges.png")
+    rb.buttons["fillet"].click()  # opens the parameters (not modal: the selection may still change)
+    dlg = rb.dialog
+    check("fillet_dialog", dlg is not None and dlg.isVisible() and "2 edges of Block" in dlg.subtitle.text(),
+          dlg and dlg.subtitle.text())
+    spin = dlg.findChildren(QtWidgets.QDoubleSpinBox)[0]
+    spin.setValue(0)
+    dlg.apply()
+    check("fillet_checks_value", dlg.isVisible() and dlg.error.text() == "Enter a positive number for radius.",
+          dlg.error.text())
+    spin.setValue(3)
+    shoot(dlg, "parity_fillet_dialog.png")
+    undo_before = list(doc.UndoNames)
+    dlg.apply()
+    fillet = [o for o in doc.Objects if o.TypeId == "Part::Fillet"]
+    check("fillet_made", len(fillet) == 1 and fillet[0].Shape.isValid(), fillet)
+    check("fillet_one_undo_step", list(doc.UndoNames)[:1] == ["Copilot: fillet"]
+          and len(doc.UndoNames) == len(undo_before) + 1, doc.UndoNames)
+    check("fillet_message", "Fillet added" in panel.status.text(), panel.status.text())
+    check("fillet_told_copilot", ws.projects.commands and ws.projects.commands[-1].startswith("fillet(object=Box"),
+          ws.projects.commands)
+    check("fillet_remembered", ws.ribbon.remembered.get("fillet") == {"radius": 3.0}, ws.ribbon.remembered)
+    doc.undo()
+    doc.recompute()
+    check("fillet_undone", not [o for o in doc.Objects if o.TypeId == "Part::Fillet"], doc.Objects)
+    select(doc, "Box", "Face6", point=(10.0, 10.0, 20.0))
+    later(lambda: parity_face(panel, ws, doc))
+
+
+def parity_face(panel, ws, doc):
+    rb = ws.ribbon
+    check("ribbon_face", rb.analysis.only_faces and rb.buttons["hole"].isEnabled() and rb.buttons["shell"].isEnabled(),
+          (rb.analysis, {k: b.isEnabled() for k, b in rb.buttons.items()}))
+    rb.buttons["hole"].click()
+    dlg = rb.dialog
+    values = dlg.values()
+    check("hole_at_pick", values["position"] == [10.0, 10.0, 20.0] and values["kind"] == "clearance", values)
+    size = [w for w in dlg.findChildren(QtWidgets.QComboBox) if w.findData("M8") >= 0][0]
+    size.setCurrentIndex(size.findData("M8"))
+    shoot(dlg, "parity_hole_dialog.png")
+    dlg.apply()
+    check("hole_made", doc.Box.Shape.Volume > 0 and any("Hole" in o.Label or "hole" in o.Name.lower()
+                                                         for o in doc.Objects), [o.Name for o in doc.Objects])
+    holed = [o for o in doc.Objects if o.Shape.Volume < 40 * 30 * 20 - 100 and o.Visibility]
+    check("hole_cut", holed, [(o.Name, o.Shape.Volume) for o in doc.Objects])
+    # Properties of the selected face
+    check("properties_open", ws.properties.expanded and ws.properties.tree.isVisible())
+    select(doc, "Box", "Face6")
+    later(lambda: parity_properties(panel, ws, doc))
+
+
+def _tree_text(tree):
+    out = []
+    for i in range(tree.topLevelItemCount()):
+        top = tree.topLevelItem(i)
+        out.append(top.text(0) + " | " + top.text(1))
+        for j in range(top.childCount()):
+            out.append("  %s | %s" % (top.child(j).text(0), top.child(j).text(1)))
+    return "\n".join(out)
+
+
+def parity_properties(panel, ws, doc):
+    text = _tree_text(ws.properties.tree)
+    state["properties_face"] = text
+    check("properties_face", "Face 6" in text and "Area | 1200 mm²" in text and "Plane" in text, text)
+    check("properties_title", "Block · Face6" in ws.properties.header.text(), ws.properties.header.text())
+    shoot(panel, "parity_panel_face.png")
+    select(doc, "Box")
+    later(lambda: parity_part(panel, ws, doc))
+
+
+def parity_part(panel, ws, doc):
+    rb = ws.ribbon
+    text = _tree_text(ws.properties.tree)
+    check("properties_object", "Length | 40 mm" in text and "Volume" in text, text)
+    check("ribbon_part", rb.analysis.whole and rb.buttons["material"].isEnabled() and "fillet" not in rb.buttons,
+          list(rb.buttons))
+    message = rb.run_form("material", {"material": "Aluminium 6061-T6"})
+    check("material_set", "Aluminium 6061-T6" in message and " g." in message, message)
+    from cad_copilot.scene.ribbon import find_command
+
+    mass = rb._result(find_command(rb.groups, "mass"))
+    rows = dict(mass.rows)
+    check("mass_rows", rows.get("Material", "").startswith("Aluminium 6061-T6") and rows.get("Mass", "").endswith("g"),
+          mass.rows)
+    shoot(mass, "parity_mass.png")
+    mass.close()
+    # delete asks first and offers to delete what uses the object too
+    cyl = doc.addObject("Part::Cylinder", "Pin")
+    cut = doc.addObject("Part::Cut", "Cut")
+    cut.Base, cut.Tool = doc.Box, cyl
+    doc.recompute()
+    select(doc, "Pin")
+    later(lambda: parity_delete(panel, ws, doc))
+
+
+def parity_delete(panel, ws, doc):
+    asked = []
+    message = ws.ribbon.delete(confirm=lambda text: asked.append(text) or True)
+    check("delete_with_dependents", len(asked) == 2 and "is used by" in asked[1] and doc.getObject("Pin") is None
+          and doc.getObject("Cut") is None, (asked, message))
+    doc.undo()
+    doc.recompute()
+    check("delete_undone", doc.getObject("Pin") is not None and doc.getObject("Cut") is not None, doc.Objects)
+    for name in ("Cut", "Pin"):
+        doc.removeObject(name)
+    doc.Box.Visibility = True
+    doc.recompute()
+    select(doc, "Box", "Edge2")
+    later(lambda: parity_search(panel, ws, doc))
+
+
+def parity_search(panel, ws, doc):
+    # Ctrl+K opens the search from the panel and from the 3D view
+    try:
+        from PySide6.QtTest import QTest
+    except ImportError:  # Qt5 builds
+        from PySide2.QtTest import QTest
+    seen = []
+
+    def close_search():
+        dlg = ws.search_dialog
+        seen.append(dlg is not None and dlg.isVisible())
+        if dlg is not None:
+            dlg.reject()
+
+    def press(targets):
+        if not targets:
+            check("search_shortcut", seen == [True, True], seen)
+            parity_search_dialog(panel, ws, doc)
+            return
+        mw = Gui.getMainWindow()
+        mw.activateWindow()  # (Xvfb has no window manager to give the focus back after a dialog)
+        if hasattr(QtWidgets.QApplication, "setActiveWindow"):
+            QtWidgets.QApplication.setActiveWindow(mw)
+        targets[0].setFocus()
+        QtCore.QTimer.singleShot(400, close_search)
+        QTest.keyClick(QtWidgets.QApplication.focusWidget() or targets[0], QtCore.Qt.Key_K, QtCore.Qt.ControlModifier)
+        later(lambda: press(targets[1:]), 400)
+
+    press([Gui.ActiveDocument.ActiveView.graphicsView(), panel.input])
+
+
+def parity_search_dialog(panel, ws, doc):
+    from cad_copilot.gui.search import SearchDialog, search_items
+
+    dlg = SearchDialog(lambda: search_items(ws), Gui.getMainWindow())
+    dlg.show()
+    dlg.input.setText("filet")
+    titles = [r["title"] for r in dlg.rows if r is not None and not r.get("always")]
+    check("search_typo", "Fillet" in titles and "Fillet (round edges)" in titles, titles)
+    shoot(dlg, "parity_search.png")
+    dlg.input.setText("Block")
+    found = [r for r in dlg.rows if r is not None and r["id"].startswith("object:")]
+    check("search_objects", found and found[0]["title"] == "Block", [r and r["id"] for r in dlg.rows])
+    dlg.input.setText("chamfre")
+    row = next(i for i, r in enumerate(dlg.rows) if r is not None and r["id"] == "feature:chamfer")
+    dlg.list.setCurrentRow(row)
+    dlg.choose()
+    check("search_writes_request", panel.input.toPlainText() == "Chamfer the top edges by 1 mm.",
+          panel.input.toPlainText())
+    panel.input.clear()
+    later(lambda: parity_projects(panel, ws, doc))
+
+
+def parity_projects(panel, ws, doc):
+    from cad_copilot.llm.types import ToolCall
+    from cad_copilot.web import project_lock
+
+    state["phase"] = "projects"
+    session = ws.projects
+    check("projects_folder", session.folder == os.environ["CAD_COPILOT_DATA"], session.folder)
+    panel.new_chat()
+    panel._add_entry("user", text="earlier question")
+    project = session.create_from_active("Bracket", "A test bracket")
+    folder = session.project_dir(project.id)
+    model = session.store.model_path(project.id)
+    check("project_created", os.path.isfile(model) and doc.FileName == model and session.key == project.id, doc.FileName)
+    lock = project_lock.read(folder)
+    check("project_locked", lock and lock["app"] == "freecad" and lock["pid"] == os.getpid(), lock)
+    check("project_bar", "Bracket" in ws.project_bar.label.text(), ws.project_bar.label.text())
+    script[:] = [[ToolCall("p1", "create_primitive", {"kind": "sphere", "radius": 5, "label": "Ball"})],
+                  "Added a ball to the bracket."]
+    panel.input.setPlainText("Add a 10 mm ball")
+    mtime = os.path.getmtime(model)
+    panel.send()
+    wait_for(lambda: not panel.busy and os.path.isfile(session.store.conversation_path(project.id))
+             and "Added a ball" in open(session.store.conversation_path(project.id)).read(),
+             lambda: parity_saved(panel, ws, doc, project, mtime), "the project to be saved after the turn",
+             detail=lambda: (panel.busy, session.key, panel.entries[-4:]))
+
+
+def parity_saved(panel, ws, doc, project, mtime):
+    from cad_copilot.agent.session import messages_from_json
+
+    session = ws.projects
+    model = session.store.model_path(project.id)
+    check("project_model_saved", os.path.getmtime(model) > mtime and not doc.isTouched(), os.path.getmtime(model))
+    messages = messages_from_json(session.store.load_conversation(project.id))
+    check("project_conversation", any(m.text == "Added a ball to the bracket." for m in messages), len(messages))
+    shoot(panel, "parity_panel_project.png")
+    # another document shows the other conversation; coming back shows the project's again
+    other = App.getDocument("Smoke")
+    session._activate(other)
+    wait_for(lambda: session.key == "", lambda: parity_switched(panel, ws, doc, project, other),
+             "the conversation to follow the active document")
+
+
+def parity_switched(panel, ws, doc, project, other):
+    session = ws.projects
+    check("other_conversation", not any("Add a 10 mm ball" == e.get("text") for e in panel.entries)
+          and not panel.agent.messages, [e.get("text") for e in panel.entries])
+    session._activate(doc)
+    wait_for(lambda: session.key == project.id, lambda: parity_back(panel, ws, doc, project),
+             "the project's conversation to come back")
+
+
+def parity_back(panel, ws, doc, project):
+    session = ws.projects
+    check("project_conversation_back", any("Add a 10 mm ball" == e.get("text") for e in panel.entries)
+          and any(m.text == "Added a ball to the bracket." for m in panel.agent.messages),
+          [e.get("text") for e in panel.entries])
+    check("mdi_follows", Gui.ActiveDocument is not None and Gui.ActiveDocument.Document.Name == doc.Name,
+          Gui.ActiveDocument and Gui.ActiveDocument.Document.Name)
+    # closing the document gives the project back; opening it again brings its conversation
+    App.closeDocument(doc.Name)
+    wait_for(lambda: not session.bound, lambda: parity_reopen(panel, ws, project), "the project to be closed")
+
+
+def parity_reopen(panel, ws, project):
+    from cad_copilot.web import project_lock
+
+    session = ws.projects
+    folder = session.project_dir(project.id)
+    check("project_unlocked", project_lock.read(folder) is None, project_lock.read(folder))
+    doc = session.open_project(project.id)
+    check("project_reopened", doc is not None and doc.getObjectsByLabel("Ball") and session.key == project.id
+          and any(e.get("text") == "Add a 10 mm ball" for e in panel.entries), doc and doc.Objects)
+    check("project_relocked", project_lock.read(folder)["pid"] == os.getpid())
+    # a project the desktop app has open: warned, not opened unless the user insists
+    other = session.store.create("Desktop part")
+    with open(project_lock.lock_path(session.project_dir(other.id)), "w") as fh:
+        json.dump({"pid": os.getppid(), "host": __import__("socket").gethostname(), "app": "desktop",
+                   "since": time.time()}, fh)
+    asked = []
+    opened = session.open_project(other.id, confirm=lambda m: asked.append(m) or False)
+    check("desktop_lock_warns", opened is None and asked and "desktop app" in asked[0]
+          and session.document_of(other.id) is None, asked)
+    later(lambda: parity_done(panel, ws), 600)
+
+
+def parity_done(panel, ws):
+    ws.properties.header.setChecked(True)
+    select(App.ActiveDocument, App.ActiveDocument.getObjectsByLabel("Ball")[0].Name)
+    later(lambda: (shoot(Gui.getMainWindow(), "parity_window.png"), shoot(panel, "parity_panel.png"),
+                   finish(True)), 400)
 
 
 QtCore.QTimer.singleShot(180000, lambda: finish(False, "global timeout in phase %s" % state["phase"]))

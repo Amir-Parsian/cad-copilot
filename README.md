@@ -491,6 +491,25 @@ Markdown, saves and loads conversations as JSON and compacts the conversation. T
 settings in `<FreeCAD user data>/cad_copilot/config.json`; the desktop app copies them on its first
 start and keeps its own from then on.
 
+The panel also has the desktop app's main helpers:
+
+- **Projects.** The line at the top of the panel shows the project of the active document. Use
+  **Projects → Open a project…** to open one of the desktop app's projects (its `model.FCStd` and its
+  conversation), or **New project from this document…** to save the active document as a new
+  project. Each project has its own conversation, and the add-on saves the model and the
+  conversation after every copilot turn (the model also after every ribbon command). A project that is open in the desktop
+  app is locked: the add-on warns you before opening it, and the desktop app refuses to open a
+  project the add-on has open.
+- **Ribbon.** A row of buttons for what you have selected in FreeCAD's 3D view or tree: Fillet and
+  Chamfer for edges, Hole and Shell for faces, Extrude and Pocket for sketches, and Material,
+  Colour, Mass, Measure and Delete. Each command is one undo step and runs the same tool as the
+  desktop app's ribbon.
+- **Properties.** A collapsible, read-only list of the selected object's or face's properties.
+- **Search.** **Ctrl+K** (or the magnifier button) searches commands, things to ask the copilot,
+  projects and the document's objects. It forgives typos.
+
+See [docs/addon-panel.md](docs/addon-panel.md) for the details.
+
 
 ## Use from an MCP client
 

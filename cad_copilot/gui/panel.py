@@ -167,6 +167,13 @@ class CopilotPanel(QtWidgets.QWidget):
         self._render_pending = False
         self.attachments: List[Any] = []  # ImageBlock / DocumentBlock for the next message
         self._build_ui()
+        self.workspace = None  # projects, the command ribbon, properties and search (workspace.py)
+        try:
+            from .workspace import Workspace
+
+            self.workspace = Workspace(self)
+        except Exception as exc:  # the chat works without them
+            self._add_entry("error", text="Projects, the ribbon and search are not available: %s" % exc)
         self._reload_profiles()
         self._render()
 
@@ -316,6 +323,8 @@ class CopilotPanel(QtWidgets.QWidget):
 
         self.agent = create_agent(self.settings, profile, gui=True, executor=self.executor, approver=self._approve,
                                   ledger=UsageLedger(usage_path("freecad")))
+        if getattr(self, "workspace", None) is not None:
+            self.workspace.agent_created(self.agent)  # a project's conversation continues in it
         return True
 
     def show_usage(self) -> None:
