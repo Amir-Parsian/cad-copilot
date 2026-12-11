@@ -319,6 +319,11 @@ def _run_agent(spec: RunSpec, task: Task, ctx: Any, result: Dict[str, Any], agen
         if not spec.cassette:
             raise CassetteError("no cassette for this run")
         cassette = Cassette.load(spec.cassette)
+    if cassette is None:  # a live run asks the model: the user must have allowed its service
+        from ..llm import consent
+
+        consent.configure(spec.config)
+        consent.allow_from_environment()
     profile = resolve_profile(spec, cassette)
     result["model"] = profile.model
     settings = bench_settings(profile, spec.python, spec.max_steps)

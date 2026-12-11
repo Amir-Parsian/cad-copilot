@@ -6,7 +6,9 @@
   <title>CAD Copilot</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/consent.css">
   <script src="/static/viewer.js" defer></script>
+  <script src="/static/consent.js" defer></script>
   <script src="/static/settings.js" defer></script>
   <script src="/static/ribbon.js" defer></script>
   <script src="/static/search.js" defer></script>
@@ -270,6 +272,11 @@
             <input id="st-threshold" type="number" min="20" max="95"></label>
         </div>
         <label>Summarize with <select id="st-summary"></select></label>
+
+        <h3>Model services you allowed</h3>
+        <p class="muted small">CAD Copilot asks before it sends anything to a model service outside this
+          computer. Withdraw a permission to be asked again.</p>
+        <div id="st-consent"></div>
 
         <h3 id="st-tools-title">Tools the copilot may use</h3>
         <ul id="st-tools" class="st-tools" aria-labelledby="st-tools-title"></ul>

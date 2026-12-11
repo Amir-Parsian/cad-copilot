@@ -190,8 +190,12 @@ with real recordings:
 
 ```bash
 python -m cad_copilot bench --profile anthropic --task box-basic --task plate-4-holes --task param-plate \
-  --record bench/cassettes --out /tmp/bench-record
+  --record bench/cassettes --out /tmp/bench-record --allow-remote
 ```
+
+Live and recording runs send the tasks to the profiles' model services, so CAD Copilot needs your
+permission for each service that is not on this computer: add `--allow-remote` (this run only) or allow
+it once with `cad-copilot consent --grant PROFILE` (see [Addon Index](addon-index.md#headless-use)).
 
 ## CI
 

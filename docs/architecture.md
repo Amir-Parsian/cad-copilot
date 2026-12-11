@@ -25,7 +25,7 @@
 
 | Layer | Depends on | Notes |
 |---|---|---|
-| `llm` | stdlib | Neutral `Message` model; one adapter per wire protocol |
+| `llm` | stdlib | Neutral `Message` model; one adapter per wire protocol; every request passes the consent gate for remote services (`consent.py`, see [addon-index.md](addon-index.md)) |
 | `drawing2d` | stdlib | 2D geometry, DXF and SVG readers and writers (no FreeCAD) |
 | `tools` | `llm.types`, `drawing2d`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |

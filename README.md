@@ -147,7 +147,8 @@ Starting `cad-copilot` again while it runs opens another window on the running a
 is the same program without a console window, for a desktop shortcut on Windows.
 
 **Where things are kept.** Settings are in `~/.config/cad-copilot/config.json` (`%APPDATA%\cad-copilot`
-on Windows) and projects in `~/.local/share/cad-copilot/projects` (`%LOCALAPPDATA%\cad-copilot\projects`).
+on Windows; the model services you allowed are in `consent.json` beside it, API keys in your system's
+secure storage) and projects in `~/.local/share/cad-copilot/projects` (`%LOCALAPPDATA%\cad-copilot\projects`).
 `--config FILE` and `--data DIR` (or `CAD_COPILOT_CONFIG` and `CAD_COPILOT_DATA`) choose other places.
 If you used the FreeCAD add-on before, the app copies its model profiles and keys on first start. If
 the engine does not start, its output is in `.app/engine.log` in the projects folder.
@@ -155,10 +156,15 @@ the engine does not start, its output is in `.app/engine.log` in the projects fo
 ## Set up a model
 
 1. Click **Settings** at the bottom of the project list (the app shows a reminder until a model is set
-   up). The defaults include Anthropic, OpenAI, Gemini and Ollama. Use **Add** for other presets.
-2. Enter an API key. The key is saved in the settings file with owner-only permissions and is never
-   sent back to the page. Alternatively, leave the field empty and set the named environment variable
-   before starting the app (for example `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`).
+   up). The defaults include Anthropic, OpenAI, Gemini and Ollama; the local Ollama is selected until you
+   choose another. Use **Add** for other presets.
+2. Enter an API key. The key is kept in your system's secure storage (macOS Keychain, Windows Credential
+   Manager, or the Secret Service keyring on Linux through `secret-tool`) and is never sent back to the
+   page. Without secure storage it is saved in the settings file with owner-only permissions, and
+   Settings says so. Keys an earlier version saved in the file move to secure storage on the next start.
+   Alternatively, leave the field empty and set the named environment variable before starting the app
+   (for example `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`); it is read only after you allow
+   that service (see [What is sent](#what-is-sent-to-the-model-provider)).
 3. Click **Fetch** to list the models your account can use, then **Test connection**.
 4. **Save**. Pick the model per project from the drop-down at the top; **Use this model by default** in Settings
    chooses the one new projects start with.
@@ -227,7 +233,16 @@ example Ollama's `num_ctx`). In `config.json` these are `context_management`, `k
 
 ### What is sent to the model provider
 
-Your messages, a short summary of the active document (object names, types, sizes and materials) and
+**CAD Copilot asks before it sends anything to a model service outside your computer**, also for
+**Fetch** and **Test connection**: a dialog in the app and in the FreeCAD add-on names the service and
+everything it would receive, and nothing is sent until you allow it. It asks once per service, and again
+if you point a profile at another host or a new version sends other kinds of data. Local servers
+(`localhost`, such as Ollama or LM Studio) are not asked about. Withdraw a permission under **Settings →
+Behaviour → Model services you allowed** (**Privacy** in the add-on). On the command line, `chat`,
+`models` and `bench` take `--allow-remote` (this run only), or allow a service once with
+`cad-copilot consent --grant PROFILE`. Details: [docs/addon-index.md](docs/addon-index.md).
+
+What the service receives: your messages, a short summary of the active document (object names, types, sizes and materials) and
 your selection, plus tool results (geometry data and, if used, screenshots). Your FCStd files are not
 uploaded. When a long conversation is summarized, its text goes to the model chosen under *Summarize with*
 (by default the one you are using). Switch off the document summary under **Behaviour** if you prefer.

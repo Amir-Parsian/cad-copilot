@@ -1,9 +1,10 @@
 """Settings over HTTP: what the page's Settings dialog reads and writes.
 
 The page never receives an API key. A profile says only whether a key is saved
-(``has_saved_key``) or comes from the environment (``env_key``). When the page
-sends a profile without ``api_key``, the saved key stays; an empty string
-removes it.
+(``has_saved_key``) or comes from the environment (``env_key``; the environment
+is read only once the user allowed the profile's service, until then
+``env_pending``). When the page sends a profile without ``api_key``, the saved
+key stays; an empty string removes it.
 
 Nothing here imports FreeCAD.
 """
@@ -12,14 +13,15 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import re
 from dataclasses import fields
 from typing import Any, Dict, Iterable, List, Optional
 
+from .. import keystore
 from ..config import Profile, Settings
-from ..llm import PROVIDER_KINDS
+from ..llm import PROVIDER_KINDS, consent
 from ..llm.presets import PRESETS, PRESETS_BY_ID
+from . import consent_api
 from .store import StoreError
 
 _PROFILE_ID = re.compile(r"^[0-9a-f]{8}$")
@@ -39,10 +41,14 @@ def profile_public(p: Profile) -> Dict[str, Any]:
     data = {name: copy.deepcopy(getattr(p, name)) for name in _PROFILE_FIELDS}
     data.update({
         "has_saved_key": bool(p.api_key),
-        "env_key": bool(p.api_key_env and os.environ.get(p.api_key_env)),
+        "env_key": bool(not p.api_key and p.has_key),  # has_key reads the environment only after consent
+        "env_pending": p.env_key_pending,
         "needs_key": p.needs_key,
-        "ready": bool(p.has_key or not p.needs_key),
+        "ready": bool(p.has_key or not p.needs_key or p.env_key_pending),
         "note": preset.note if preset else "",
+        "remote": p.is_remote,
+        "service": consent.origin(p.service_url),
+        "allowed": not p.is_remote or consent.allowed(p.service_url),
     })
     return data
 
@@ -65,6 +71,8 @@ def public_settings(settings: Settings, tools: Iterable[Any] = (), path: str = "
         "keep_recent_turns": int(settings.keep_recent_turns),
         "compact_threshold": threshold / 100.0 if threshold > 1 else threshold,
         "summary_profile": settings.summary_profile,
+        "key_storage": dict(keystore.status(), problems=list(getattr(settings, "key_notes", None) or [])),
+        "consent": consent_api.public(),
         "kinds": list(PROVIDER_KINDS),
         "presets": [
             {"id": p.id, "label": p.label, "kind": p.kind, "base_url": p.base_url, "model": p.model,

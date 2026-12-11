@@ -221,7 +221,9 @@ class CopilotPanel(QtWidgets.QWidget):
         dlg = SettingsDialog(self.settings, self)
         if exec_dialog(dlg):
             self.settings = dlg.result_settings()
-            save_settings(self.settings)
+            notes = getattr(save_settings(self.settings), "key_notes", None)
+            if notes:
+                QtWidgets.QMessageBox.warning(self, "API keys", "\n".join(notes))
             self._reload_profiles()
             if self.agent is not None:
                 from ..copilot import apply_settings
@@ -241,7 +243,7 @@ class CopilotPanel(QtWidgets.QWidget):
         if profile is None:
             self._add_entry("error", text="No provider profile configured. Open Settings to add one.")
             return False
-        if profile.needs_key and not profile.has_key:
+        if profile.needs_key and not profile.has_key and not profile.env_key_pending:
             self._add_entry("error", text="Profile '%s' has no API key. Open Settings (☰ menu) to add one%s." % (
                 profile.name, " or set %s" % profile.api_key_env if profile.api_key_env else ""))
             return False
@@ -267,11 +269,26 @@ class CopilotPanel(QtWidgets.QWidget):
     def busy(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
 
+    def _allowed(self) -> bool:
+        """Ask before the first request to a remote model service (and check its key after that: a key in
+        the environment is only read once the service is allowed)."""
+        from .consent_dialog import declined_text, ensure_consent
+
+        profile = self.settings.active()
+        if not ensure_consent(self, profile):
+            self._add_entry("error", text=declined_text(profile))
+            return False
+        if profile is not None and profile.needs_key and not profile.has_key:
+            self._add_entry("error", text="Profile '%s' has no API key. Open Settings (☰ menu) to add one%s." % (
+                profile.name, " or set %s" % profile.api_key_env if profile.api_key_env else ""))
+            return False
+        return True
+
     def send(self) -> None:
         text = self.input.toPlainText().strip()
         if not text or self.busy:
             return
-        if not self._ensure_agent():
+        if not self._ensure_agent() or not self._allowed():
             return
         images: List[ImageBlock] = []
         if self.attach_view.isChecked():
@@ -321,6 +338,8 @@ class CopilotPanel(QtWidgets.QWidget):
             return
         if self.agent is None or not self.agent.messages:
             self._add_entry("info", text="Nothing to compact yet.")
+            return
+        if not self._allowed():
             return
         self.cancel = CancelToken()
         self._set_busy(True)

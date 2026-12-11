@@ -94,7 +94,7 @@
   // ------------------------------------------------------------------
   // server calls
   // ------------------------------------------------------------------
-  async function api(method, url, body) {
+  async function api(method, url, body, asked) {
     const opts = { method, headers: {} };
     if (method !== "GET") opts.headers["X-CAD-Copilot"] = "1";
     if (body !== undefined) {
@@ -104,6 +104,15 @@
     const res = await fetch(url, opts);
     let data = null;
     if ((res.headers.get("Content-Type") || "").includes("json")) data = await res.json();
+    // A remote model service the user has not allowed yet: ask (consent.js), then try once more.
+    if (res.status === 428 && data && data.consent && !asked && window.CopilotConsent) {
+      const c = data.consent;
+      if (!(await window.CopilotConsent.ask(c))) {
+        throw new Error(`Nothing was sent: you did not allow ${c.host}. Choose a local model or allow the service.`);
+      }
+      await api("POST", "/api/consent", { url: c.url, label: c.label, data_version: c.data_version }, true);
+      return api(method, url, body, true);
+    }
     if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
     return data;
   }
