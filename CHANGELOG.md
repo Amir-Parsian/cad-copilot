@@ -12,6 +12,11 @@ Launch-readiness work: fixes for the 15 gaps found in a review of the product.
 
 ### Added
 
+- **One-line install**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) install CAD Copilot
+  without root through pipx, uv or a private venv, and offer to download FreeCAD;
+  `cad-copilot install-freecad` downloads FreeCAD's latest release for this computer and checks its
+  SHA-256. Packaged for PyPI as `cad-copilot`, with a release workflow that publishes through Trusted
+  Publishing ([docs/install.md](docs/install.md), [docs/releasing.md](docs/releasing.md)).
 - **Benchmark results you can publish**: an advanced tier of tasks next to the 33 basic ones,
   `cad-copilot bench --table` for a Markdown pass-rate table by model ([docs/results.md](docs/results.md)),
   and a CADGenBench adapter that packages a submission without uploading it
