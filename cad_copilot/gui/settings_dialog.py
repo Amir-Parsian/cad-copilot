@@ -24,6 +24,7 @@ class SettingsDialog(QtWidgets.QDialog):
         tabs = QtWidgets.QTabWidget()
         tabs.addTab(self._build_profiles_tab(), "Models")
         tabs.addTab(self._build_general_tab(), "Behaviour")
+        tabs.addTab(self._build_privacy_tab(), "Privacy")
         lay.addWidget(tabs)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
@@ -81,9 +82,15 @@ class SettingsDialog(QtWidgets.QDialog):
         model_row.addWidget(fetch)
         self.f_key = QtWidgets.QLineEdit()
         self.f_key.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.f_key.setPlaceholderText("stored in the settings file (owner-only permissions)")
+        from .. import keystore
+
+        storage = keystore.status()
+        self.f_key.setPlaceholderText("kept in the %s" % storage["label"] if storage["secure"]
+                                      else "kept in the settings file (owner-only permissions)")
+        self.f_key.setToolTip(storage["note"])
         self.f_key_env = QtWidgets.QLineEdit()
-        self.f_key_env.setPlaceholderText("e.g. ANTHROPIC_API_KEY - used when the key field is empty")
+        self.f_key_env.setPlaceholderText("e.g. ANTHROPIC_API_KEY - used when the key field is empty, "
+                                          "read only after you allow the service")
         self.f_max = QtWidgets.QSpinBox()
         self.f_max.setRange(256, 1000000)
         self.f_max.setSingleStep(1024)
@@ -228,9 +235,14 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def _provider_for_test(self):
         from ..llm import create_provider
+        from .consent_dialog import declined_text, ensure_consent
 
         if not self._store_current() or self._current is None:
             return None
+        if not ensure_consent(self, self._current):  # even listing models sends the key to the service
+            self.f_note.setText(declined_text(self._current))
+            return None
+        self._refresh_privacy()
         cfg = self._current.to_provider_config()
         cfg.timeout, cfg.max_retries = 30.0, 0
         return create_provider(cfg)
@@ -335,6 +347,67 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("Custom instructions", self.g_instr)
         form.addRow("Enabled tools", self.g_tools)
         return w
+
+    # ------------------------------------------------------------------
+    # privacy tab: allowed model services, where keys are kept
+    # ------------------------------------------------------------------
+    def _build_privacy_tab(self) -> QtWidgets.QWidget:
+        from .. import keystore
+
+        w = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(w)
+        intro = QtWidgets.QLabel(
+            "CAD Copilot asks before it sends anything to a model service outside this computer, and names "
+            "what the service receives. Local servers (localhost) are not asked about. Withdraw a permission "
+            "to be asked again before the next request.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.p_list = QtWidgets.QListWidget()
+        lay.addWidget(self.p_list, 1)
+        row = QtWidgets.QHBoxLayout()
+        row.addStretch(1)
+        self.p_revoke = QtWidgets.QPushButton("Withdraw permission")
+        self.p_revoke.clicked.connect(self._revoke)
+        row.addWidget(self.p_revoke)
+        lay.addLayout(row)
+        storage = keystore.status()
+        keys = QtWidgets.QLabel("<b>API keys:</b> %s" % storage["note"])
+        keys.setWordWrap(True)
+        lay.addWidget(keys)
+        problems = getattr(self.settings, "key_notes", None) or []
+        if problems:
+            warn = QtWidgets.QLabel("Problems: " + "; ".join(problems))
+            warn.setWordWrap(True)
+            lay.addWidget(warn)
+        self._refresh_privacy()
+        return w
+
+    def _refresh_privacy(self) -> None:
+        from ..llm import consent
+
+        if not hasattr(self, "p_list"):
+            return
+        self.p_list.clear()
+        for e in consent.store().entries():
+            label = "%s  -  %s%s" % (e["label"] or e["host"], e["service"],
+                                     "" if e["current"] else "  (asks again: what is sent changed)")
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(QtCore.Qt.UserRole, e["service"])
+            self.p_list.addItem(item)
+        if not self.p_list.count():
+            item = QtWidgets.QListWidgetItem("No model service outside this computer is allowed yet.")
+            item.setFlags(QtCore.Qt.NoItemFlags)
+            self.p_list.addItem(item)
+        self.p_revoke.setEnabled(bool(self.p_list.item(0).data(QtCore.Qt.UserRole)))
+
+    def _revoke(self) -> None:
+        from ..llm import consent
+
+        item = self.p_list.currentItem()
+        service = item.data(QtCore.Qt.UserRole) if item is not None else None
+        if service:
+            consent.store().revoke(service)
+            self._refresh_privacy()
 
     # ------------------------------------------------------------------
     def _accept(self) -> None:

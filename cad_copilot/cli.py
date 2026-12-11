@@ -162,7 +162,9 @@ def cli_approver(auto: bool):
 
 def _settings(args):
     from .config import load_settings
+    from .llm import consent
 
+    consent.configure(args.config)  # the model services allowed for this settings file
     return load_settings(args.config)
 
 
@@ -181,6 +183,8 @@ def cmd_profiles(args) -> int:
     for p in settings.profiles:
         mark = "*" if active is not None and p.id == active.id else " "
         key = "key ok" if p.has_key else ("no key" if p.needs_key else "no key needed")
+        if p.env_key_pending:
+            key = "%s read after you allow %s (cad-copilot consent)" % (p.api_key_env, p.service_url)
         print("%s %-24s %-10s %-34s %s" % (mark, p.name, p.kind, p.model, key))
     return 0
 
@@ -198,7 +202,12 @@ def cmd_tools(args) -> int:
 def cmd_models(args) -> int:
     from .copilot import make_provider
 
+    from .cli_consent import require
+
     profile = _profile(_settings(args), args)
+    refused = require([profile], args.allow_remote)
+    if refused is not None:
+        return refused
     for m in make_provider(profile).list_models():
         print(m)
     return 0
@@ -223,6 +232,11 @@ def cmd_chat(args) -> int:
 
     settings = _settings(args)
     profile = _profile(settings, args)
+    from .cli_consent import require
+
+    refused = require([profile], args.allow_remote)
+    if refused is not None:
+        return refused
     if args.yes:
         settings.auto_approve_python = True
     if args.open:
@@ -367,6 +381,12 @@ def cmd_bench(args) -> int:
             if profile is None:
                 print("unknown profile %r; see 'cad-copilot profiles'" % ref.ref, file=sys.stderr)
                 return 2
+            from .cli_consent import require, worker_environment
+
+            refused = require([profile], args.allow_remote)
+            if refused is not None:
+                return refused
+            worker_environment(os.environ)  # isolated runs inherit --allow-remote
             if profile.needs_key and not profile.has_key:
                 print("The profile %r has no API key%s." % (profile.name, " (set %s)" % profile.api_key_env
                                                              if profile.api_key_env else ""), file=sys.stderr)
@@ -474,6 +494,10 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--yes", action="store_true", help="auto-approve run_python")
     chat.add_argument("-v", "--verbose", action="store_true")
     chat.set_defaults(func=cmd_chat)
+    from .cli_consent import add_allow_flag
+    from .cli_consent import add_parser as add_consent_parser
+
+    add_allow_flag(chat)
 
     serve = sub.add_parser("serve", help="run the web app: projects, CAD uploads and downloads (needs FreeCAD)")
     serve.add_argument("--host", default="127.0.0.1", help="address to listen on (default: 127.0.0.1)")
@@ -510,6 +534,7 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--min-pass-rate", type=float, metavar="RATE",
                        help="exit with status 1 if the overall pass rate (0 to 1) is lower")
     bench.add_argument("--list", action="store_true", help="validate and list the tasks, then exit")
+    add_allow_flag(bench)
     bench.set_defaults(func=cmd_bench)
 
     mcp = sub.add_parser("mcp", help="MCP server over stdio for Claude Desktop, Claude Code, Cursor, ... (needs FreeCAD)",
@@ -536,7 +561,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.set_defaults(func=func)
     models = sub.add_parser("models", help="list models available to a profile")
     models.add_argument("--profile")
+    add_allow_flag(models)
     models.set_defaults(func=cmd_models, model=None)
+    add_consent_parser(sub)
     return ap
 
 
@@ -549,7 +576,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     return int(args.func(args) or 0)
 
 
-_COMMANDS = ("app", "chat", "serve", "bench", "mcp", "profiles", "tools", "config-path", "models")
+_COMMANDS = ("app", "chat", "serve", "bench", "mcp", "profiles", "tools", "config-path", "models", "consent")
 
 
 def _default_to_app(argv: List[str]) -> List[str]:

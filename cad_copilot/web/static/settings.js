@@ -1,8 +1,9 @@
 /* CAD Copilot: the Settings dialog (model profiles, API keys, behaviour).
  *
  * The server never sends an API key. A profile says whether one is saved (has_saved_key) or comes
- * from the environment (env_key); the page sends api_key only when the user typed a new one or
- * removed the saved one. */
+ * from the environment (env_key; env_pending until the user allowed the profile's service, because the
+ * environment is not read before that); the page sends api_key only when the user typed a new one or
+ * removed the saved one. Saved keys live in the system's secure storage (draft.key_storage says which). */
 "use strict";
 
 (() => {
@@ -58,7 +59,19 @@
       tab.tabIndex = i === index ? 0 : -1;
       f.panels[i].hidden = i !== index;
     });
-    if (index === 1) renderSummaryChoices();
+    if (index === 1) {
+      renderSummaryChoices();
+      refreshConsent();
+    }
+  }
+
+  /** The allowed model services, fresh: a question answered while the dialog was open may have added one. */
+  async function refreshConsent() {
+    if (!window.CopilotConsent) return;
+    try {
+      draft.consent = await deps.api("GET", "/api/consent");
+    } catch (_) { /* keep what the dialog opened with */ }
+    window.CopilotConsent.renderSettings($("#st-consent"), draft.consent, deps.api, deps.toast);
   }
 
   // ------------------------------------------------------------------
@@ -67,11 +80,18 @@
   function keyState(p) {
     if (typeof p.api_key === "string") return p.api_key ? "new" : "removed";
     if (p.has_saved_key) return "saved";
+    if (p.env_pending) return "env-pending";
     return p.env_key ? "env" : "none";
   }
 
   function isReady(p) {
-    return !p.needs_key || ["new", "saved", "env"].includes(keyState(p));
+    return !p.needs_key || ["new", "saved", "env", "env-pending"].includes(keyState(p));
+  }
+
+  /** Where saved keys are kept, in words: "in the macOS Keychain", or the settings file. */
+  function keyPlace() {
+    const ks = draft.key_storage || {};
+    return ks.secure ? `in the ${ks.label}` : "in the settings file, readable only by you";
   }
 
   function renderList() {
@@ -117,19 +137,25 @@
     f.key.placeholder = {
       saved: "A key is saved. Type a new one to replace it.",
       env: `Using ${p.api_key_env} from the environment`,
+      "env-pending": `Paste your API key, or allow this service to use ${p.api_key_env}`,
       none: p.needs_key ? "Paste your API key" : "Not needed for this provider",
       removed: p.needs_key ? "Paste your API key" : "Not needed for this provider",
       new: "",
     }[state];
     f.keyRemove.hidden = state !== "saved";
+    const ks = draft.key_storage || {};
+    const warn = ks.secure ? "" : ` ${ks.note || ""}`;
+    f.keyNote.classList.toggle("key-storage-warn", !ks.secure && ["saved", "new"].includes(state));
     f.keyNote.textContent = {
-      saved: "The saved key is kept on this computer in the settings file, readable only by you.",
+      saved: ks.secure ? `The saved key is kept on this computer ${keyPlace()}.` : `The saved key is kept on this computer.${warn}`,
       env: "",
+      "env-pending": `CAD Copilot reads ${p.api_key_env} from the environment only after you allow `
+        + `${p.service || "this service"}; it asks before the first request.`,
       removed: "The saved key will be removed when you save.",
       none: p.needs_key
         ? `This provider needs a key${p.api_key_env ? `, here or in the environment variable ${p.api_key_env}` : ""}.`
         : "",
-      new: "The key is saved on this computer in the settings file, readable only by you.",
+      new: ks.secure ? `The key is saved on this computer ${keyPlace()}.` : `The key is saved on this computer.${warn}`,
     }[state];
   }
 
@@ -278,6 +304,7 @@
     f.keep.value = draft.keep_recent_turns;
     f.threshold.value = Math.round(draft.compact_threshold * 100);
     renderSummaryChoices();
+    if (window.CopilotConsent) window.CopilotConsent.renderSettings($("#st-consent"), draft.consent, deps.api, deps.toast);
     f.tools.textContent = "";
     const off = new Set(draft.disabled_tools);
     for (const t of draft.tools) {
@@ -333,6 +360,8 @@
     f.panels.forEach((p, i) => { p.hidden = i !== 0; });
     if (tab === "behaviour") showTab(1);
     dialog.showModal();
+    const problems = (draft.key_storage && draft.key_storage.problems) || [];
+    if (problems.length) toast(`API key storage: ${problems.join("; ")}`, "error", 12000);
     // first use: go straight to the key of the model that will be used
     const p = draft.profiles[current];
     if (!isReady(p)) f.key.focus();

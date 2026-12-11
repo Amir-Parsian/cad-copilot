@@ -8,7 +8,7 @@ from .agent.agent import Agent, AgentSettings, Approver
 from .agent.context import document_context, freecad_version
 from .agent.prompts import build_system_prompt
 from .config import Profile, Settings
-from .llm import create_provider
+from .llm import consent, create_provider
 from .llm.base import Provider
 from .tools import build_registry
 from .tools.fc import FreeCADContext
@@ -37,11 +37,12 @@ def agent_settings(settings: Settings, profile: Optional[Profile] = None) -> Age
 def summary_provider(settings: Settings, factory: Callable[[Profile], Provider] = make_provider
                      ) -> Tuple[Optional[Provider], int]:
     """The provider for conversation summaries and its context window, if the settings name a usable one
-    (None: summaries use the model in use)."""
+    (None: summaries use the model in use). A summary model on a service the user has not allowed is
+    not used: the summaries then go to the model in use."""
     ref = (settings.summary_profile or "").strip()
     profile = settings.get_profile(ref) if ref else None
-    if profile is None or (profile.needs_key and not profile.has_key):
-        return None, 0
+    if profile is None or consent.profile_needs_consent(profile) or (profile.needs_key and not profile.has_key):
+        return None, 0  # summaries never go to a service the user has not allowed
     return factory(profile), profile.effective_context_window
 
 

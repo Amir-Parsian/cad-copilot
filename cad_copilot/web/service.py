@@ -34,6 +34,7 @@ from ..agent.prompts import build_system_prompt
 from ..agent.session import agent_to_json, load_agent, messages_from_json
 from ..config import Settings, load_settings
 from ..llm.http import CancelToken
+from . import consent_api
 from ..llm.types import Message, TextBlock, ToolCall, ToolResult
 from ..tools import standards
 from ..tools.materials import MATERIALS
@@ -596,7 +597,7 @@ class ProjectService:
             "default": active.id if active is not None else "",
             "profiles": [
                 {"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
-                 "ready": bool(p.has_key or not p.needs_key), "key_env": p.api_key_env}
+                 "ready": bool(p.has_key or not p.needs_key or p.env_key_pending), "key_env": p.api_key_env}
                 for p in settings.profiles
             ],
         }
@@ -631,8 +632,18 @@ class ProjectService:
         saved = {p.id: p for p in self.load_settings().profiles}
         return profile_from_json(draft, saved.get(draft.get("id")))
 
+    def consent(self) -> Dict[str, Any]:
+        return consent_api.public()
+
+    def grant_consent(self, data: Any) -> Dict[str, Any]:
+        return consent_api.grant(data)
+
+    def revoke_consent(self, data: Any) -> Dict[str, Any]:
+        return consent_api.revoke(data)
+
     def list_models(self, data: Any) -> Dict[str, Any]:
         profile = self._draft_profile(data)
+        consent_api.require(profile)  # even listing models sends the key to the service
         try:
             models = [str(m) for m in self.probe_factory(profile).list_models()]
         except Exception as exc:
@@ -644,6 +655,7 @@ class ProjectService:
         from ..llm.types import ChatRequest
 
         profile = self._draft_profile(data)
+        consent_api.require(profile)
         try:
             resp = self.probe_factory(profile).generate(
                 ChatRequest("", [Message.user("Reply with the single word OK.")], [], 1024))
@@ -979,6 +991,7 @@ class ProjectService:
         profile = (settings.get_profile(project.profile) if project.profile else None) or settings.active()
         if profile is None:
             raise StoreError("No model is set up yet. Add one in Settings.")
+        consent_api.require(profile)  # before the key: an environment key is read only after consent
         if profile.needs_key and not profile.has_key:
             hint = (" (or set %s before starting CAD Copilot)" % profile.api_key_env) if profile.api_key_env else ""
             raise StoreError("The model profile '%s' has no API key. Add the key in Settings%s."

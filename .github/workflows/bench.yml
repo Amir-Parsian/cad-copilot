@@ -61,7 +61,8 @@ jobs:
             printf '%s' "$BENCH_CONFIG" > "$RUNNER_TEMP/config.json"
             args+=(--config "$RUNNER_TEMP/config.json")
           fi
-          args+=(bench --out bench-results --repeat "$REPEAT" --jobs 2)
+          # starting this workflow by hand is the consent to send the tasks to the chosen model services
+          args+=(bench --out bench-results --repeat "$REPEAT" --jobs 2 --allow-remote)
           for p in $PROFILES; do args+=(--profile "$p"); done
           for t in $TASKS; do args+=(--task "$t"); done
           if [ "$RECORD" = "true" ]; then args+=(--record bench-results/cassettes); fi

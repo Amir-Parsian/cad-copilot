@@ -91,6 +91,9 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("PUT", r"/api/settings", "put_settings"),
         ("POST", r"/api/settings/models", "settings_models"),
         ("POST", r"/api/settings/test", "settings_test"),
+        ("GET", r"/api/consent", "consent"),
+        ("POST", r"/api/consent", "consent_grant"),
+        ("POST", r"/api/consent/revoke", "consent_revoke"),
         ("POST", r"/api/quit", "quit"),
         ("GET", r"/api/presence", "presence"),
         ("POST", r"/api/bye", "bye"),
@@ -231,7 +234,10 @@ class Handler(BaseHTTPRequestHandler):
         except HttpError as exc:
             self._error(exc.status, str(exc))
         except StoreError as exc:
-            self._error(exc.status, str(exc))
+            if getattr(exc, "payload", None):  # e.g. the consent question (HTTP 428)
+                self._json(dict(exc.payload, error=str(exc)), exc.status)
+            else:
+                self._error(exc.status, str(exc))
         except (BrokenPipeError, ConnectionResetError):
             pass  # the browser went away
         except Exception as exc:  # pragma: no cover - unexpected
@@ -404,6 +410,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_settings_test(self) -> None:
         self._json(self.svc.test_profile(self._body_json()))
+
+    def h_consent(self) -> None:
+        self._json(self.svc.consent())
+
+    def h_consent_grant(self) -> None:
+        self._json(self.svc.grant_consent(self._body_json()))
+
+    def h_consent_revoke(self) -> None:
+        self._json(self.svc.revoke_consent(self._body_json()))
 
     def h_info(self) -> None:
         info = self.svc.info()
@@ -634,6 +649,9 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
 
     token = token or os.environ.get("CAD_COPILOT_TOKEN") or None
     config_file = settings_path or config_path()
+    from ..llm import consent
+
+    consent.configure(config_file)  # consent.json next to the settings: which model services the user allowed
     _ignore_sigpipe()
     if managed:
         imported = import_addon_settings(config_file)
@@ -653,6 +671,9 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
     url = "http://%s:%d/" % (shown if ":" not in shown else "[%s]" % shown, httpd.server_address[1])
     print("CAD Copilot %s (FreeCAD %s)" % (__version__, service.freecad_version() or "?"))
     print("Settings: %s" % config_file)
+    from .. import keystore
+
+    print("API keys: %s" % keystore.status()["label"])
     print("Projects: %s" % store.root)
     if token and not managed:
         url += "login?token=" + urllib.parse.quote(token, safe="")
