@@ -80,10 +80,16 @@ class EngineProcess:
             log.flush()
             try:
                 self.proc = subprocess.Popen(self.engine.command + [BOOT_SCRIPT], stdin=subprocess.PIPE, stdout=log,
-                                             stderr=subprocess.STDOUT, env=env, cwd=os.path.dirname(self.log_path),
+                                             stderr=subprocess.STDOUT, env=env, cwd=self._cwd(),
                                              **kwargs)
             except OSError as exc:
                 raise EngineError("could not start %s: %s" % (self.engine.label, exc))
+
+    def _cwd(self) -> str:
+        """The program's own folder, not the projects folder: Windows looks for DLLs (and some programs
+        for other files) in the current folder, which must not be one whose contents others can provide."""
+        program = self.engine.command[0]
+        return os.path.dirname(program) if os.path.isabs(program) else os.path.dirname(BOOT_SCRIPT)
 
     def poll(self) -> Optional[int]:
         return None if self.proc is None else self.proc.poll()

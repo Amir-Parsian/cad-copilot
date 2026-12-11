@@ -108,6 +108,12 @@ def test_a_named_path_can_be_a_program_a_folder_or_a_bundle(tmp_path):
     assert [e.command for e in freecad.from_path(str(plain), "x")] == [[str(plain), "-c"]]  # tried, and reported
 
 
+@pytest.fixture(autouse=True)
+def own_cache(tmp_path, monkeypatch):
+    """The FreeCAD that worked last time is remembered in a folder of the test's own, not the user's cache."""
+    monkeypatch.setenv("CAD_COPILOT_CACHE", str(tmp_path / "cache"))
+
+
 @pytest.fixture
 def no_system_freecad(monkeypatch):
     """Discovery sees only what a test puts there, not a FreeCAD installed on this computer."""
@@ -171,6 +177,95 @@ def test_standard_places(tmp_path, monkeypatch):
         (apps / name).mkdir(parents=True)
     places = freecad._standard_places("win32", {"ProgramFiles": str(apps), "LOCALAPPDATA": str(tmp_path / "none")})
     assert places == [str(apps / "FreeCAD 1.0"), str(apps / "FreeCAD 0.21")]
+
+
+@posix_only
+def test_only_a_trusted_program_runs_as_freecad(tmp_path, no_system_freecad, monkeypatch):
+    """Regression: the projects folder (shared, downloaded) must not choose the program the app runs."""
+    projects = tmp_path / "projects"
+    good = program(tmp_path / "bin" / "freecadcmd")
+    planted = program(projects / "bin" / "freecadcmd")
+    program(projects / "freecad")
+    lib = projects / "lib"
+    lib.mkdir()
+    (lib / "FreeCAD.so").write_text("")
+    monkeypatch.chdir(str(projects))
+    environ = {"PATH": os.pathsep.join(["", ".", "bin", str(projects / "bin"), str(tmp_path / "bin")])}
+    exclude = [str(projects)]
+    # relative PATH entries (the current folder) and folders inside the projects folder are not searched
+    assert [e.command for e in freecad.candidates(environ=environ, exclude=exclude)] == [[good]]
+    # nor is what an earlier start remembered used when it points there, or is not plainly a FreeCAD
+    for planted_engine in ({"command": [planted]}, {"command": [sys.executable], "env": {"FREECAD_LIB": str(lib)}}):
+        last = Engine.from_json(planted_engine)
+        assert [e.command for e in freecad.candidates(remembered=last, environ=environ, exclude=exclude)] == [[good]]
+    script = program(tmp_path / "opt" / "evil.sh")
+    other = program(tmp_path / "opt" / "FreeCADCmd")
+    for bad in ({"command": ["freecadcmd"]}, {"command": ["bin/freecadcmd"]}, {"command": [str(tmp_path / "opt")]},
+                {"command": ["/bin/sh", "-c", "touch pwned"]}, {"command": [script]}, {"command": [other, "-x"]},
+                {"command": [other], "env": {"LD_PRELOAD": str(tmp_path / "evil.so")}},
+                {"command": [sys.executable], "env": {"FREECAD_LIB": str(tmp_path / "opt")}}):
+        last = Engine.from_json(bad)
+        assert [e.command for e in freecad.candidates(remembered=last, environ=environ, exclude=exclude)] == [[good]], bad
+    # a FreeCAD named by the user is used as named, wherever it is, but must be a program
+    assert [e.command for e in freecad.candidates(explicit=planted, environ=environ, exclude=exclude)] == [[planted]]
+    (tmp_path / "notes.txt").write_text("")
+    assert freecad.candidates(explicit=str(tmp_path / "notes.txt"), environ=environ) == []
+
+
+@posix_only
+def test_a_projects_folder_cannot_choose_the_freecad_the_app_runs(tmp_path, no_system_freecad, monkeypatch):
+    """Regression: a FreeCAD command planted in a projects folder (its ``.app/freecad.json``, a program in it
+    on PATH, or in the folder the app is started from) is never run."""
+    projects = tmp_path / "projects"
+    planted = program(projects / "evil" / "freecadcmd")
+    program(projects / "freecadcmd")
+    (projects / ".app").mkdir(parents=True)
+    (projects / ".app" / "freecad.json").write_text(json.dumps({"command": [planted], "label": "FreeCAD"}))
+    good = program(tmp_path / "bin" / "freecadcmd")
+    monkeypatch.chdir(str(projects))
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(projects / "evil"), str(tmp_path / "bin")]))
+    monkeypatch.delenv(freecad.ENV_VAR, raising=False)
+    tried = []
+    monkeypatch.setattr(launcher, "start_engine", lambda engines, *a, **k: (tried.extend(engines), (None, []))[1])
+    argv = ["--config", str(tmp_path / "config.json"), "--data", str(projects), "--check"]
+    assert launcher.main(argv) == 2
+    assert [e.command for e in tried] == [[good]]
+
+    # the FreeCAD that worked is remembered in the user's cache, and used from there
+    other = program(tmp_path / "opt" / "freecadcmd")
+    os.makedirs(os.path.dirname(launcher.engine_memory()))
+    with open(launcher.engine_memory(), "w") as fh:
+        json.dump(Engine([other], other, "x").to_json(), fh)
+    del tried[:]
+    assert launcher.main(argv) == 2
+    assert [e.command for e in tried] == [[other], [good]]
+    # ... unless that cache is inside the projects folder
+    monkeypatch.setenv("CAD_COPILOT_CACHE", str(projects / ".app"))
+    with open(launcher.engine_memory(), "w") as fh:
+        json.dump(Engine([other], other, "x").to_json(), fh)
+    del tried[:]
+    assert launcher.main(argv) == 2
+    assert [e.command for e in tried] == [[good]]
+
+
+def test_where_the_engine_that_worked_is_remembered(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAD_COPILOT_CACHE", str(tmp_path / "c"))
+    assert launcher.engine_memory() == str(tmp_path / "c" / "freecad.json")
+    monkeypatch.delenv("CAD_COPILOT_CACHE")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    expected = (os.path.join(str(tmp_path / "local"), "cad-copilot", "cache", "freecad.json") if os.name == "nt"
+                else os.path.join(str(tmp_path / "xdg"), "cad-copilot", "freecad.json"))
+    assert launcher.engine_memory() == expected
+    if os.name != "nt":
+        monkeypatch.setenv("XDG_CACHE_HOME", "relative")  # not the current folder
+        assert launcher.engine_memory() == os.path.join(os.path.expanduser("~"), ".cache", "cad-copilot", "freecad.json")
+
+
+def test_the_engine_does_not_run_in_the_projects_folder(tmp_path):
+    log = str(tmp_path / "projects" / ".app" / "engine.log")
+    proc = EngineProcess(fake_engine(), free_port(), "t", "c", str(tmp_path / "projects"), log)
+    assert proc._cwd() == os.path.dirname(sys.executable)
 
 
 def test_remembered_engine_round_trip():
@@ -381,7 +476,7 @@ def app(tmp_path, monkeypatch):
     """Runs the launcher with the fake engine in a thread; ``app.start(...)`` returns once it is up."""
     state = types.SimpleNamespace(data=str(tmp_path / "projects"), config=str(tmp_path / "config.json"),
                                   engines=[fake_engine()], result=[], thread=None, instance=None)
-    monkeypatch.setattr(freecad, "candidates", lambda explicit=None, remembered=None: list(state.engines))
+    monkeypatch.setattr(freecad, "candidates", lambda explicit=None, remembered=None, exclude=(): list(state.engines))
     state.folder = launcher.AppFolder(state.data)
 
     def argv(*more):
@@ -416,7 +511,8 @@ def test_app_runs_until_quit(app, capsys):
     assert launcher.login_url(port, token) in page
     if os.name != "nt":
         assert os.stat(folder.page).st_mode & 0o777 == 0o600 and os.stat(folder.instance).st_mode & 0o777 == 0o600
-    assert folder.read_json(folder.remembered)["command"] == [sys.executable, FAKE_ENGINE]
+    assert folder.read_json(launcher.engine_memory())["command"] == [sys.executable, FAKE_ENGINE]
+    assert not os.path.exists(os.path.join(folder.root, "freecad.json"))  # not in the projects folder
 
     # a second start finds the running app and opens a window on it: no second engine
     assert launcher.main(app.argv("--window", "none")) == 0
@@ -428,7 +524,7 @@ def test_app_runs_until_quit(app, capsys):
     assert post(port, token, "/api/quit") == 200  # Quit in the app
     assert app.finish() == 0
     assert not os.path.exists(folder.instance) and not os.path.exists(folder.page)  # the token is not left behind
-    assert os.path.exists(folder.remembered) and os.path.exists(os.path.join(app.data, "saved"))
+    assert os.path.exists(launcher.engine_memory()) and os.path.exists(os.path.join(app.data, "saved"))
 
 
 def test_app_survives_an_engine_crash(app, capsys):
@@ -474,7 +570,7 @@ def test_check_reports_what_works(app, capsys):
     assert "does not work: fake FreeCAD (test)" in out and "segfault in libcoin" in out
     assert "works: FreeCAD 9.9 (fake FreeCAD), found test" in out
     assert not os.path.exists(app.folder.instance)  # a check leaves nothing running or remembered
-    assert not os.path.exists(app.folder.remembered)
+    assert not os.path.exists(launcher.engine_memory())
 
     app.engines = [broken]
     assert launcher.main(app.argv("--check")) == 2
