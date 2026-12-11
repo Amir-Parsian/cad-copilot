@@ -196,6 +196,54 @@ def _export_structured(ctx: FreeCADContext, write, objs: List[Any], path: str) -
                 doc.removeObject(name)
 
 
+def _has_geometry(shape: Any) -> bool:
+    try:
+        return shape is not None and not shape.isNull() and bool(shape.Solids or shape.Faces)
+    except Exception:
+        return False
+
+
+def _remove_new(doc: Any, before: set) -> None:
+    for o in reversed([o for o in doc.Objects if o.Name not in before]):
+        if doc.getObject(o.Name) is not None:
+            doc.removeObject(o.Name)
+
+
+def insert_cad(doc: Any, path: str, before: set) -> None:
+    """Add the geometry of a STEP / IGES / BREP file to ``doc``; ToolError if it holds no solids or faces.
+
+    STEP goes through ``Import.insert``, which keeps the file's parts, names and colours. IGES and
+    BREP are read with ``Part.read`` into one ``Part::Feature``: ``Import.insert`` rejects BREP, and
+    for IGES it adds nothing (FreeCAD 26.3) or crashes on a malformed file. ``Part.read`` is also the
+    fallback when ``Import`` is missing or adds no geometry.
+    """
+    name = os.path.basename(path)
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".step", ".stp"):
+        try:
+            import Import  # type: ignore
+
+            Import.insert(path, doc.Name)
+            doc.recompute()
+        except Exception:
+            pass
+        if any(_has_geometry(getattr(o, "Shape", None)) for o in doc.Objects if o.Name not in before):
+            return
+        _remove_new(doc, before)  # empty containers or partial results
+    import Part  # type: ignore
+
+    try:
+        shape = Part.read(path)
+    except Exception as e:
+        raise ToolError("could not read %s: %s" % (name, str(e).strip() or type(e).__name__))
+    if not _has_geometry(shape):
+        raise ToolError("could not import %s: the file holds no solids or surfaces (is it a valid %s file?)"
+                        % (name, {".igs": "IGES", ".stp": "STEP", ".brp": "BREP"}.get(ext, ext[1:].upper())))
+    obj = doc.addObject("Part::Feature", os.path.splitext(name)[0] or "Import")
+    obj.Shape = shape
+    obj.Label = os.path.splitext(name)[0] or obj.Name
+
+
 def import_path(ctx: FreeCADContext, path: str, as_sketch: Optional[bool] = None, plane: str = "XY",
                 layers: Optional[Sequence[str]] = None, scale: Optional[float] = None, label: Optional[str] = None,
                 body: Optional[str] = None) -> Dict[str, Any]:
@@ -214,14 +262,7 @@ def import_path(ctx: FreeCADContext, path: str, as_sketch: Optional[bool] = None
     doc = ctx.active_doc(create=True)
     before = {o.Name for o in doc.Objects}
     if ext in CAD_FORMATS:
-        try:
-            import Import  # type: ignore
-
-            Import.insert(path, doc.Name)
-        except Exception:
-            import Part  # type: ignore
-
-            Part.insert(path, doc.Name)
+        insert_cad(doc, path, before)
     elif ext in MESH_FORMATS:
         import Mesh  # type: ignore
 
