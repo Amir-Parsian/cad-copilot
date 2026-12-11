@@ -252,6 +252,27 @@ def place_on_plane(ctx: FreeCADContext, sk, plane: str, offset: float = 0.0, bod
         sk.Placement = plane_placement(ctx, plane, offset)
 
 
+def _face_owner(target):
+    """The object that owns the faces of ``target``. A PartDesign Body's shape is its Tip's shape and
+    the Body contains the new sketch, so attaching to the Body itself would make a dependency cycle:
+    attach to the Tip feature instead (the faces have the same names there)."""
+    if getattr(target, "TypeId", "") != "PartDesign::Body":
+        return target
+    tip = getattr(target, "Tip", None)
+    shape = getattr(tip, "Shape", None)
+    if tip is None or shape is None or shape.isNull():
+        raise ToolError("%s has no solid feature (Tip) to attach to yet; attach to a base plane or to a "
+                        "feature's face instead" % target.Name)
+    return tip
+
+
+def _check_no_cycle(sk, target) -> None:
+    """Refuse an attachment whose target depends on the sketch (directly or via a container)."""
+    if target == sk or target in (getattr(sk, "InListRecursive", None) or []):
+        raise ToolError("cannot attach %s to %s: %s depends on the sketch (circular dependency). Attach to a "
+                        "face of a feature that comes before it instead" % (sk.Name, target.Name, target.Name))
+
+
 def sketch_report(ctx: FreeCADContext, sk) -> Dict[str, Any]:
     d = sketch_details(ctx, sk)
     pl = global_placement(sk)
@@ -313,6 +334,7 @@ def register(reg: ToolRegistry) -> None:
             target = ctx.get_shape_obj(a["attach_object"])
             if not a.get("attach_face"):
                 raise ToolError("attach_face is required with attach_object")
+            target = _face_owner(target)
             face = parse_subelements([a["attach_face"]], "Face")[0]
             try:
                 f = target.Shape.getElement(face)
@@ -320,6 +342,7 @@ def register(reg: ToolRegistry) -> None:
                 raise ToolError("%s has no %s" % (target.Name, face))
             if type(f.Surface).__name__ != "Plane":
                 raise ToolError("%s is not planar; sketches need a planar face" % face)
+            _check_no_cycle(sk, target)
             setattr(sk, sup, (target, [face]))
             sk.MapMode = "FlatFace"
             if offset:
