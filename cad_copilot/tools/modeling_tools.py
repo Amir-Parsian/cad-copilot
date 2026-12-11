@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from .fc import FreeCADContext, element_index, global_placement, parse_subelements
+from .fc import (FreeCADContext, add_to_frame, document_placement, document_shape, element_index, feature_frame,
+                 frame_placement, geo_parent, is_identity, parse_subelements, to_frame)
 from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, num, string, vec3
 
 _PRIMITIVES = {
@@ -102,6 +103,37 @@ def _axis_vec(ctx: FreeCADContext, axis: str):
     return ctx.App.Vector(*{"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}[axis.lower()[-1]])
 
 
+def _input_in(ctx: FreeCADContext, obj, frame, notes: Optional[List[str]] = None):
+    """``obj`` as an input for a new Part feature in ``frame`` (see feature_frame).
+
+    A Part feature reads its inputs' shapes in its own container's coordinates. When ``obj`` sits in a
+    container that is placed differently (another App::Part or assembly, a moved Body), a static copy
+    of its shape, moved into ``frame``'s coordinates, stands in for it so the feature uses it where it
+    is in the document."""
+    rel = to_frame(obj, frame)
+    if is_identity(rel):
+        return obj
+    shape = document_shape(obj)
+    shape.Placement = frame_placement(frame).inverse().multiply(shape.Placement)
+    copy = ctx.active_doc().addObject("Part::Feature", obj.Name + "_placed")
+    copy.Shape = shape
+    copy.Label = obj.Label + " (placed)"
+    add_to_frame(copy, frame)
+    ctx.hide(copy)
+    if notes is not None:
+        notes.append("%s is in another, differently placed container, so a static copy of its shape (%s) was used "
+                     "in its place" % (obj.Name, copy.Name))
+    return copy
+
+
+def _to_local(ctx: FreeCADContext, frame, point=None, direction=None):
+    """A document point or direction in the local coordinates of ``frame``."""
+    inv = frame_placement(frame).inverse()
+    if point is not None:
+        return inv.multVec(point)
+    return inv.Rotation.multVec(direction)
+
+
 def register(reg: ToolRegistry) -> None:
     # ------------------------------------------------------------------
     props = {
@@ -185,28 +217,35 @@ def register(reg: ToolRegistry) -> None:
         base = ctx.get_shape_obj(a["base"])
         tools = [ctx.get_shape_obj(t) for t in a["tools"]]
         op = a["operation"]
+        # The result goes into the base's container, and works on the inputs where they are in the document.
+        frame = feature_frame(base)
+        notes: List[str] = []
+        base_in = _input_in(ctx, base, frame, notes)
+        tools_in = [_input_in(ctx, t, frame, notes) for t in tools]
         if op == "union":
             if len(tools) == 1:
                 res = doc.addObject("Part::Fuse", "Fusion")
-                res.Base, res.Tool = base, tools[0]
+                res.Base, res.Tool = base_in, tools_in[0]
             else:
                 res = doc.addObject("Part::MultiFuse", "Fusion")
-                res.Shapes = [base] + tools
+                res.Shapes = [base_in] + tools_in
         elif op == "intersection":
             if len(tools) == 1:
                 res = doc.addObject("Part::Common", "Common")
-                res.Base, res.Tool = base, tools[0]
+                res.Base, res.Tool = base_in, tools_in[0]
             else:
                 res = doc.addObject("Part::MultiCommon", "Common")
-                res.Shapes = [base] + tools
+                res.Shapes = [base_in] + tools_in
         else:
-            tool = tools[0]
+            tool = tools_in[0]
             if len(tools) > 1:
                 tool = doc.addObject("Part::MultiFuse", "CutTools")
-                tool.Shapes = tools
+                tool.Shapes = tools_in
+                add_to_frame(tool, frame)
                 ctx.hide(tool)
             res = doc.addObject("Part::Cut", "Cut")
-            res.Base, res.Tool = base, tool
+            res.Base, res.Tool = base_in, tool
+        add_to_frame(res, frame)
         _set_if(res, "Refine", a["refine"])
         ctx.hide(base, *tools)
         _label(res, a.get("label"))
@@ -214,7 +253,10 @@ def register(reg: ToolRegistry) -> None:
         info = ctx.describe(res, detail=True)
         if op != "union" and info.get("solids") == 0:
             info["warning"] = "the result is empty - the inputs may not overlap"
-        return {"created": info}
+        out: Dict[str, Any] = {"created": info}
+        if notes:
+            out["notes"] = notes
+        return out
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -250,6 +292,9 @@ def register(reg: ToolRegistry) -> None:
         if not hasattr(obj, prop):
             raise ToolError("%s cannot be transformed" % obj.Name)
         pl = getattr(obj, prop).copy() if hasattr(getattr(obj, prop), "copy") else App.Placement(getattr(obj, prop))
+        # Positions are in document coordinates: work on the placement as seen there (through the containers).
+        frame_pl = frame_placement(geo_parent(obj)) if prop == "Placement" else App.Placement()
+        pl = frame_pl.multiply(pl)
         if a.get("position") is not None:
             pl.Base = ctx.vec(a["position"])
         if a.get("translate") is not None:
@@ -258,7 +303,7 @@ def register(reg: ToolRegistry) -> None:
             rot = App.Rotation(ctx.vec(a.get("rotation_axis") or (0, 0, 1)), float(a["rotation_angle"]))
             center = ctx.vec(a["rotation_center"]) if a.get("rotation_center") is not None else pl.Base
             pl = App.Placement(App.Vector(0, 0, 0), rot, center).multiply(pl)
-        setattr(obj, prop, pl)
+        setattr(obj, prop, frame_pl.inverse().multiply(pl))
         return {"object": obj.Name, "changed": prop, "placement": ctx.describe_placement(pl), "result": ctx.later(obj, False)}
 
     # ------------------------------------------------------------------
@@ -286,10 +331,13 @@ def register(reg: ToolRegistry) -> None:
             if not hasattr(obj, "Shape"):
                 raise ToolError("%s has no shape to copy" % obj.Name)
             new = doc.addObject("Part::Feature", obj.Name + "_copy")
-            new.Shape = obj.Shape.copy()
+            new.Shape = document_shape(obj)  # where obj is in the document, also inside moved containers
             new.Label = obj.Label + " copy"
         else:
             new = doc.copyObject(obj, bool(a["deep"]))
+            parent = geo_parent(obj)
+            if parent is not None and parent.TypeId != "PartDesign::Body":
+                add_to_frame(new, parent)
         if a.get("translate") is not None:
             pl = new.Placement.copy()
             pl.Base = pl.Base.add(ctx.vec(a["translate"]))
@@ -332,9 +380,11 @@ def register(reg: ToolRegistry) -> None:
                 feat.Size = size
         else:
             edges = _edges_for(ctx, obj, a)
+            frame = feature_frame(obj)  # make it where obj is, in obj's container
             feat = ctx.active_doc().addObject("Part::" + kind, kind)
-            feat.Base = obj
+            feat.Base = _input_in(ctx, obj, frame)
             feat.Edges = [(element_index(e), size, size) for e in edges]
+            add_to_frame(feat, frame)
             ctx.hide(obj)
         _label(feat, a.get("label"))
         return {"created": ctx.later(feat), "edges": len(edges)}
@@ -395,10 +445,14 @@ def register(reg: ToolRegistry) -> None:
             flip_prop = "Reversed"
             _set_if(feat, "Reversed", bool(a["inward"]))
         else:
+            frame = feature_frame(obj)  # make it where obj is, in obj's container
+            source = _input_in(ctx, obj, frame)
+            ref_bb = source.Shape.BoundBox
             feat = doc.addObject("Part::Thickness", "Thickness")
-            feat.Faces = (obj, faces)
+            feat.Faces = (source, faces)
             feat.Value = -t if a["inward"] else t
             flip_prop = "Value"
+            add_to_frame(feat, frame)
             ctx.hide(obj)
         doc.recompute()
         # The sign convention differs between versions/feature types: verify against the bounding box.
@@ -452,11 +506,13 @@ def register(reg: ToolRegistry) -> None:
                 _set_if(feat, "UseCustomVector", True)
                 _set_if(feat, "Direction", ctx.vec(a["direction"]))
         else:
+            frame = feature_frame(profile)  # make it where the profile is, in its container
             feat = doc.addObject("Part::Extrusion", "Extrude")
-            feat.Base = profile
+            feat.Base = _input_in(ctx, profile, frame)
+            add_to_frame(feat, frame)
             if a.get("direction") is not None:
                 feat.DirMode = "Custom"
-                feat.Dir = ctx.vec(a["direction"])
+                feat.Dir = _to_local(ctx, frame, direction=ctx.vec(a["direction"]))
             else:
                 feat.DirMode = "Normal"
             feat.LengthFwd = length
@@ -509,8 +565,10 @@ def register(reg: ToolRegistry) -> None:
         if not a.get("target"):
             raise ToolError("%s is not in a Body; give 'target' (the object to cut from)" % profile.Name)
         target = ctx.get_shape_obj(a["target"])
+        frame = feature_frame(target)  # cut where the target is, in its container
         tool = doc.addObject("Part::Extrusion", "PocketTool")
         tool.Base = profile
+        add_to_frame(tool, feature_frame(profile))
         tool.DirMode = "Normal"
         tool.Solid = True
         if a["through_all"]:
@@ -521,8 +579,12 @@ def register(reg: ToolRegistry) -> None:
             tool.Symmetric = bool(a["symmetric"])
             # like a PartDesign pocket: cut against the sketch normal unless reversed
             tool.Reversed = not a["reversed"]
+        notes: List[str] = []
+        if not is_identity(to_frame(tool, frame)):
+            doc.recompute()  # the tool's shape, to place it in the target's container
         cut = doc.addObject("Part::Cut", "Pocket")
-        cut.Base, cut.Tool = target, tool
+        cut.Base, cut.Tool = _input_in(ctx, target, frame, notes), _input_in(ctx, tool, frame, notes)
+        add_to_frame(cut, frame)
         _set_if(cut, "Refine", True)
         ctx.hide(profile, tool, target)
         _label(cut, a.get("label"))
@@ -530,7 +592,10 @@ def register(reg: ToolRegistry) -> None:
         info = ctx.describe(cut, detail=True)
         if target.Shape.Volume and abs(cut.Shape.Volume - target.Shape.Volume) < 1e-9:
             info["warning"] = "nothing was removed - the cut does not intersect the target; try reversed=true"
-        return {"created": info}
+        out: Dict[str, Any] = {"created": info}
+        if notes:
+            out["notes"] = notes
+        return out
 
     # ------------------------------------------------------------------
     @reg.tool(
@@ -569,9 +634,12 @@ def register(reg: ToolRegistry) -> None:
         else:
             if a["subtractive"]:
                 raise ToolError("subtractive revolve needs a sketch inside a Body; otherwise revolve and use boolean cut")
+            frame = feature_frame(profile)  # make it where the profile is, in its container
             feat = doc.addObject("Part::Revolution", "Revolve")
-            feat.Source = profile
-            pl = global_placement(profile)
+            feat.Source = _input_in(ctx, profile, frame)
+            add_to_frame(feat, frame)
+            # the axis in the container's coordinates
+            pl = frame_placement(frame).inverse().multiply(document_placement(profile))
             if axis == "sketch_v":
                 feat.Axis = pl.Rotation.multVec(App.Vector(0, 1, 0))
                 feat.Base = pl.Base
@@ -579,8 +647,8 @@ def register(reg: ToolRegistry) -> None:
                 feat.Axis = pl.Rotation.multVec(App.Vector(1, 0, 0))
                 feat.Base = pl.Base
             else:
-                feat.Axis = _axis_vec(ctx, axis)
-                feat.Base = App.Vector(0, 0, 0)
+                feat.Axis = _to_local(ctx, frame, direction=_axis_vec(ctx, axis))
+                feat.Base = _to_local(ctx, frame, point=App.Vector(0, 0, 0))
             feat.Angle = float(a["angle"])
             feat.Solid = True
         ctx.hide(profile)
@@ -648,11 +716,17 @@ def register(reg: ToolRegistry) -> None:
             _label(feat, a.get("label"))
             return {"created": ctx.later(feat)}
 
+        # Make the pattern where obj is, in its container; axes, directions and points are document ones.
+        frame = feature_frame(obj)
+        source = _input_in(ctx, obj, frame)
+        local_center = _to_local(ctx, frame, point=center)
         if kind == "mirror":
             feat = doc.addObject("Part::Mirroring", "Mirror")
-            feat.Source = obj
-            feat.Normal = {"XY": App.Vector(0, 0, 1), "XZ": App.Vector(0, 1, 0), "YZ": App.Vector(1, 0, 0)}[a["plane"]]
-            feat.Base = center
+            feat.Source = source
+            normal = {"XY": App.Vector(0, 0, 1), "XZ": App.Vector(0, 1, 0), "YZ": App.Vector(1, 0, 0)}[a["plane"]]
+            feat.Normal = _to_local(ctx, frame, direction=normal)
+            feat.Base = local_center
+            add_to_frame(feat, frame)
             _label(feat, a.get("label"))
             return {"created": ctx.later(feat), "note": "the original is kept; fuse them with boolean union if needed"}
 
@@ -662,13 +736,15 @@ def register(reg: ToolRegistry) -> None:
             Draft = None
         if Draft is not None:
             if kind == "linear":
-                step = _axis_vec(ctx, a["direction"]) * float(a["spacing"])
-                feat = Draft.make_ortho_array(obj, v_x=step, v_y=App.Vector(0, 1, 0), v_z=App.Vector(0, 0, 1),
+                step = _to_local(ctx, frame, direction=_axis_vec(ctx, a["direction"])) * float(a["spacing"])
+                feat = Draft.make_ortho_array(source, v_x=step, v_y=App.Vector(0, 1, 0), v_z=App.Vector(0, 0, 1),
                                               n_x=a["count"], n_y=1, n_z=1, use_link=False)
             else:
-                feat = Draft.make_polar_array(obj, number=a["count"], angle=float(a["angle"]), center=center, use_link=False)
-                feat.Axis = _axis_vec(ctx, a["axis"])
+                feat = Draft.make_polar_array(source, number=a["count"], angle=float(a["angle"]), center=local_center,
+                                              use_link=False)
+                feat.Axis = _to_local(ctx, frame, direction=_axis_vec(ctx, a["axis"]))
             _set_if(feat, "Fuse", True)
+            add_to_frame(feat, frame)
         else:  # static fallback without Draft
             import Part  # type: ignore
 
@@ -676,14 +752,14 @@ def register(reg: ToolRegistry) -> None:
             step_angle = total / a["count"] if abs(total - 360.0) < 1e-9 else total / (a["count"] - 1)
             shapes = []
             for i in range(a["count"]):
-                s = obj.Shape.copy()
+                s = document_shape(obj)
                 if kind == "linear":
                     s.translate(_axis_vec(ctx, a["direction"]) * (float(a["spacing"]) * i))
                 else:
                     s.rotate(center, _axis_vec(ctx, a["axis"]), step_angle * i)
                 shapes.append(s)
             feat = doc.addObject("Part::Feature", "Array")
-            feat.Shape = Part.makeCompound(shapes)
+            feat.Shape = Part.makeCompound(shapes)  # in document coordinates, at the top level
             ctx.hide(obj)
         _label(feat, a.get("label"))
         return {"created": ctx.later(feat)}
@@ -730,8 +806,10 @@ def register(reg: ToolRegistry) -> None:
             feat.Profile = profs[0]
             feat.Sections = profs[1:]
         else:
+            frame = feature_frame(profs[0])  # make it where the profiles are, in their container
             feat = doc.addObject("Part::Loft", "Loft")
-            feat.Sections = profs
+            feat.Sections = [_input_in(ctx, p, frame) for p in profs]
+            add_to_frame(feat, frame)
             feat.Solid = True
         feat.Ruled = bool(a["ruled"])
         feat.Closed = bool(a["closed"])
@@ -765,9 +843,11 @@ def register(reg: ToolRegistry) -> None:
             if a["frenet"]:
                 _set_if(feat, "Mode", "Frenet")
         else:
+            frame = feature_frame(prof)  # make it where the profile is, in its container
             feat = doc.addObject("Part::Sweep", "Sweep")
-            feat.Sections = [prof]
-            feat.Spine = (path, edges)
+            feat.Sections = [_input_in(ctx, prof, frame)]
+            feat.Spine = (_input_in(ctx, path, frame), edges)
+            add_to_frame(feat, frame)
             feat.Solid = True
             feat.Frenet = bool(a["frenet"])
         ctx.hide(prof, path)
