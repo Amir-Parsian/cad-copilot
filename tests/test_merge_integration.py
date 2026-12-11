@@ -51,3 +51,19 @@ def test_retry_sends_the_attachments_again(web):  # noqa: F811
     assert any(isinstance(b, ImageBlock) for b in sent) and sent[-1].text == "what is this?"
     users = [e for e in c.json("GET", "/api/projects/" + pid)[1]["transcript"] if e["kind"] == "user"]
     assert len(users) == 1 and users[0]["attachments"][0]["id"] == meta["id"]
+
+
+def test_the_loop_guard_note_is_not_a_request():
+    from cad_copilot.agent.guard import NUDGE_PREFIX
+    from cad_copilot.llm.attachments import LOOP_GUARD_PREFIX
+    from cad_copilot.llm.types import ToolCall, ToolResult
+
+    assert LOOP_GUARD_PREFIX == NUDGE_PREFIX
+    messages = [Message("user", [TextBlock("make a box")]),
+                Message("assistant", [ToolCall("t1", "measure", {})]),
+                Message("user", [ToolResult("t1", "measure", "{}"), TextBlock(NUDGE_PREFIX + " Try something else.")]),
+                Message("assistant", [TextBlock("Done.")])]
+    assert [t.text for t in user_turns(messages)] == ["make a box"]
+    assert user_texts(messages) == ["make a box"]
+    entries = transcript_entries(messages)
+    assert [e["kind"] for e in entries] == ["user", "tool", "notice", "assistant"]

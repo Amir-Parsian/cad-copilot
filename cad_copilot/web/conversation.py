@@ -28,7 +28,7 @@ import re
 import uuid
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from ..llm.attachments import is_attachment_note
+from ..llm.attachments import is_agent_note
 from ..llm.types import DocumentBlock, ImageBlock, Message, TextBlock, ToolCall, ToolResult
 
 IMAGES_DIR = "images"
@@ -200,7 +200,7 @@ def user_turns(messages: Sequence[Message]) -> List[UserTurn]:
                 if attached_at is None:
                     attached_at = bi
                 attached.append(b)
-            elif is_attachment_note(b):
+            elif is_agent_note(b):
                 continue
             elif isinstance(b, TextBlock):
                 start = attached_at if attached_at is not None else bi

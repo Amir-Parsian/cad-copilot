@@ -246,6 +246,17 @@ example Ollama's `num_ctx`). In `config.json` these are `context_management`, `k
 `compact_threshold` (0.7 = 70%), `summary_profile` (a profile name or id) and each profile's
 `context_window`.
 
+### Cost and limits
+
+Under the chat, the app shows each request's tokens (and how many came from the provider's prompt
+cache) with an estimated cost, plus the conversation's and the project's; **⋯ → Usage and cost…** has
+the details. The FreeCAD panel and the CLI (`/usage`) show the same. Prices come from a built-in table
+of list prices (a profile can set `price_in_per_mtok` and `price_out_per_mtok`); other models show
+"price unknown". **Settings → Behaviour → Cost and limits** sets budgets per request, per day and per
+project, in dollars or tokens: the copilot warns at 80% and pauses at the limit, with a way to continue.
+A loop guard stops tool loops that repeat the same call, keep failing or stop changing the model. See
+[docs/cost.md](docs/cost.md) for where the tokens go and what each setting saves.
+
 ### What is sent to the model provider
 
 **CAD Copilot asks before it sends anything to a model service outside your computer**, also for
@@ -627,10 +638,10 @@ FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat --profile Ollama
 ```
 
 Interactive commands: `/new`, `/undo`, `/compact` (summarize the conversation so far for the model), `/usage`
-(tokens used and the size of the conversation), `/image file` (attach an image or PDF to the next message),
-`/save file.FCStd`, `/export file.md|file.json`, `/quit`.
+(tokens used, estimated cost and the size of the conversation), `/image file` (attach an image or PDF to
+the next message), `/save file.FCStd`, `/export file.md|file.json`, `/quit`.
 `--image drawing.pdf` (repeatable) attaches images or PDF drawings to the first request.
-`--yes` auto-approves `run_python`. `--resume conversation.json` continues a saved chat.
+`--yes` auto-approves `run_python`; `--max-steps N` and `--budget USD` limit each request. `--resume conversation.json` continues a saved chat.
 Without the GUI, `capture_view` renders the model in software, so vision models can check their work
 here too. `serve` starts the [web server](#run-it-as-a-web-server-instead), and `mcp` starts the
 [MCP server](#use-from-an-mcp-client).

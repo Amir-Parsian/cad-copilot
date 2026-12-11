@@ -501,6 +501,26 @@ class FreeCADContext(ToolContext):
             del self.undo_turns[:-MAX_UNDO_TURNS]
         self.turn_transactions = []
 
+    def document_fingerprint(self, max_objects: int = 300) -> Any:
+        """A cheap summary of the open documents' state, for the agent's loop guard: equal fingerprints
+        mean nothing visible changed (objects, labels, sizes, topology, areas, errors)."""
+        items: List[Any] = []
+        for name in sorted(self.App.listDocuments()):
+            doc = self.App.getDocument(name)
+            items.append(name)
+            for o in list(doc.Objects)[:max_objects]:
+                entry: List[Any] = [o.Name, o.Label, o.TypeId, tuple(getattr(o, "State", []) or [])]
+                shape = getattr(o, "Shape", None)
+                try:
+                    if shape is not None and not shape.isNull():
+                        bb = shape.BoundBox
+                        entry += [round(v, 4) for v in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax, bb.YMax, bb.ZMax)]
+                        entry += [len(shape.Faces), len(shape.Edges), round(shape.Area, 3)]
+                except Exception:
+                    pass
+                items.append(tuple(entry))
+        return hash(tuple(items))
+
     def run_command(self, tool: Tool, args: Dict[str, Any]) -> Any:
         """Run a tool the user started directly (a toolbar command). A change it makes becomes the step
         that undo_turn reverts, as if it were a turn of its own; if it fails, the last turn stays undoable."""

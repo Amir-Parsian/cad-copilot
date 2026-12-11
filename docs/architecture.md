@@ -124,6 +124,17 @@ The agent reports compaction with `AgentEvent("status", {"state": "compacting"})
 `AgentEvent("compacted", {...})`. Conversations are saved in session format 2 with the checkpoint in
 `meta["checkpoint"]`; format 1 files still load.
 
+### Cost control
+`agent/usage.py` prices every model call (`CostMeter`, with prices from `llm/pricing.py`), keeps the
+totals on disk (`UsageLedger`: per project in the web app) and checks the budgets before each model call;
+the agent reports them in `usage` events (`cost`) and `budget` events. `agent/guard.py` is the loop guard:
+after each step it compares the tool calls, their results and the document's fingerprint
+(`FreeCADContext.document_fingerprint`) with the steps before, and either appends a nudge to the tool
+results or ends the turn with status "loop" (`loop_guard` events). `agent/toolsets.py` is the opt-in lean
+tool set (`load_tools`). Request bodies keep a stable prefix for prompt caching; Anthropic gets cache
+breakpoints after the system prompt and at the end of the request. Measurements and numbers:
+[cost.md](cost.md).
+
 ### Portable tool schemas
 Tool schemas use only what every provider accepts: no type unions, no free-form objects (the registry
 enforces this). Gemini gets an automatically reduced OpenAPI-subset copy. Arguments are validated and

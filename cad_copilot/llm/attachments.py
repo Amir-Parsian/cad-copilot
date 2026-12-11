@@ -314,6 +314,17 @@ def is_attachment_note(block: Any) -> bool:
     return isinstance(block, TextBlock) and block.text.startswith(ATTACHMENT_NOTE_PREFIX)
 
 
+# The loop guard's note to the model (agent/guard.py NUDGE_PREFIX, repeated here so this module does not
+# import the agent): like the attachment note, in a user message but not written by the user.
+LOOP_GUARD_PREFIX = "[CAD Copilot loop guard]"
+
+
+def is_agent_note(block: Any) -> bool:
+    """A text block in a user message that the agent added, not the user (see the two prefixes above)."""
+    return isinstance(block, TextBlock) and (block.text.startswith(ATTACHMENT_NOTE_PREFIX)
+                                             or block.text.startswith(LOOP_GUARD_PREFIX))
+
+
 def split_supported(blocks: Sequence[Any], images: bool, documents: bool) -> Tuple[List[Any], List[str]]:
     """(the attachments a model accepts, a note for each it does not)."""
     kept: List[Any] = []

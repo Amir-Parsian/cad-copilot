@@ -20,6 +20,7 @@
   <script src="/static/markdown.js" defer></script>
   <script src="/static/transcript.js" defer></script>
   <script src="/static/attachments.js" defer></script>
+  <script src="/static/cost.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -93,6 +94,8 @@
                       title="Reopen, rename or delete earlier conversations">Conversations…</button></li>
               <li role="none"><button type="button" role="menuitem" data-action="history"
                       title="Every version of the model: restore or download one">Version history…</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="usage"
+                      title="Tokens and estimated cost of this project's conversations, prices and budgets">Usage and cost…</button></li>
               <li role="none"><button type="button" role="menuitem" data-action="delete" class="danger">Delete project…</button></li>
             </ul>
           </div>
@@ -106,6 +109,7 @@
         <section class="chat" aria-label="Conversation">
           <div id="transcript" class="transcript" aria-live="polite"></div>
           <div id="status" class="status muted small"></div>
+          <div id="cost-bar" class="cost-bar muted small" aria-live="polite" hidden></div>
           <form id="composer" class="composer">
             <div id="selection" class="selection" hidden>
               <span class="muted small">Selected:</span>
@@ -199,6 +203,14 @@
   <div class="preview-body"><img id="preview-img" alt=""></div>
 </dialog>
 
+<dialog id="cost-dialog" class="cost-dialog" aria-labelledby="cost-title">
+  <div class="cost-head">
+    <h2 id="cost-title">Usage and cost</h2>
+    <button type="button" class="btn" id="cost-close">Close</button>
+  </div>
+  <div id="cost-body" class="cost-body"></div>
+</dialog>
+
 <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
   <form method="dialog" id="settings-form" class="settings-form" novalidate>
     <header class="settings-head">
@@ -289,6 +301,33 @@
         <p class="muted small">CAD Copilot asks before it sends anything to a model service outside this
           computer. Withdraw a permission to be asked again.</p>
         <div id="st-consent"></div>
+
+        <h3>Cost and limits</h3>
+        <p class="muted small">Costs are estimates from each model's published prices (a profile's options can set
+          <code>price_in_per_mtok</code> and <code>price_out_per_mtok</code>). 0 means no limit. The copilot warns at 80%
+          of a limit and pauses at the limit.</p>
+        <div class="st-pair">
+          <label>Budget per request <span class="muted small">(US$)</span>
+            <input id="st-budget-turn-usd" type="number" min="0" step="0.05"></label>
+          <label>Tokens per request <span class="muted small">(input incl. cached, and output)</span>
+            <input id="st-budget-turn-tokens" type="number" min="0" step="10000"></label>
+        </div>
+        <div class="st-pair">
+          <label>Budget per day <span class="muted small">(US$, per project)</span>
+            <input id="st-budget-day-usd" type="number" min="0" step="0.5"></label>
+          <label>Tokens per day <span class="muted small">(per project)</span>
+            <input id="st-budget-day-tokens" type="number" min="0" step="100000"></label>
+        </div>
+        <div class="st-pair">
+          <label>Budget per project <span class="muted small">(US$)</span>
+            <input id="st-budget-project-usd" type="number" min="0" step="1"></label>
+          <label>Tokens per project <span class="muted small">(all its conversations)</span>
+            <input id="st-budget-project-tokens" type="number" min="0" step="1000000"></label>
+        </div>
+        <label class="check"><input id="st-loop-guard" type="checkbox"> Stop the copilot when it goes round in circles
+          (the same call again and again, repeated failures, no change to the model)</label>
+        <label class="check"><input id="st-lean" type="checkbox"> Lean tool set: send the drawing, assembly and
+          cutting-file tools only when the copilot asks for them (smaller requests)</label>
 
         <h3 id="st-tools-title">Tools the copilot may use</h3>
         <ul id="st-tools" class="st-tools" aria-labelledby="st-tools-title"></ul>

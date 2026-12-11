@@ -56,7 +56,13 @@ class Tool:
     category: str = "general"
 
     def spec(self) -> ToolSpec:
-        return ToolSpec(self.name, self.description, self.parameters)
+        return ToolSpec(self.name, compact_description(self.description), self.parameters)
+
+
+def compact_description(text: str) -> str:
+    """A description as sent to the model: without the indentation of the docstring it was written
+    in (every request carries every tool's description, so the spaces add up)."""
+    return "\n".join(line.strip() for line in (text or "").strip().splitlines())
 
 
 class ToolContext:
