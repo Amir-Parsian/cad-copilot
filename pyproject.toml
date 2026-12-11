@@ -25,7 +25,7 @@ cad-copilot-app = "cad_copilot.desktop.launcher:main"  # the desktop app, withou
 include = ["cad_copilot*"]
 
 [tool.setuptools.package-data]
-cad_copilot = ["resources/icons/*.svg", "web/static/*"]
+cad_copilot = ["resources/icons/*.svg", "resources/demos/*.json", "resources/samples/*", "web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

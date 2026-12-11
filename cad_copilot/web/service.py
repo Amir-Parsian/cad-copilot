@@ -38,9 +38,11 @@ from ..llm.types import Message, TextBlock, ToolCall, ToolResult
 from ..tools import standards
 from ..tools.materials import MATERIALS
 from ..tools.registry import ToolError, ToolOutput, truncate
+from . import demos as demo_files
 from .features import features_public
 from .settings import apply_update, profile_from_json, public_settings
 from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
+from .templates import find_template, templates_public
 
 # One project is one document, which the server opens and saves itself.
 WEB_DISABLED_TOOLS = ("manage_document",)
@@ -492,6 +494,10 @@ def _busy_error() -> StoreError:
 
 
 class ProjectService:
+    # recorded demos (web/demos.py) and how fast they play (1: at a pace people can follow, 0: at once)
+    demo_dir: str = demo_files.DEMOS_DIR
+    demo_pace: float = 1.0
+
     def __init__(
         self,
         store: ProjectStore,
@@ -658,7 +664,8 @@ class ProjectService:
     def _summary(self, p: Project) -> Dict[str, Any]:
         rt = self._runtimes.get(p.id)
         return {"id": p.id, "name": p.name, "description": p.description, "profile": p.profile,
-                "created": p.created, "updated": p.updated, "busy": bool(rt is not None and rt.busy)}
+                "created": p.created, "updated": p.updated, "busy": bool(rt is not None and rt.busy),
+                "demo": p.demo}
 
     def list_projects(self) -> List[Dict[str, Any]]:
         return [self._summary(p) for p in self.store.list()]
@@ -1136,6 +1143,121 @@ class ProjectService:
             rt.auto_approve = False
             rt.turn = None
             self.store.save_conversation(pid, None)
+
+    # ------------------------------------------------------------------
+    # first run: template cards and recorded demos (web/templates.py, web/demos.py)
+    # ------------------------------------------------------------------
+    def welcome(self) -> Dict[str, Any]:
+        """The welcome screen: template cards, and the demos with the project each was last played in."""
+        played: Dict[str, str] = {}
+        for p in sorted(self.store.list(), key=lambda p: p.created):
+            if p.demo:
+                played[p.demo] = p.id
+        demos = []
+        for demo in demo_files.list_demos(self.demo_dir):
+            item = demo.public()
+            item["project"] = played.get(demo.id)
+            demos.append(item)
+        tools = [t.name for t in self._tools()]
+        return {"templates": templates_public(tools, self.load_settings().disabled_tools), "demos": demos}
+
+    def _add_sample(self, pid: str, name: str) -> Dict[str, Any]:
+        """Add a sample file that ships with CAD Copilot to the project and its model."""
+        try:
+            path = demo_files.sample_path(name)
+        except ValueError as exc:
+            raise StoreError(str(exc), 404)
+        with open(path, "rb") as fh:
+            return self.upload(pid, name, fh, os.path.getsize(path))
+
+    def start_template(self, template_id: Any, sample: Any = False) -> Dict[str, Any]:
+        """A new project for a template card: {project, prompt, upload}. The page puts ``prompt`` in the
+        message box; ``upload`` is the kind of file the user should add first ("" when none, or when the
+        template's sample file was added because ``sample`` is true)."""
+        try:
+            t = find_template(str(template_id or ""))
+        except KeyError:
+            raise NotFound("no template %r" % str(template_id)[:80])
+        p = self.store.create(t.title, t.summary, "")
+        upload = t.upload
+        if sample and t.sample:
+            self._add_sample(p.id, t.sample)
+            upload = ""
+        return {"project": self.project(p.id), "prompt": t.prompt, "upload": upload}
+
+    def start_demo(self, demo_id: Any) -> Dict[str, Any]:
+        """Play a recorded demo in a new project: {project, turn}. The turn streams like a chat turn; its
+        tool calls run for real, only the model's replies come from the recording, so no API key is needed."""
+        demo = demo_files.find_demo(str(demo_id or ""), self.demo_dir)
+        if demo is None:
+            raise NotFound("no demo %r" % str(demo_id)[:80])
+        p = self.store.create(_one_line(demo.project), clean_text(demo.summary, 2000), "")
+
+        def mark(project: Project) -> None:
+            project.demo = demo.id
+
+        self.store.update(p.id, mark)
+        for name in demo.samples:
+            self._add_sample(p.id, name)
+        rt = self._rt(p.id)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            agent = self._demo_agent(rt, demo)
+            turn = rt.turn = Turn(demo.prompts[0])
+        threading.Thread(target=self._run_demo, args=(rt, agent, turn, demo), name="cad-copilot-demo",
+                         daemon=True).start()
+        return {"project": self.project(p.id), "turn": turn.id}
+
+    def _demo_agent(self, rt: _Runtime, demo: Any) -> Agent:
+        """The project's agent with the demo's replaying provider. Every tool is offered as when it was
+        recorded; the user's next turn gets their own model, tools and settings (_prepare_agent)."""
+        from ..copilot import agent_settings
+
+        settings = self.load_settings()
+        registry = self.registry_factory(list(WEB_DISABLED_TOOLS))
+        system = build_system_prompt(self.freecad_version(), settings.custom_instructions,
+                                     DESKTOP_PROMPT if self.desktop else ENVIRONMENT_PROMPT)
+        options = agent_settings(settings)
+        options.max_steps = max(options.max_steps, len(demo.cassette.interactions) + 1)
+        options.context_management = False  # a summary request would not be in the recording
+        options.disabled_tools = ()
+        ctx = self.in_project(rt, lambda: rt.ctx)
+        agent = Agent(demo_files.demo_provider(demo, self.demo_pace), registry, ctx, system, options,
+                      executor=_ProjectExecutor(self, rt), approver=self._approver(rt),
+                      context_builder=lambda: self._context(rt))
+        rt.agent = agent
+        return agent
+
+    def _run_demo(self, rt: _Runtime, agent: Agent, turn: Turn, demo: Any) -> None:
+        """Like _run_turn, for each of the demo's prompts in turn."""
+        status = "error"
+
+        def forward(ev: AgentEvent) -> None:
+            data = event_json(ev)
+            if data is not None and not (data["kind"] == "usage" and demo.label == "scripted"):
+                turn.emit(data)  # a script's replies used no tokens: show no counts
+
+        for prompt in demo.prompts:
+            turn.emit({"kind": "user", "text": prompt})
+            try:
+                status = agent.run(prompt, on_event=forward, cancel=turn.cancel).status
+            except Exception as exc:  # never let a turn die silently
+                status = "error"
+                turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
+                turn.emit({"kind": "turn_end", "status": "error", "error": str(exc)})
+            if status != "done":
+                break
+        try:
+            self._persist(rt)
+        except Exception as exc:
+            turn.emit({"kind": "error", "message": "Could not save the project: %s" % exc})
+        try:
+            files = self.store.list_files(rt.pid)
+        except Exception:
+            files = []
+        turn.emit({"kind": "done", "status": status, "files": files})
+        turn.finish()
 
 
 # ----------------------------------------------------------------------

@@ -73,6 +73,8 @@ class Project:
     primary_file: str = ""
     # name (relative to files/) -> {"source": "upload", "added": time, "imported": bool}
     files: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    # the recorded demo this project was made from (web/demos.py); "" for the user's own projects
+    demo: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

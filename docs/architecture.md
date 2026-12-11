@@ -444,6 +444,18 @@ is the same page the web app serves, so there is one UI to maintain.
   the file kind `2d`, as uploaded drawings do; a PDF has the kind `drawing`, which is listed and
   downloaded but never imported. The page previews SVG files through an `<img>`, so an SVG (uploaded
   ones included) cannot run scripts; file downloads also carry a sandboxing Content-Security-Policy.
+- **First run** ([user guide](first-run.md)). `static/welcome.js` draws the welcome screen, the starters
+  in an empty conversation, the banner on demo projects and the "connect a model" card that `send()`
+  shows instead of posting when no profile is ready. `GET /api/welcome` lists the template cards
+  (`web/templates.py`, filtered by the tools on offer like the search's features) and the demos
+  (`web/demos.py`). `POST /api/welcome/template` makes a project (optionally with a sample file from
+  `resources/samples`); the page puts the starter request in the message box. `POST /api/welcome/demo`
+  makes a project marked `demo` and plays the demo's prompts in one `Turn`: `_demo_agent` builds the
+  project's agent with the recording's own adapter and `PacedReplay` (a `ReplayHttp` that paces the
+  replies) as its HTTP client, every tool offered and compaction off (a summary request is not in the
+  recording); the tool calls go through the usual executor on the FreeCAD thread. The next chat turn
+  goes through `_prepare_agent`, which swaps in the user's provider, tools and settings and keeps the
+  history.
 - **Security.** Changes need an `X-CAD-Copilot` request header, which other web sites cannot send
   without a CORS preflight that the server never grants. On a loopback address the `Host` header must
   be a loopback name (DNS-rebinding guard). Upload names are reduced to a plain file name, and file

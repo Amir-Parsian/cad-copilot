@@ -36,6 +36,11 @@ JSON API (all paths under ``/api``)::
     POST   /projects/<id>/stop | undo | reset
     POST   /projects/<id>/compact             compact the conversation for the model -> {turn}
     POST   /projects/<id>/approve             {id, decision: run | always | deny}
+    GET    /welcome                           template cards and recorded demos for the welcome screen
+    POST   /welcome/template                  {template, sample?} -> {project, prompt, upload}: a project
+                                           for a template card (sample: start with its sample file)
+    POST   /welcome/demo                      {demo} -> {project, turn}: play a recorded demo in a new
+                                           project (real tools and FreeCAD, recorded replies, no API key)
 
 Requests that change something must carry the ``X-CAD-Copilot`` header. Browsers
 only send custom headers from pages on the same origin, so other web sites
@@ -115,6 +120,9 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("POST", r"/api/projects/%s/reset" % _PID, "reset"),
         ("POST", r"/api/projects/%s/compact" % _PID, "compact"),
         ("POST", r"/api/projects/%s/approve" % _PID, "approve"),
+        ("GET", r"/api/welcome", "welcome"),
+        ("POST", r"/api/welcome/template", "start_template"),
+        ("POST", r"/api/welcome/demo", "start_demo"),
     )
 ]
 
@@ -542,6 +550,16 @@ class Handler(BaseHTTPRequestHandler):
         data = self._body_json()
         self.svc.answer_approval(pid, str(data.get("id") or ""), str(data.get("decision") or ""))
         self._json({"ok": True})
+
+    def h_welcome(self) -> None:
+        self._json(self.svc.welcome())
+
+    def h_start_template(self) -> None:
+        data = self._body_json()
+        self._json(self.svc.start_template(data.get("template"), bool(data.get("sample"))), 201)
+
+    def h_start_demo(self) -> None:
+        self._json(self.svc.start_demo(self._body_json().get("demo")), 202)
 
 
 def content_disposition(name: str) -> str:

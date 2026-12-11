@@ -6,10 +6,12 @@
   <title>CAD Copilot</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/welcome.css">
   <script src="/static/viewer.js" defer></script>
   <script src="/static/settings.js" defer></script>
   <script src="/static/ribbon.js" defer></script>
   <script src="/static/search.js" defer></script>
+  <script src="/static/welcome.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -20,6 +22,7 @@
             title="Find commands, what the copilot can do, projects, objects and files">
       <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg><span class="search-open-text">Search…</span><kbd id="search-kbd">Ctrl K</kbd></button>
     <button type="button" id="new-project" class="btn primary block">+ New project</button>
+    <button type="button" id="welcome-open" class="btn block welcome-open" title="Template cards and recorded demos">Templates &amp; demos</button>
     <nav aria-label="Projects">
       <ul id="project-list" class="project-list"></ul>
     </nav>
