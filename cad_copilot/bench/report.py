@@ -42,8 +42,17 @@ def _avg(values: Sequence[float]) -> float:
     return sum(values) / len(values) if values else 0.0
 
 
+def run_tier(run: Dict[str, Any], tiers: Optional[Dict[str, str]] = None) -> str:
+    """A run's tier: recorded in the run, else the task's (``tiers``: task id -> tier), else basic."""
+    return run.get("tier") or (tiers or {}).get(run.get("task", "")) or "basic"
+
+
+def _task_tiers(results: Dict[str, Any]) -> Dict[str, str]:
+    return {t["id"]: t["tier"] for t in results.get("tasks") or [] if t.get("tier")}
+
+
 def finish_results(results: Dict[str, Any]) -> Dict[str, Any]:
-    """Add costs and the ``summary`` block (per profile, per category, per task) to ``results``."""
+    """Add costs and the ``summary`` block (per profile, tier, category and task) to ``results``."""
     prices = {p["label"]: p.get("prices") or {} for p in results.get("profiles", [])}
     runs = [r for r in results.get("runs", []) if r]
     for r in runs:
@@ -54,7 +63,8 @@ def finish_results(results: Dict[str, Any]) -> Dict[str, Any]:
             labels.append(r.get("profile"))
     categories = sorted({r.get("category", "") for r in runs})
     task_ids = [t["id"] for t in results.get("tasks", [])] or sorted({r["task"] for r in runs})
-    summary: Dict[str, Any] = {"profiles": {}, "categories": {}, "tasks": {}}
+    summary: Dict[str, Any] = {"profiles": {}, "tiers": {}, "categories": {}, "tasks": {}}
+    tiers = _task_tiers(results)
     for label in labels:
         rs = [r for r in runs if r.get("profile") == label]
         passed = sum(1 for r in rs if r.get("passed"))
@@ -78,6 +88,12 @@ def finish_results(results: Dict[str, Any]) -> Dict[str, Any]:
             "avg_seconds": _avg([r.get("seconds", 0.0) for r in rs]),
             "cost": round(sum(costs), 6) if costs and len(costs) == len(rs) else None,
         }
+    for tier in sorted({run_tier(r, tiers) for r in runs}):
+        summary["tiers"][tier] = {}
+        for label in labels:
+            rs = [r for r in runs if r.get("profile") == label and run_tier(r, tiers) == tier]
+            passed = sum(1 for r in rs if r.get("passed"))
+            summary["tiers"][tier][label] = {"runs": len(rs), "passed": passed, "pass_rate": _rate(passed, len(rs))}
     for cat in categories:
         summary["categories"][cat] = {}
         for label in labels:
@@ -192,6 +208,19 @@ def render_markdown(results: Dict[str, Any]) -> str:
     if any(set(st) - {"done"} for st in statuses.values()):
         out += ["Run endings: " + "; ".join("%s: %s" % (_md(label), ", ".join("%s %d" % (_md(k), v) for k, v in sorted(st.items())))
                                           for label, st in statuses.items()), ""]
+
+    tier_summary = summary.get("tiers") or {}
+    if len(tier_summary) > 1 or any(t != "basic" for t in tier_summary):
+        tasks_per_tier: Dict[str, int] = {}
+        for t in results.get("tasks") or []:
+            tasks_per_tier[t.get("tier") or "basic"] = tasks_per_tier.get(t.get("tier") or "basic", 0) + 1
+        out += ["## Pass rate by tier", "", "| Tier | Tasks | " + " | ".join(_md(lb) for lb in labels) + " |",
+                "|---|---:|" + "---:|" * len(labels)]
+        for tier, per in sorted(tier_summary.items()):
+            cells = ["%s (%d/%d)" % (fmt_pct(per[lb]["pass_rate"]), per[lb]["passed"], per[lb]["runs"])
+                     if per[lb]["runs"] else "-" for lb in labels]
+            out.append("| %s | %d | %s |" % (_md(tier), tasks_per_tier.get(tier, 0), " | ".join(cells)))
+        out.append("")
 
     out += ["## Pass rate by category", "", "| Category | Tasks | " + " | ".join(_md(lb) for lb in labels) + " |",
             "|---|---:|" + "---:|" * len(labels)]
@@ -375,3 +404,143 @@ def write_reports(out_dir: str, results: Dict[str, Any]) -> List[str]:
         os.replace(tmp, path)
         paths.append(path)
     return paths
+
+
+# ----------------------------------------------------------------------
+# publishable pass-rate table (several result folders, e.g. for README / docs/results.md)
+# ----------------------------------------------------------------------
+
+TABLE_START = "<!-- bench-results:start -->"
+TABLE_END = "<!-- bench-results:end -->"
+TABLE_GROUPS = ("tier", "category", "difficulty")
+_MODE_NOTES = {"replay": "replayed cassettes", "solutions": "reference solutions"}
+
+
+def load_results(path: str) -> Dict[str, Any]:
+    """``results.json`` from a results folder (or the file itself), with its summary."""
+    file = os.path.join(path, "results.json") if os.path.isdir(path) else path
+    with open(file, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict) or not isinstance(data.get("runs"), list):
+        raise ValueError("%s is not a cad-copilot bench results file" % file)
+    data["_path"] = file
+    return data
+
+
+def _run_model(label: str, meta: Dict[str, Any], runs: Sequence[Dict[str, Any]]) -> str:
+    """The model a profile's runs used (the most common one the provider reported)."""
+    models = [r.get("model") for r in runs if r.get("model")]
+    return (max(sorted(set(models)), key=models.count) if models else None) or meta.get("model") or label
+
+
+def _group_value(run: Dict[str, Any], by: str, tasks: Dict[str, Dict[str, Any]]) -> str:
+    if by == "tier":
+        return run_tier(run, {k: v.get("tier") for k, v in tasks.items() if v.get("tier")})
+    if by == "difficulty":
+        d = run.get("difficulty") or (tasks.get(run.get("task", "")) or {}).get("difficulty")
+        return {1: "1 easy", 2: "2 medium", 3: "3 hard"}.get(d, "unrated")
+    return run.get("category") or (tasks.get(run.get("task", "")) or {}).get("category") or "-"
+
+
+def _stats(runs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    passed = sum(1 for r in runs if r.get("passed"))
+    costs = [r.get("cost") for r in runs]
+    return {
+        "runs": len(runs),
+        "passed": passed,
+        "pass_rate": _rate(passed, len(runs)),
+        "tasks": len({r.get("task") for r in runs}),
+        "steps": _avg([r.get("steps", 0) for r in runs]),
+        "turns": _avg([r.get("turns", 0) for r in runs]),
+        "tokens_in": _avg([(r.get("tokens") or {}).get("input", 0) + (r.get("tokens") or {}).get("cached", 0)
+                           + (r.get("tokens") or {}).get("cache_write", 0) for r in runs]),
+        "tokens_out": _avg([(r.get("tokens") or {}).get("output", 0) for r in runs]),
+        "cost": _avg([float(c) for c in costs]) if runs and all(c is not None for c in costs) else None,
+        "seconds": _avg([r.get("seconds", 0.0) for r in runs]),
+    }
+
+
+def table_rows(result_sets: Sequence[Dict[str, Any]], by: str = "tier",
+               task_info: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """One row per model and ``by`` value (``tier``, ``category`` or ``difficulty``) plus an ``all`` row per
+    model, over every run in ``result_sets`` (results with the same profile label and mode are pooled)."""
+    if by not in TABLE_GROUPS:
+        raise ValueError("--by must be one of %s" % ", ".join(TABLE_GROUPS))
+    groups: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for results in result_sets:
+        if "summary" not in results:
+            finish_results(results)
+        meta = _profile_meta(results)
+        tasks = dict(task_info or {})
+        tasks.update({t["id"]: t for t in results.get("tasks") or []})
+        mode = results.get("mode") or "live"
+        for r in results.get("runs") or []:
+            if not r:
+                continue
+            key = (str(r.get("profile")), mode)
+            g = groups.setdefault(key, {"meta": meta.get(r.get("profile"), {}), "mode": mode, "runs": [], "tasks": tasks})
+            g["tasks"].update(tasks)
+            g["runs"].append(r)
+    models = {key: _run_model(key[0], g["meta"], g["runs"]) for key, g in groups.items()}
+    rows = []
+    for (label, mode), g in groups.items():
+        name = models[(label, mode)]
+        if sum(1 for (lb, md), m in models.items() if m == name and md == mode) > 1 and label != name:
+            name += " (%s)" % label  # the same model under two profiles, e.g. with and without run_python
+        if mode in _MODE_NOTES:
+            name += " (%s)" % _MODE_NOTES[mode]
+        values = sorted({_group_value(r, by, g["tasks"]) for r in g["runs"]})
+        for v in values:
+            rows.append(dict(_stats([r for r in g["runs"] if _group_value(r, by, g["tasks"]) == v]), model=name, group=v))
+        if len(values) > 1:
+            rows.append(dict(_stats(g["runs"]), model=name, group="all"))
+    order = {"all": 1}
+    best = {}
+    for row in rows:
+        if row["group"] == "all" or row["model"] not in best:
+            best[row["model"]] = row["pass_rate"] or 0.0
+    rows.sort(key=lambda row: (-best[row["model"]], row["model"], order.get(row["group"], 0), row["group"]))
+    return rows
+
+
+def render_table(result_sets: Sequence[Dict[str, Any]], by: str = "tier",
+                 task_info: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
+    """A Markdown pass-rate table by model and tier (or category / difficulty), with where it came from."""
+    rows = table_rows(result_sets, by, task_info)
+    head = by.capitalize()
+    out = ["| Model | %s | Pass rate | Passed / runs | Tasks | Steps | Tokens in / out | Cost / run | Time / run |" % head,
+           "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for row in rows:
+        group = "**all**" if row["group"] == "all" else _md(row["group"])
+        rate = fmt_pct(row["pass_rate"])
+        out.append("| %s | %s | %s | %d / %d | %d | %.1f | %s / %s | %s | %s |" % (
+            _md(row["model"]), group, "**%s**" % rate if row["group"] == "all" else rate, row["passed"], row["runs"],
+            row["tasks"], row["steps"], fmt_tokens(row["tokens_in"]), fmt_tokens(row["tokens_out"]),
+            fmt_cost(row["cost"]), fmt_seconds(row["seconds"])))
+    out += ["", "Pass rate: runs where the model finished and every geometric check passed. Steps (model calls), "
+            "tokens (input including cached), cost and time are means per run; cost only where the profile "
+            "has `price_*` options."]
+    sources = []
+    for results in result_sets:
+        opts = results.get("options") or {}
+        python = {"allow": "allowed", "deny": "declined", "off": "not offered"}.get(opts.get("python"), opts.get("python"))
+        sources.append("%s: %s, FreeCAD %s, cad-copilot %s, %d task(s) x %s repeat(s), run_python %s" % (
+            (results.get("started") or "?")[:10], results.get("mode") or "live", results.get("freecad") or "?",
+            results.get("cad_copilot") or "?", len(results.get("tasks") or []), opts.get("repeat") or 1, python or "?"))
+    out += ["", "Runs: " + "; ".join(_md(s) for s in sources) + "."]
+    return "\n".join(out) + "\n"
+
+
+def update_marked(path: str, table: str) -> bool:
+    """Replace the text between ``TABLE_START`` and ``TABLE_END`` in ``path``; False if the markers are missing."""
+    with open(path, "r", encoding="utf-8") as fh:
+        text = fh.read()
+    start, end = text.find(TABLE_START), text.find(TABLE_END)
+    if start < 0 or end < start:
+        return False
+    text = text[:start + len(TABLE_START)] + "\n" + table.rstrip("\n") + "\n" + text[end:]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+    return True

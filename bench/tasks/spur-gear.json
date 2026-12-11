@@ -1,0 +1,22 @@
+{
+  "id": "spur-gear",
+  "category": "gears",
+  "tier": "advanced",
+  "difficulty": 3,
+  "description": "Tooth profile approximations within 3 % of the volume pass; the tooth count is checked on three circles.",
+  "start": null,
+  "turns": [
+    "Model a spur gear: module 2 mm, 24 teeth, 20° pressure angle involute teeth with standard proportions (addendum 1 module, dedendum 1.25 modules), 12 mm face width. Centre it on the origin with its axis along Z from z = 0 to 12, and give it a 12 mm through bore."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "size": [52, 52, 12], "tol": 0.5},
+    {"type": "bbox", "min": [-26, -26, 0], "max": [26, 26, 12], "tol": 0.5},
+    {"type": "volume", "value": 19947.58, "rel": 0.03},
+    {"type": "cyl_faces", "label": "12 mm bore", "radius": 6, "count": 1, "through": true},
+    {"type": "python", "label": "24 teeth on the 48 mm pitch circle", "function": "ring_crossings", "args": {"radius": 24, "z": 6, "count": 24}},
+    {"type": "python", "label": "24 tooth tips near the 52 mm tip circle", "function": "ring_crossings", "args": {"radius": 25.6, "z": 6, "count": 24}},
+    {"type": "python", "label": "teeth separate down to the root circle", "function": "ring_crossings", "args": {"radius": 22, "z": 6, "count": 24}}
+  ]
+}

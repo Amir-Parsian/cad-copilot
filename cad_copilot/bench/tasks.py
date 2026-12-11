@@ -18,8 +18,11 @@ A task file::
       "checks": [{"type": "solids", "equals": 1}, {"type": "valid"}]
     }
 
-Optional keys: ``description`` (a note for people), ``timeout`` (seconds per run) and ``max_steps``
-(model calls per turn).
+Optional keys: ``description`` (a note for people), ``timeout`` (seconds per run), ``max_steps``
+(model calls per turn), ``tier`` (``basic`` when absent, ``advanced`` for the realistic multi-feature
+parts; reports split pass rates by tier), ``difficulty`` (1 easy, 2 medium, 3 hard), ``images`` (files in
+the fixtures folder sent with the first turn, e.g. a drawing) and ``export`` (a file name: after the run
+the harness writes the result there, in the run's ``files/`` folder, as a user's download would be).
 """
 
 from __future__ import annotations
@@ -33,7 +36,13 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from .checks import validate_check
 
-TASK_KEYS = ("id", "category", "description", "start", "turns", "checks", "timeout", "max_steps")
+TASK_KEYS = ("id", "category", "description", "start", "turns", "checks", "timeout", "max_steps", "tier",
+             "difficulty", "images", "export")
+DEFAULT_TIER = "basic"
+TIERS = ("basic", "advanced")  # the built-in suite's tiers; other suites may name their own
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp"}
+EXPORT_TYPES = (".step", ".stp", ".brep", ".brp", ".iges", ".igs", ".stl")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
@@ -51,6 +60,10 @@ class Task:
     description: str = ""
     timeout: Optional[float] = None
     max_steps: Optional[int] = None
+    tier: str = DEFAULT_TIER
+    difficulty: Optional[int] = None
+    images: List[str] = field(default_factory=list)
+    export: Optional[str] = None
     path: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
@@ -89,8 +102,11 @@ class Suite:
                 return t
         raise KeyError(task_id)
 
-    def select(self, ids: Sequence[str] = (), categories: Sequence[str] = ()) -> List[Task]:
-        """Tasks matching any of ``ids`` (shell-style patterns allowed) and any of ``categories``."""
+    def image_path(self, name: str) -> str:
+        return os.path.join(self.fixtures_dir, name)
+
+    def select(self, ids: Sequence[str] = (), categories: Sequence[str] = (), tiers: Sequence[str] = ()) -> List[Task]:
+        """Tasks matching any of ``ids`` (shell-style patterns allowed), any of ``categories`` and any of ``tiers``."""
         import fnmatch
 
         out = []
@@ -98,6 +114,8 @@ class Suite:
             if ids and not any(fnmatch.fnmatchcase(t.id, pattern) for pattern in ids):
                 continue
             if categories and t.category not in categories:
+                continue
+            if tiers and t.tier not in tiers:
                 continue
             out.append(t)
         return out
@@ -148,6 +166,25 @@ def validate_task(data: Any, where: str = "task", fixtures_dir: Optional[str] = 
             errors.append("%s: %r must be a positive number" % (where, key))
     if not isinstance(data.get("description", ""), str):
         errors.append("%s: 'description' must be a string" % where)
+    tier = data.get("tier", DEFAULT_TIER)
+    if not isinstance(tier, str) or not _ID.match(tier):
+        errors.append("%s: 'tier' must be lowercase letters, digits, '-' or '_' (e.g. basic, advanced)" % where)
+    difficulty = data.get("difficulty")
+    if difficulty is not None and (isinstance(difficulty, bool) or difficulty not in (1, 2, 3)):
+        errors.append("%s: 'difficulty' must be 1 (easy), 2 (medium) or 3 (hard)" % where)
+    images = data.get("images", [])
+    if not isinstance(images, list) or not all(isinstance(i, str) and i and os.path.basename(i) == i for i in images):
+        errors.append("%s: 'images' must be a list of file names in the fixtures folder" % where)
+    else:
+        for name in images:
+            if os.path.splitext(name)[1].lower() not in IMAGE_TYPES:
+                errors.append("%s: image %s must be one of %s" % (where, name, ", ".join(sorted(IMAGE_TYPES))))
+            elif fixtures_dir is not None and not os.path.isfile(os.path.join(fixtures_dir, name)):
+                errors.append("%s: image %s not found in %s" % (where, name, fixtures_dir))
+    export = data.get("export")
+    if export is not None and (not isinstance(export, str) or os.path.basename(export) != export
+                               or os.path.splitext(export)[1].lower() not in EXPORT_TYPES):
+        errors.append("%s: 'export' must be a file name ending in %s" % (where, ", ".join(EXPORT_TYPES)))
     checks = data.get("checks")
     if not isinstance(checks, list) or not checks:
         errors.append("%s: 'checks' must be a non-empty list" % where)
@@ -168,6 +205,10 @@ def validate_task(data: Any, where: str = "task", fixtures_dir: Optional[str] = 
         description=data.get("description", ""),
         timeout=float(data["timeout"]) if data.get("timeout") is not None else None,
         max_steps=data.get("max_steps"),
+        tier=tier,
+        difficulty=difficulty,
+        images=list(images),
+        export=export,
     )
 
 

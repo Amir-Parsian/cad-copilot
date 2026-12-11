@@ -41,8 +41,18 @@ def measure_part():
     return plate.removeSplitter()
 
 
+def mount_plate():
+    """120 x 80 x 10 mm plate: four 6.6 mm through holes 10 mm from the edges, a 30 mm bore at the centre."""
+    plate = Part.makeBox(120, 80, 10)
+    for x, y in ((10, 10), (110, 10), (10, 70), (110, 70)):
+        plate = plate.cut(Part.makeCylinder(3.3, 10, V(x, y, 0)))
+    plate = plate.cut(Part.makeCylinder(15, 10, V(60, 40, 0)))
+    return plate.removeSplitter()
+
+
 def main():
-    for name, make in (("block.step", block), ("l-bracket.step", l_bracket), ("measure-part.step", measure_part)):
+    for name, make in (("block.step", block), ("l-bracket.step", l_bracket), ("measure-part.step", measure_part),
+                       ("mount-plate.step", mount_plate)):
         shape = make()
         path = os.path.join(HERE, name)
         shape.exportStep(path)

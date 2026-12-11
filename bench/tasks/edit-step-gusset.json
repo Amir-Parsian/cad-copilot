@@ -1,0 +1,20 @@
+{
+  "id": "edit-step-gusset",
+  "category": "edit",
+  "tier": "advanced",
+  "difficulty": 2,
+  "start": "l-bracket.step",
+  "turns": [
+    "Reinforce this angle bracket: add a triangular gusset 5 mm thick in the inside corner, centred on the bracket's width (y = 17.5 to 22.5), with legs of 30 mm along the base and 30 mm up the wall measured from the inside faces. Then drill two 6.6 mm through holes in the base at (45, 10) and (45, 30), and two 6.6 mm through holes along X through the wall at y = 10 and y = 30, z = 28."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [60, 40, 40]},
+    {"type": "volume", "value": 23988.9133},
+    {"type": "cyl_faces", "label": "two holes in the base", "radius": 3.3, "count": 2, "through": true, "axis": "z"},
+    {"type": "cyl_faces", "label": "two holes in the wall", "radius": 3.3, "count": 2, "through": true, "axis": "x"},
+    {"type": "python", "label": "base holes at (45, 10) and (45, 30)", "function": "hole_positions", "args": {"radius": 3.3, "positions": [[45, 10], [45, 30]]}},
+    {"type": "python", "label": "gusset legs 30 mm from the inside faces", "function": "section_faces", "args": {"z": 7, "count": 1, "area": 385}}
+  ]
+}

@@ -422,23 +422,62 @@ def cmd_serve(args) -> int:
                  managed=args.managed)
 
 
+def cmd_bench_table(args) -> int:
+    """``bench --table DIR...``: a publishable pass-rate table from result folders (no FreeCAD needed)."""
+    from .bench.report import TABLE_END, TABLE_START, load_results, render_table, update_marked
+    from .bench.tasks import TaskError, load_suite
+
+    result_sets = []
+    for path in args.table:
+        try:
+            result_sets.append(load_results(path))
+        except (OSError, ValueError) as exc:
+            print("Cannot read results from %s: %s" % (path, exc), file=sys.stderr)
+            return 2
+    task_info = {}
+    try:  # tiers and difficulties of results written before tasks carried them
+        task_info = {t.id: {"tier": t.tier, "difficulty": t.difficulty, "category": t.category}
+                     for t in load_suite(args.tasks).tasks}
+    except TaskError:
+        pass
+    table = render_table(result_sets, by=args.by, task_info=task_info)
+    if args.update:
+        if not update_marked(args.update, table):
+            print("%s has no %s ... %s markers" % (args.update, TABLE_START, TABLE_END), file=sys.stderr)
+            return 2
+        print("Updated the table in %s" % args.update, file=sys.stderr)
+    if args.table_out:
+        with open(args.table_out, "w", encoding="utf-8") as fh:
+            fh.write(table)
+        print("Wrote %s" % args.table_out, file=sys.stderr)
+    if not args.update and not args.table_out:
+        sys.stdout.write(table)
+    return 0
+
+
 def cmd_bench(args) -> int:
     from .bench.runner import BenchOptions, ProfileRef, run_bench
     from .bench.tasks import TaskError, load_suite
 
+    if args.table:
+        return cmd_bench_table(args)
+    if getattr(args, "cadgenbench", None):
+        from .bench.cadgenbench import cmd_cadgenbench
+
+        return cmd_cadgenbench(args)
     try:
         suite = load_suite(args.tasks)
     except TaskError as exc:
         print("Invalid tasks:\n%s" % exc, file=sys.stderr)
         return 2
-    tasks = suite.select(args.task or (), args.category or ())
+    tasks = suite.select(args.task or (), args.category or (), args.tier or ())
     if not tasks:
         print("No tasks match the filters.", file=sys.stderr)
         return 2
     if args.list:
         for t in tasks:
             first = t.turns[0].replace("\n", " ")
-            print("%-28s %-14s %s" % (t.id, t.category, first if len(first) < 90 else first[:87] + "..."))
+            print("%-28s %-9s %-14s %s" % (t.id, t.tier, t.category, first if len(first) < 80 else first[:77] + "..."))
         print("%d task(s) in %s" % (len(tasks), suite.tasks_dir))
         return 0
 
@@ -599,6 +638,8 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--tasks", help="tasks folder or task file (default: bench/tasks)")
     bench.add_argument("--task", action="append", metavar="ID", help="only these tasks; wildcards allowed (repeatable)")
     bench.add_argument("--category", action="append", help="only tasks in this category (repeatable)")
+    bench.add_argument("--tier", action="append", metavar="TIER",
+                       help="only tasks in this tier: basic or advanced (repeatable)")
     bench.add_argument("--repeat", type=int, default=1, help="runs per task and profile (default: 1)")
     bench.add_argument("--out", default="bench-results", help="results folder (default: bench-results)")
     bench.add_argument("--timeout", type=float, help="seconds per run (default: the task's, else 600)")
@@ -616,6 +657,25 @@ def build_parser() -> argparse.ArgumentParser:
                        help="exit with status 1 if the overall pass rate (0 to 1) is lower")
     bench.add_argument("--list", action="store_true", help="validate and list the tasks, then exit")
     add_allow_flag(bench)
+    table = bench.add_argument_group("publishing results (no FreeCAD needed)")
+    table.add_argument("--table", nargs="+", metavar="RESULTS",
+                       help="print a Markdown pass-rate table by model from these results folders, then exit")
+    table.add_argument("--by", choices=("tier", "category", "difficulty"), default="tier",
+                       help="split the table's rows by tier (default), category or difficulty")
+    table.add_argument("--table-out", metavar="FILE", help="write the table to FILE instead of printing it")
+    table.add_argument("--update", metavar="FILE",
+                       help="replace the table between the bench-results markers in FILE (e.g. docs/results.md)")
+    cgb = bench.add_argument_group("CADGenBench (see docs/cadgenbench.md)")
+    cgb.add_argument("--cadgenbench", metavar="DATA_DIR",
+                     help="run the CADGenBench samples in DATA_DIR (a download of HuggingAI4Engineering/"
+                          "cadgenbench-data) and package one output.step per sample for submission; --task "
+                          "selects samples, --category generation/editing")
+    cgb.add_argument("--submitter", help="submitter_name in the submission's meta.json")
+    cgb.add_argument("--submission-name", help="submission_name in meta.json (default: the profile's model)")
+    cgb.add_argument("--agent-url", help="agent_url in meta.json (default: this project's repository)")
+    cgb.add_argument("--agree-to-publish", action="store_true",
+                     help="set agree_to_publish in meta.json (the leaderboard rejects the zip without it; "
+                          "nothing is uploaded either way)")
     bench.set_defaults(func=cmd_bench)
 
     mcp = sub.add_parser("mcp", help="MCP server over stdio for Claude Desktop, Claude Code, Cursor, ... (needs FreeCAD)",

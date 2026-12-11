@@ -1,0 +1,21 @@
+{
+  "id": "flange-bolt-circle",
+  "category": "patterns",
+  "tier": "advanced",
+  "difficulty": 2,
+  "start": null,
+  "turns": [
+    "Model a pipe flange centred on the origin with its axis along Z and its back face on z = 0: a 150 mm diameter disc 16 mm thick, a raised face 90 mm in diameter and 2 mm high on the front (top), a 60 mm through bore, and eight 18 mm bolt holes through the disc on a 120 mm bolt circle, the first on the +X axis. Chamfer the outer edge of the disc's front face 2 mm x 45°."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [-75, -75, 0], "max": [75, 75, 18]},
+    {"type": "volume", "value": 211066.8552},
+    {"type": "cyl_faces", "label": "60 mm bore", "radius": 30, "count": 1, "through": true},
+    {"type": "cyl_faces", "label": "eight 18 mm bolt holes", "radius": 9, "count": 8, "through": true, "axis": "z"},
+    {"type": "python", "label": "bolt holes on a 120 mm circle, first on +X", "function": "bolt_circle", "args": {"radius": 9, "count": 8, "pcd": 120, "start_angle": 0}},
+    {"type": "python", "label": "raised face 2 mm proud", "function": "planar_face", "args": {"normal": "+z", "area": 3534.29, "center": [0, 0, 18]}},
+    {"type": "python", "label": "one chamfer (cone)", "function": "surface_count", "args": {"surface": "Cone", "count": 1}}
+  ]
+}
