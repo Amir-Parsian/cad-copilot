@@ -263,6 +263,17 @@ How you work in the app:
    **Objects** hides objects in the view only (the model and downloads don't change). The view updates
    while the copilot works and after uploads and **Undo turn**; what changed is tinted for a moment.
    **⟩** hides the view; the slim **3D view** bar brings it back.
+   The **view cube** in the corner turns the view: click a face, an edge or a corner (or drag it to
+   orbit). **Grid** (G) shows a grid on the XY plane, labelled with its spacing in mm, and the triad
+   shows the axes. **Perspective** (P) switches from the default orthographic view; scrolling zooms
+   towards the pointer in both. **Section** cuts the model across X, Y, Z or the plane of a selected
+   face: drag the slider or type the offset, **Flip** keeps the other side, and the cut faces of solids
+   are hatched. **Measure** (M): click two points, vertices, edges or faces for the distance with ΔX,
+   ΔY, ΔZ (or the angle between two faces), or one edge for its length and radius. Clicks snap to
+   vertices, edge midpoints and circle centres, and Esc clears. Exact values come from FreeCAD; values
+   worked out from the displayed mesh are labelled approximate. Drag the bar between the chat and the
+   view (or focus it and use the arrow keys) to share the width; the button beside the app name hides
+   the sidebar, and the slim **Projects** bar brings it back.
 4. **Pick faces and edges.** Click a face or edge to select it, Shift+click to add more, Esc to clear.
    The selection shows above the message box (for example `bracket: Face6, Edge3`) and is sent with
    your next message, so *"fillet these edges by 1 mm"* or *"what is the area of this face?"* works.
