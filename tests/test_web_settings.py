@@ -130,7 +130,7 @@ def test_save_keeps_replaces_and_removes_keys(web):
         "custom_instructions": "Always use PartDesign.",
         "disabled_tools": ["danger", "no_such_tool"],
         "compact_threshold": 0.5,
-        "auto_approve_python": True,
+        "auto_approve_python": False,
     }
     status, saved = c.json("PUT", "/api/settings", body)
     assert status == 200, saved
@@ -141,7 +141,7 @@ def test_save_keeps_replaces_and_removes_keys(web):
     claude_saved, local = on_disk.profiles
     assert claude_saved.api_key == SECRET and claude_saved.model == "claude-haiku-5-5"
     assert local.api_key == "typed-key" and local.id == new_id
-    assert on_disk.max_steps == 12 and on_disk.auto_approve_python and on_disk.compact_threshold == 0.5
+    assert on_disk.max_steps == 12 and not on_disk.auto_approve_python and on_disk.compact_threshold == 0.5
     assert on_disk.summary_profile == claude["id"] and on_disk.custom_instructions == "Always use PartDesign."
     assert on_disk.mcp_port == 9999  # settings the page does not edit keep their values
     if os.name != "nt":
@@ -224,6 +224,36 @@ def test_settings_changes_need_the_page_header(web):
     assert status == 403
 
 
+def test_the_python_approval_prompt_cannot_be_switched_off_from_the_page(web):
+    c = web.client
+    before = open(web.path).read()
+    status, data = c.json("PUT", "/api/settings", {"auto_approve_python": True, "max_steps": 3})
+    assert status == 403 and "settings file" in data["error"], data
+    assert open(web.path).read() == before and not load_settings(web.path).auto_approve_python
+    # sending the current value back (as the page does) is fine
+    assert c.json("PUT", "/api/settings", {"auto_approve_python": False, "max_steps": 3})[0] == 200
+
+    # switched on in the settings file: the page shows it, keeps it, and can switch it off again
+    settings = load_settings(web.path)
+    settings.auto_approve_python = True
+    save_settings(settings, web.path)
+    assert c.json("GET", "/api/settings")[1]["auto_approve_python"] is True
+    status, saved = c.json("PUT", "/api/settings", {"auto_approve_python": True, "max_steps": 4})
+    assert status == 200 and saved["auto_approve_python"] is True
+    status, saved = c.json("PUT", "/api/settings", {"auto_approve_python": False})
+    assert status == 200 and saved["auto_approve_python"] is False and not load_settings(web.path).auto_approve_python
+    assert c.json("PUT", "/api/settings", {"auto_approve_python": True})[0] == 403
+
+
+def test_apply_update_never_switches_python_approval_off():
+    settings = Settings.default()
+    with pytest.raises(StoreError) as err:
+        apply_update(settings, {"auto_approve_python": True})
+    assert err.value.status == 403
+    settings.auto_approve_python = True
+    assert not apply_update(settings, {"auto_approve_python": False}).auto_approve_python
+
+
 # ----------------------------------------------------------------------
 # fetch models, test connection
 # ----------------------------------------------------------------------
@@ -289,6 +319,34 @@ def test_session_token(tmp_path, monkeypatch):
         # another port's cookie, or a wrong value, is not this session's
         assert c.request("GET", "/api/info", headers={"Cookie": "cad_copilot_1=tok-123"})[0] == 401
         assert c.request("GET", "/api/info", headers={"Cookie": "%s=tok-1234" % cookie})[0] == 401
+    finally:
+        w.httpd.shutdown()
+        w.httpd.server_close()
+        w.worker.stop()
+
+
+def test_settings_need_the_session_token(tmp_path, monkeypatch):
+    """With a token, nobody without the cookie (other users of the computer, other programs) can read
+    or change the settings, let alone switch off the Python approval prompt."""
+    w = start(tmp_path, monkeypatch, token="tok-456")
+    try:
+        c = w.client
+        before = open(w.path).read()
+        assert c.request("GET", "/api/settings")[0] == 401
+        for method, path, body in (("PUT", "/api/settings", {"auto_approve_python": True}),
+                                   ("PUT", "/api/settings", {"max_steps": 3}),
+                                   ("POST", "/api/settings/test", {"profile": {}}),
+                                   ("POST", "/api/settings/models", {"profile": {}})):
+            status, data = c.json(method, path, body)
+            assert status == 401 and "not signed in" in data["error"], (path, data)
+        assert open(w.path).read() == before
+
+        # the signed-in page works as before
+        cookie = c.request("GET", "/login?token=tok-456")[1]["Set-Cookie"].split(";")[0]
+        signed_in = {"Cookie": cookie}
+        assert c.json("GET", "/api/settings", headers=signed_in)[0] == 200
+        status, saved = c.json("PUT", "/api/settings", {"max_steps": 3}, headers=signed_in)
+        assert status == 200 and saved["max_steps"] == 3
     finally:
         w.httpd.shutdown()
         w.httpd.server_close()

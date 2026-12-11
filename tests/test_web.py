@@ -505,6 +505,33 @@ def test_mutations_need_header_and_known_host(web):
     assert c.json("GET", "/api/projects", headers={"Host": "localhost:1234"})[0] == 200
 
 
+def test_requests_from_other_web_pages_are_refused(web):
+    c = web.client
+    own = "http://127.0.0.1:%d" % web.httpd.server_address[1]
+    for origin in ("http://evil.example", "http://127.0.0.1:1", "null", own.replace("http:", "ftp:"),
+                   "http://127.0.0.1.evil.example:%d" % web.httpd.server_address[1]):
+        status, res = c.json("POST", "/api/projects", {"name": "x"}, headers={"Origin": origin})
+        assert status == 403 and "other web pages" in res["error"], origin
+        status, res = c.json("PUT", "/api/settings", {"max_steps": 3}, headers={"Origin": origin})
+        assert status == 403, origin
+        assert c.json("GET", "/api/projects", headers={"Origin": origin})[0] == 403, origin
+    # a DNS-rebound page whose Host and Origin agree is still refused by the host check
+    status, res = c.json("POST", "/api/projects", {"name": "x"},
+                         headers={"Host": "evil.example:80", "Origin": "http://evil.example"})
+    assert status == 403 and "host" in res["error"]
+    for site in ("cross-site", "same-site"):
+        assert c.json("GET", "/api/projects", headers={"Sec-Fetch-Site": site})[0] == 403, site
+        assert c.json("POST", "/api/projects", {"name": "x"}, headers={"Sec-Fetch-Site": site})[0] == 403, site
+
+    # the app's own page
+    assert c.json("POST", "/api/projects", {"name": "x"}, headers={"Origin": own, "Sec-Fetch-Site": "same-origin"})[0] == 201
+    assert c.json("POST", "/api/projects", {"name": "y"}, headers={"Origin": own.upper()})[0] == 201
+    assert c.json("GET", "/api/projects", headers={"Sec-Fetch-Site": "none"})[0] == 200  # typed into the address bar
+    assert c.json("GET", "/api/projects", headers={"Host": "localhost", "Origin": "http://localhost:80"})[0] == 200
+    # a link from elsewhere may still open the page itself (which then needs the session cookie)
+    assert c.request("GET", "/", headers={"Sec-Fetch-Site": "cross-site"})[0] == 200
+
+
 def test_static_files(web):
     c = web.client
     status, headers, body = c.request("GET", "/")
