@@ -126,7 +126,7 @@ def test_shaft_into_bearing_bore_and_bearing_fixed_to_housing(run, doc, solver, 
     from cad_copilot.agent.context import document_context
 
     text = document_context(run.ctx)
-    assert "parts: Housing (%s, grounded), Bearing (%s), Shaft (%s)" % (h, b, s) in text
+    assert 'parts: "Housing" (%s, grounded), "Bearing" (%s), "Shaft" (%s)' % (h, b, s) in text
     assert "Fixed(%s, %s)" % (h, b) in text and "Revolute(%s, %s)" % (b, s) in text
 
 

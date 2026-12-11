@@ -38,6 +38,7 @@ from ..llm.types import (
     Usage,
 )
 from ..tools.registry import ToolContext, ToolError, ToolRegistry
+from ..untrusted import clean
 from . import compaction
 from .compaction import Checkpoint, build_view, estimate_message, estimate_messages, estimate_text, estimate_tools
 
@@ -179,7 +180,7 @@ class Agent:
             try:
                 blocks.append(TextBlock(self.executor.call(self.context_builder)))
             except Exception as exc:  # context is helpful, not essential
-                blocks.append(TextBlock("<freecad_context>unavailable: %s</freecad_context>" % exc))
+                blocks.append(TextBlock("<freecad_context>unavailable: %s</freecad_context>" % clean(exc, 300)))
         blocks.append(TextBlock(user_text))
         if self.provider.supports_images:
             blocks.extend(images)

@@ -227,7 +227,7 @@ def test_materials_survive_a_server_restart(web, plate_step):
     assert result["material"] == "Aluminium 6061-T6" and result["density_source"] == "assigned"
     assert abs(result["mass_g"] - plate_g) < 1e-6
     rt = fresh._runtimes[pid]
-    assert "[Aluminium 6061-T6]" in fresh.in_project(rt, lambda: fresh.backend.describe(rt.ctx))
+    assert '["Aluminium 6061-T6"]' in fresh.in_project(rt, lambda: fresh.backend.describe(rt.ctx))
 
 
 def test_mesh_selection_and_fillet_of_picked_edges(web, plate_step):

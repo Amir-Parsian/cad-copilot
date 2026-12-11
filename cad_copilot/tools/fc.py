@@ -20,6 +20,7 @@ import math
 import warnings
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
+from ..untrusted import quote
 from .materials import object_material
 from .registry import Tool, ToolContext, ToolError
 
@@ -218,7 +219,7 @@ class FreeCADContext(ToolContext):
         for o in doc.Objects:
             if o.Label.lower() == lowered or o.Name.lower() == lowered:
                 return o
-        names = ["%s (%s)" % (o.Name, o.Label) if o.Label != o.Name else o.Name for o in doc.Objects]
+        names = ["%s (%s)" % (o.Name, quote(o.Label)) if o.Label != o.Name else o.Name for o in doc.Objects]
         hint = ", ".join(names[:40]) or "the document is empty"
         raise ToolError("no object named %r. Objects: %s" % (ref, hint))
 

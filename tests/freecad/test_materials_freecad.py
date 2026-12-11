@@ -213,7 +213,7 @@ def test_context_shows_materials(run, doc, ctx):
 
     run("create_primitive", kind="box", length=100, width=50, height=10, label="Block")
     run("set_material", objects=["Block"], material="aluminium")
-    assert "size 100 x 50 x 10 mm [Aluminium 6061-T6]" in document_context(ctx)
+    assert 'size 100 x 50 x 10 mm ["Aluminium 6061-T6"]' in document_context(ctx)
 
 
 @pytest.mark.skipif(not has_material_library(), reason="FreeCAD 1.0+ material library")
