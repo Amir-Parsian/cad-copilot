@@ -414,3 +414,35 @@ def test_hole_argument_errors(run, doc):
     assert res.is_error and "has no Face99" in res.text
     out = run("hole", object=obj, face=cyl, positions=[[30, 20, 0]], size="M3", depth=3)
     assert out["axis"] == [0, 0, 1]
+
+
+@pytest.mark.parametrize("kind,extra,holes", [
+    ("linear", dict(direction="x", spacing=10, count=5), 5),
+    ("polar", dict(axis="z", count=4), 4),
+    ("mirror", dict(plane="YZ"), 2),
+])
+def test_partdesign_pattern_becomes_body_tip(run, doc, tmp_path, App, kind, extra, holes):
+    """The pattern must be the Body's Tip, so the Body and exports match what the tool reports."""
+    body = run("create_body", label="Plate")["created"]["name"]
+    sk = run("create_sketch", body=body, plane="XY",
+             geometry=[{"type": "rectangle", "center": [0, 0], "centered": True, "width": 80, "height": 80}])
+    run("extrude", profile=sk["created"], length=5)
+    hole = run("create_sketch", body=body, plane="XY", geometry=[{"type": "circle", "center": [-20, 20], "radius": 3}])
+    pocket = run("pocket", profile=hole["created"], through_all=True, symmetric=True)["created"]["name"]
+    pat = run("pattern", object=pocket, kind=kind, **extra)["created"]
+    expected = 6400 * 5 - holes * PI * 9 * 5
+    assert pat["volume"] == approx(expected)
+    b = doc.getObject(body)
+    assert b.Tip.Name == pat["name"]
+    assert b.Shape.Volume == approx(expected)
+    assert run("measure", a=body)["volume"] == approx(expected)
+    step = str(tmp_path / "plate.step")
+    run("export_file", path=step)
+    other = App.newDocument("PatternImport")
+    App.setActiveDocument(other.Name)
+    try:
+        run("import_file", path=step)
+        solids = [o for o in other.Objects if hasattr(o, "Shape") and o.Shape.Solids]
+        assert solids and solids[0].Shape.Volume == approx(expected)
+    finally:
+        App.closeDocument(other.Name)
