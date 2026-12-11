@@ -276,6 +276,10 @@ is the same page the web app serves, so there is one UI to maintain.
   the usual installation places per platform. `--freecad` or `$CAD_COPILOT_FREECAD` narrow the search
   to one path. The launcher starts the candidates in turn and keeps the first whose server answers;
   that one is remembered in `<projects>/.app/freecad.json`.
+- **Getting FreeCAD** (`desktop/install_freecad.py`). `cad-copilot install-freecad`, and the launcher
+  when it finds no FreeCAD at a terminal, download FreeCAD's official release for the platform from
+  FreeCAD's GitHub releases, check it against GitHub's SHA-256 digest and install it per user where
+  `candidates()` looks (see [install.md](install.md)).
 - **Starting it** (`desktop/engine.py`). FreeCAD runs `engine_boot.py`, which gets everything through
   the environment (`CAD_COPILOT_ROOT`, `CAD_COPILOT_ENGINE_ARGS`, `CAD_COPILOT_TOKEN`), calls
   `cli.main` and then leaves with `os._exit`, because `freecadcmd` would otherwise drop to its

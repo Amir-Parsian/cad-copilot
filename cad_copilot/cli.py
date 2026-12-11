@@ -320,6 +320,12 @@ def cmd_app(args) -> int:
     return run(args)
 
 
+def cmd_install_freecad(args) -> int:
+    from .desktop.install_freecad import main as install_main
+
+    return install_main(args)
+
+
 def cmd_serve(args) -> int:
     if not find_freecad():
         print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB "
@@ -464,6 +470,17 @@ def build_parser() -> argparse.ArgumentParser:
     add_app_arguments(app)
     app.set_defaults(func=cmd_app)
 
+    from .desktop.install_freecad import add_arguments as add_install_arguments
+
+    install = sub.add_parser("install-freecad", help="download FreeCAD's official release and install it for "
+                                                     "this user (no administrator rights needed)",
+                             description="Download FreeCAD's latest official release for this computer from "
+                                         "FreeCAD's GitHub releases, check it, and install it for this user where "
+                                         "the desktop app finds it: the AppImage on Linux, FreeCAD.app in "
+                                         "~/Applications on macOS, a per-user install on Windows.")
+    add_install_arguments(install)
+    install.set_defaults(func=cmd_install_freecad)
+
     chat = sub.add_parser("chat", help="chat with the copilot (needs FreeCAD)")
     chat.add_argument("--profile", help="profile name or id")
     chat.add_argument("--model", help="override the profile's model")
@@ -549,7 +566,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     return int(args.func(args) or 0)
 
 
-_COMMANDS = ("app", "chat", "serve", "bench", "mcp", "profiles", "tools", "config-path", "models")
+_COMMANDS = ("app", "chat", "serve", "bench", "mcp", "profiles", "tools", "config-path", "models", "install-freecad")
 
 
 def _default_to_app(argv: List[str]) -> List[str]:

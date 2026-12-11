@@ -154,6 +154,44 @@ def _has_console() -> bool:
         return False
 
 
+def _interactive() -> bool:
+    try:
+        return sys.stdin is not None and sys.stdin.isatty() and _has_console()
+    except (AttributeError, ValueError):
+        return False
+
+
+def offer_freecad_install(ask: Callable[[str], str] = input) -> bool:
+    """Started in a terminal without FreeCAD: offer to download and install it there and then.
+    Returns True if FreeCAD was installed."""
+    if not _interactive() or os.environ.get(freecad.ENV_VAR):
+        return False
+    from . import install_freecad
+
+    say("CAD Copilot uses FreeCAD as its CAD engine, and no FreeCAD installation was found.")
+    try:
+        target = install_freecad.this_computer()
+        release = install_freecad.fetch_release()
+        asset = install_freecad.choose(release, target)
+    except install_freecad.InstallError as exc:
+        say(str(exc))
+        return False
+    try:
+        answer = ask("Download %s from FreeCAD's GitHub releases and install it for you now (no administrator "
+                     "rights needed)? [Y/n] " % install_freecad.describe(release, asset))
+    except (EOFError, KeyboardInterrupt):
+        say()
+        return False
+    if answer.strip().lower() not in ("", "y", "yes"):
+        return False
+    try:
+        install_freecad.install(target=target, release=release)
+    except install_freecad.InstallError as exc:
+        say(str(exc))
+        return False
+    return True
+
+
 # ----------------------------------------------------------------------
 # starting the engine
 # ----------------------------------------------------------------------
@@ -209,6 +247,8 @@ def run(args: argparse.Namespace) -> int:
         return _open_only(args.window, folder, running["port"], running["token"])
 
     engines = freecad.candidates(args.freecad, Engine.from_json(folder.read_json(folder.remembered)))
+    if not engines and not args.freecad and not args.check and offer_freecad_install():
+        engines = freecad.candidates(None, None)
     if not engines:
         problem(folder, "FreeCAD was not found", freecad.not_found_message(args.freecad), show_pages)
         return 2
