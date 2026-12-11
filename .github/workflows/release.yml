@@ -1,0 +1,174 @@
+name: Release
+
+# Push a version tag (v0.2.0, matching `version` in pyproject.toml) to build the sdist and wheel, test the
+# wheel on Linux, macOS and Windows, publish it to PyPI with Trusted Publishing (no API token is stored
+# anywhere) and attach it to a GitHub release. Started by hand, it builds and tests only, or publishes to
+# TestPyPI. One-time setup by the repository owner: docs/releasing.md.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the build to"
+        type: choice
+        options: [nothing, testpypi]
+        default: nothing
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build sdist and wheel
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Version
+        id: version
+        run: |
+          version=$(python -c "import re; print(re.search(r'^version = \"([^\"]+)\"', open('pyproject.toml').read(), re.M).group(1))")
+          code=$(python -c "import cad_copilot; print(cad_copilot.__version__)")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$version" != "$code" ]; then
+            echo "::error::pyproject.toml says $version but cad_copilot.__version__ is $code"; exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME does not match version $version in pyproject.toml"; exit 1
+          fi
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  test:
+    name: Test the wheel (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, python: "3.8" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.8" }
+          - { os: windows-latest, python: "3.13" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the wheel into a fresh environment
+        run: |
+          python -m venv wheel-env
+          if [ -d wheel-env/Scripts ]; then py=wheel-env/Scripts/python; else py=wheel-env/bin/python; fi
+          "$py" -m pip install --disable-pip-version-check dist/*.whl pytest
+          "$py" -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
+      - name: The commands work
+        env:
+          CAD_COPILOT_CONFIG: ${{ runner.temp }}/config.json
+          CAD_COPILOT_DATA: ${{ runner.temp }}/projects
+        run: |
+          set -x
+          cad-copilot --version
+          cad-copilot --help
+          cad-copilot install-freecad --help
+          test "$(cad-copilot tools | wc -l)" -gt 10
+          cad-copilot profiles
+          # served from the installed package, not from this checkout
+          (cd "$RUNNER_TEMP" && python -c "import cad_copilot.web.server as s, os; assert os.path.isfile(os.path.join(s.STATIC_DIR, 'app.js')), s.STATIC_DIR; print(s.STATIC_DIR)")
+          # no FreeCAD on the runner: --check says how to get it, with one command
+          set +e
+          out=$(cad-copilot --check --window none 2>&1); status=$?
+          set -e
+          echo "$out"
+          test "$status" = 2 && echo "$out" | grep -q "cad-copilot install-freecad"
+      - name: The wheel holds everything the app needs
+        env:
+          CAD_COPILOT_WHEEL: dist/*.whl
+        run: python -m pytest -q tests/test_packaging.py
+
+  pypi:
+    name: Publish to PyPI
+    if: github.ref_type == 'tag'
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/cad-copilot/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write  # Trusted Publishing: PyPI accepts this workflow's OIDC token instead of an API token
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  testpypi:
+    name: Publish to TestPyPI
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == 'testpypi'
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/cad-copilot/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  github-release:
+    name: GitHub release
+    if: github.ref_type == 'tag'
+    needs: [build, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Create the release with the sdist and wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=""
+          case "$TAG" in *a[0-9]*|*b[0-9]*|*rc[0-9]*|*dev*) pre="--prerelease" ;; esac
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes $pre \
+              --title "CAD Copilot ${TAG#v}" \
+              --notes "Install: \`pipx install cad-copilot==${TAG#v}\` or \`uv tool install cad-copilot==${TAG#v}\` (https://pypi.org/project/cad-copilot/${TAG#v}/)"
+          fi
