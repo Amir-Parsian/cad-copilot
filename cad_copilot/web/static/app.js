@@ -26,6 +26,9 @@
     project: null,
     busy: false,
     es: null,
+    // what the chat shows: the project it shows (or is switching to) and a count bumped on every switch
+    // or reload, so that the answers to requests made for an earlier one are not shown in this one
+    chat: { pid: null, gen: 0 },
     entries: [],
     dirty: new Set(),
     uploads: [],
@@ -420,14 +423,16 @@
     if (state.es) { state.es.close(); state.es = null; }
   }
 
+  /** Stream a turn of project ``pid`` into the chat (only while the chat shows that project). */
   function listen(pid, turnId) {
     closeStream();
+    if (!state.project || state.project.id !== pid) return;
     setBusy(true);
     setStatus("Thinking…");
     const es = new EventSource(`${projectUrl(pid, "/events")}?turn=${encodeURIComponent(turnId)}&since=0`);
     state.es = es;
     es.onmessage = (msg) => {
-      if (state.es !== es) return;
+      if (state.es !== es || !state.project || state.project.id !== pid) return;
       let ev;
       try { ev = JSON.parse(msg.data); } catch (_) { return; }
       handleEvent(ev);
@@ -437,7 +442,7 @@
       // turn no longer exists, e.g. after a server restart.
       if (state.es === es && es.readyState === EventSource.CLOSED) {
         state.es = null;
-        openProject(pid);
+        if (state.project && state.project.id === pid) openProject(pid);
       }
     };
   }
@@ -542,11 +547,20 @@
     return text;
   }
 
+  /** Follow turn ``turnId``, just started in project ``pid`` by a request made while the chat was ``gen``. */
+  function follow(pid, turnId, gen) {
+    if (gen === state.chat.gen) listen(pid, turnId);
+    else if (state.chat.pid === pid) openProject(pid);  // reloaded meanwhile: open it again, with the turn
+    // Otherwise another project was opened meanwhile. The turn runs on in the server and is saved with its
+    // own project, which shows it (streaming, or its finished reply) when it is opened again.
+  }
+
   async function send(e) {
     if (e) e.preventDefault();
     const text = els.input.value.trim();
-    if (!text || state.busy || !state.project) return;
+    if (!text || state.busy || !state.project || state.chat.pid !== state.project.id) return;
     const pid = state.project.id;
+    const gen = state.chat.gen;
     const body = { message: text };
     if (state.viewer) {
       const picked = state.viewer.selection();
@@ -557,9 +571,10 @@
     setBusy(true);
     try {
       const { turn } = await api("POST", projectUrl(pid, "/chat"), body);
-      els.input.value = "";
-      listen(pid, turn);
+      if (gen === state.chat.gen || els.input.value.trim() === text) els.input.value = "";
+      follow(pid, turn, gen);
     } catch (err) {
+      if (gen !== state.chat.gen) { toast(err.message, "error"); loadProjects(); return; }
       setBusy(false);
       addEntry({ kind: "notice", error: true, text: err.message });
     }
@@ -573,8 +588,10 @@
 
   async function undoTurn() {
     if (!state.project || state.busy) return;
+    const gen = state.chat.gen;
     try {
       const { undone } = await api("POST", projectUrl(state.project.id, "/undo"));
+      if (gen !== state.chat.gen) return;
       addEntry({ kind: "notice", text: undone ? `Undid ${undone} change(s).` : "Nothing to undo." });
       if (undone) refreshModel("undo");
     } catch (err) {
@@ -873,6 +890,7 @@
   }
 
   function showEmpty() {
+    state.chat = { pid: null, gen: state.chat.gen + 1 };
     closeStream();
     resetViewer();
     state.project = null;
@@ -885,17 +903,24 @@
   }
 
   async function openProject(pid) {
+    // The stream of the project shown so far stops here; its turn runs on in the server (switching
+    // projects is not "Stop"), and the project shows it again when it is opened again.
+    const gen = state.chat.gen + 1;
+    state.chat = { pid, gen };
     closeStream();
     let p;
     try {
       p = await api("GET", projectUrl(pid));
     } catch (err) {
+      if (gen !== state.chat.gen) return;
       toast(err.message, "error");
       if (location.hash) history.replaceState(null, "", location.pathname);
       if (state.projects.length && state.projects[0].id !== pid) openProject(state.projects[0].id);
       else showEmpty();
       return;
     }
+    if (gen !== state.chat.gen) return;  // another project (or this one again) was opened meanwhile
+    closeStream();
     const switched = !state.project || state.project.id !== pid;
     state.project = p;
     if (switched) { resetViewer(true); resetTree(); }
@@ -972,6 +997,7 @@
     closeMenus();
     const p = state.project;
     if (!p) return;
+    const gen = state.chat.gen;
     if (action === "edit") {
       openDialog("edit");
     } else if (action === "compact") {
@@ -979,16 +1005,17 @@
       setBusy(true);
       try {
         const { turn } = await api("POST", projectUrl(p.id, "/compact"));
-        listen(p.id, turn);
-        setStatus("Compacting the conversation…");
+        follow(p.id, turn, gen);
+        if (gen === state.chat.gen) setStatus("Compacting the conversation…");
       } catch (err) {
-        setBusy(false);
+        if (gen === state.chat.gen) setBusy(false);
         toast(err.message, "error");
       }
     } else if (action === "reset") {
       if (!confirm("Start a new conversation? The model and its files stay as they are.")) return;
       try {
         await api("POST", projectUrl(p.id, "/reset"));
+        if (gen !== state.chat.gen) return;
         clearTranscript();
         showHints();
         setStatus("");
@@ -2004,7 +2031,7 @@
 
     window.addEventListener("hashchange", () => {
       const m = location.hash.match(/^#\/p\/([0-9a-f]{12})$/);
-      if (m && (!state.project || state.project.id !== m[1])) openProject(m[1]);
+      if (m && state.chat.pid !== m[1]) openProject(m[1]);  // (the project shown, or being opened)
     });
   }
 
