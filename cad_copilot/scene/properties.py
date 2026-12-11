@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ..tools.fc import document_shape, global_placement, in_container, is_link
 from ..tools.materials import mass_g, object_material
 from ..tools.registry import ToolError
+from ..tools.units import exact_number, quantity_text
 from .tree import HELPER_TYPES, tree_icon
 
 ELEMENT = re.compile(r"^(Face|Edge|Vertex)([1-9][0-9]{0,8})$")
@@ -478,18 +479,19 @@ def display_value(value: Any, ptype: str = "") -> str:
 
 
 def quantity(q: Any) -> str:
-    """A FreeCAD Quantity in the user's unit, without FreeCAD's rounding to two decimals."""
+    """A FreeCAD Quantity in the user's unit, without FreeCAD's rounding to the decimals preference
+    (3.175 mm reads "3.175 mm", or "0.125 in" with an imperial schema, never "3.18 mm")."""
     try:
         _text, factor, unit = q.getUserPreferred()
         value = float(q.Value) / float(factor)
     except Exception:
-        return str(getattr(q, "UserString", q))
+        return quantity_text(q)
     unit = str(unit).replace("^2", "²").replace("^3", "³")
     if not unit:
-        return num(value, 4)
+        return exact_number(value)
     if unit in ("°", "deg"):
-        return angle(value)
-    return "%s %s" % (num(value, 4 if unit not in ("mm", "mm²", "mm³") else 3), unit)
+        return "%s°" % exact_number(value)
+    return "%s %s" % (exact_number(value), unit)
 
 
 def _expressions(obj: Any) -> Dict[str, List[str]]:
