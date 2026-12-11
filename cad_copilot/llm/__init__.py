@@ -31,6 +31,10 @@ def create_provider(config: ProviderConfig, http: Optional[HttpClient] = None) -
 
         return AnthropicProvider(config, http)
     if kind in ("openai", "openai_compat", "openai-compatible"):
+        if config.options.get("num_ctx"):  # Ollama: only its native API takes a context size
+            from .ollama import OllamaProvider
+
+            return OllamaProvider(config, http)
         from .openai_compat import OpenAICompatProvider
 
         return OpenAICompatProvider(config, http)

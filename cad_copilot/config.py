@@ -58,6 +58,11 @@ class Profile:
         )
 
     def to_provider_config(self) -> ProviderConfig:
+        options = dict(self.options)
+        if self.preset == "ollama" and "num_ctx" not in options:
+            # Ollama ignores the context size on its OpenAI-compatible endpoint and silently cuts what does
+            # not fit its default (often 4k tokens); with num_ctx the adapter uses the native API instead.
+            options["num_ctx"] = self.effective_context_window
         return ProviderConfig(
             kind=self.kind,
             model=self.model,
@@ -68,22 +73,24 @@ class Profile:
             stream=bool(self.stream),
             timeout=float(self.timeout),
             extra_headers=dict(self.extra_headers),
-            options=dict(self.options),
+            options=options,
         )
 
     @property
     def effective_context_window(self) -> int:
-        """The profile's context window: its own setting, else what the model name or preset says; 0 if unknown."""
-        try:
-            own = int(self.context_window or 0)
-        except (TypeError, ValueError):
-            own = 0
-        if own > 0:
-            return own
+        """The profile's context window: its own setting (and an Ollama ``num_ctx`` option: the smaller of
+        the two), else what the model name or preset says; 0 if unknown. For a local server (a preset that
+        needs no key and names a window) the preset wins over the model name: the server allocates the
+        context, and a model's full window is rarely what it gets."""
+        own = [n for n in (_int(self.context_window), _int(self.options.get("num_ctx"))) if n > 0]
+        if own:
+            return min(own)
+        preset = PRESETS_BY_ID.get(self.preset)
+        if preset is not None and not preset.needs_key and preset.context_window:
+            return preset.context_window
         known = known_context_window(self.model)
         if known:
             return known
-        preset = PRESETS_BY_ID.get(self.preset)
         return preset.context_window if preset else 0
 
     @property
@@ -94,6 +101,13 @@ class Profile:
     def needs_key(self) -> bool:
         preset = PRESETS_BY_ID.get(self.preset)
         return preset.needs_key if preset else self.kind != "openai"
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 @dataclass

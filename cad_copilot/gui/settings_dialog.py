@@ -94,7 +94,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.f_window.setToolTip(
             "The model's context window in tokens. Automatic uses the known size for the model name or the "
             "preset, else 128k, and learns the real limit when the provider reports it. A smaller value "
-            "makes the copilot compact long conversations earlier, which keeps each request cheaper.")
+            "makes the copilot compact long conversations earlier, which keeps each request cheaper. For Ollama "
+            "this is also the context size the server allocates (num_ctx; 32k when automatic).")
         self.f_stream = QtWidgets.QCheckBox("Stream responses")
         self.f_options = QtWidgets.QPlainTextEdit()
         self.f_options.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))

@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Tuple
 
 from .document_tools import sketch_details
 from .fc import FreeCADContext, global_placement, parse_subelements, rv
-from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, num, string, vec2
+from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, num, string, vec2, without_descriptions
 
 GEOMETRY_ITEM = {
     "type": "object",
@@ -345,8 +345,9 @@ def register(reg: ToolRegistry) -> None:
         """,
         {
             "sketch": string("Sketch name or label."),
-            "add_geometry": array(GEOMETRY_ITEM, "Geometry to add."),
-            "add_constraints": array(CONSTRAINT_ITEM, "Constraints to add."),
+            # the item fields are explained in create_sketch's definition, sent alongside
+            "add_geometry": array(without_descriptions(GEOMETRY_ITEM), "Geometry to add (items as in create_sketch)."),
+            "add_constraints": array(without_descriptions(CONSTRAINT_ITEM), "Constraints to add (as in create_sketch)."),
             "set_values": array(
                 {
                     "type": "object",
