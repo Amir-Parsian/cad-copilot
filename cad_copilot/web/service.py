@@ -38,9 +38,11 @@ from ..llm.types import Message, TextBlock, ToolCall, ToolResult
 from ..tools import standards
 from ..tools.materials import MATERIALS
 from ..tools.registry import ToolError, ToolOutput, truncate
+from .conversations import ConversationArchive, user_texts
 from .features import features_public
+from .history import HistoryError, ModelHistory, public
 from .settings import apply_update, profile_from_json, public_settings
-from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
+from .store import MODEL_FILE, MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
 
 # One project is one document, which the server opens and saves itself.
 WEB_DISABLED_TOOLS = ("manage_document",)
@@ -52,6 +54,9 @@ COMMAND_TOOLS = ("fillet", "chamfer", "shell", "hole", "extrude", "pocket", "mea
 # toolbar commands that change the model outside an undo step (a colour is kept on the object)
 NO_UNDO_COMMANDS = ("set_appearance",)
 COMMANDS_PREFIX = "Changes the user made with the toolbar since your last turn: "
+HISTORY_PREFIX = "Changes to the model's version history since your last turn: "
+THUMBNAIL_SIZE = (192, 144)
+THUMBNAIL_TIME_LIMIT = 1.5  # seconds; a version without a thumbnail is fine
 MAX_COMMAND_LOG = 20
 
 _INTRO_WEB = """\
@@ -268,6 +273,45 @@ class FreeCADBackend:
     def describe(self, ctx: Any) -> str:
         return document_context(ctx)
 
+    def geometry_signature(self, ctx: Any) -> bytes:
+        """The shapes of the model as numbers that survive saving and opening it again (the version
+        history's fingerprint uses them instead of the BREP files, which also hold triangulations)."""
+        def r(x: float) -> float:
+            return round(float(x), 6) + 0.0  # (no -0.0)
+
+        lines = []
+        for obj in self.App.ActiveDocument.Objects:
+            try:
+                shape = getattr(obj, "Shape", None)
+                if shape is None or shape.isNull():
+                    continue
+                bb = shape.BoundBox
+                points = sorted((r(v.X), r(v.Y), r(v.Z)) for v in shape.Vertexes)
+                try:
+                    measures = (r(shape.Volume), r(shape.Area), r(shape.Length))
+                except Exception:
+                    measures = ()
+                lines.append(repr((obj.Name, shape.ShapeType, len(shape.Solids), len(shape.Faces), len(shape.Edges),
+                                   len(points), measures, tuple(r(x) for x in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax,
+                                                                               bb.YMax, bb.ZMax)), points)))
+            except Exception as exc:
+                lines.append(repr((obj.Name, type(exc).__name__)))
+        return "\n".join(lines).encode("utf-8")
+
+    def thumbnail(self, ctx: Any) -> Optional[bytes]:
+        """A small PNG of the model for the version history (None when there is nothing to show)."""
+        from ..scene.raster import Camera, RenderTimeout, render_png
+        from ..scene.tessellate import get_scene
+
+        scene = get_scene(ctx)
+        if not scene.objects:
+            return None
+        try:
+            return render_png(scene, Camera.standard("iso"), THUMBNAIL_SIZE[0], THUMBNAIL_SIZE[1],
+                              time_limit=THUMBNAIL_TIME_LIMIT)
+        except RenderTimeout:
+            return None
+
     def import_file(self, ctx: Any, path: str) -> Dict[str, Any]:
         from ..tools.io_tools import import_path
 
@@ -332,6 +376,9 @@ class Turn:
         self.events: List[Dict[str, Any]] = []
         self.done = False
         self.approvals: Dict[str, _Approval] = {}
+        # {conversation, turn, before}: where the turn sits in the conversation, and the model version
+        # it started from (see ProjectService.restore_before_turn)
+        self.mark: Optional[Dict[str, Any]] = None
         self._cond = threading.Condition()
 
     def emit(self, event: Dict[str, Any]) -> None:
@@ -458,8 +505,10 @@ class _Runtime:
         self.mesh_lock = threading.Lock()
         # toolbar commands that changed the model since the copilot's last turn (it hears of them in the next)
         self.commands: List[str] = []
-        # the note in 'commands' of the toolbar command "Undo turn" now reverts (instead of a turn)
-        self.undo_note: Optional[str] = None
+        self.history: Optional[ModelHistory] = None  # versions of the model (see history.py)
+        # version id -> note of a toolbar command undone before the copilot heard of it (Redo tells it again)
+        self.unheard: Dict[int, str] = {}
+        self.conversations: Optional[ConversationArchive] = None
 
     @property
     def busy(self) -> bool:
@@ -542,12 +591,17 @@ class ProjectService:
         """Run ``fn`` on the FreeCAD thread with the project's document open and active."""
 
         def job() -> Any:
+            opened = fresh = False
             if rt.doc_name is None or not self.backend.is_open(rt.doc_name):
                 project = self.store.get(rt.pid)
+                fresh = not os.path.exists(self.store.model_path(rt.pid))
                 rt.doc_name = self.backend.open_document(self.store.model_path(rt.pid), project.name)
+                opened = True
             self.backend.activate(rt.doc_name)
             if rt.ctx is None:
                 rt.ctx = self.backend.tool_context(self.store.files_dir(rt.pid))
+            if opened:
+                self._history_baseline(rt, fresh)
             return fn()
 
         return self.worker.call(job)
@@ -679,6 +733,9 @@ class ProjectService:
             "turn": {"id": rt.turn.id} if rt is not None and rt.busy else None,
             "default_format": default_format(p),
         })
+        rt = self._rt(pid)
+        data["history"] = self._hist(rt).summary()
+        data["conversation"] = self._convs(rt).active()
         return data
 
     def update_project(self, pid: str, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -744,6 +801,7 @@ class ProjectService:
             def job() -> Dict[str, Any]:
                 info = self.backend.import_file(rt.ctx, path)
                 self.backend.save()
+                self._record_version(rt, "import", "Added %s to the model" % rel)
                 return info
 
             try:
@@ -844,7 +902,7 @@ class ProjectService:
     def run_command(self, pid: str, tool: Any, args: Any) -> Dict[str, Any]:
         """Run one of COMMAND_TOOLS for the page's command ribbon (fillet the selected edges, measure a
         face, ...). It runs like a copilot tool call (validated arguments, an undo transaction, rolled back
-        if it fails), but needs no model. A change becomes the step "Undo turn" reverts, the model is saved
+        if it fails), but needs no model. A change is saved as a version of the model (which Undo reverts),
         as after a turn, and the copilot hears of it at the start of its next turn.
 
         Returns {tool, changed, result}; a tool error is a 422 with the tool's message."""
@@ -877,8 +935,7 @@ class ProjectService:
                     note = describe_command(name, checked, data)
                     rt.commands.append(note)
                     del rt.commands[:-MAX_COMMAND_LOG]
-                    if t.mutates:
-                        rt.undo_note = note
+                    self._record_version(rt, "command", note, note=note)
                 return result
 
             try:
@@ -937,7 +994,7 @@ class ProjectService:
                 raise StoreError("The selection does not match the model any more (%s). Pick the faces or "
                                  "edges again." % exc, 409)
             turn = rt.turn = Turn(text, checked)
-            rt.undo_note = None
+            self._mark_turn(rt, agent, turn)
         threading.Thread(target=self._run_turn, args=(rt, agent, turn), name="cad-copilot-turn", daemon=True).start()
         return turn.id
 
@@ -1024,6 +1081,9 @@ class ProjectService:
         if rt.commands:  # told once, in the turn after the commands
             lines.append(COMMANDS_PREFIX + "; ".join(rt.commands))
             rt.commands = []
+        notes = self._hist(rt).take_notes()  # undo, redo and restores: told once too
+        if notes:
+            lines.append(HISTORY_PREFIX + "; ".join(notes))
         extra = "\n".join(lines)
         if "</freecad_context>" in text:
             return text.replace("</freecad_context>", extra + "\n</freecad_context>")
@@ -1070,7 +1130,7 @@ class ProjectService:
             turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
             turn.emit({"kind": "turn_end", "status": "error", "error": str(exc)})
         try:
-            self._persist(rt)
+            self._persist(rt, turn)
         except Exception as exc:
             turn.emit({"kind": "error", "message": "Could not save the project: %s" % exc})
         try:
@@ -1080,8 +1140,15 @@ class ProjectService:
         turn.emit({"kind": "done", "status": status, "files": files})
         turn.finish()
 
-    def _persist(self, rt: _Runtime) -> None:
-        self.in_project(rt, self.backend.save)
+    def _persist(self, rt: _Runtime, turn: Optional[Turn] = None) -> None:
+        def save() -> None:
+            self.backend.save()
+            if turn is not None:
+                mark = turn.mark or {}
+                self._record_version(rt, "turn", turn.text, conversation=mark.get("conversation"),
+                                     turn=mark.get("turn"))
+
+        self.in_project(rt, save)
         if rt.agent is not None:
             self.store.save_conversation(rt.pid, agent_to_json(rt.agent, meta={"project": rt.pid}))
         self.store.update(rt.pid, lambda p: None)  # bumps 'updated'
@@ -1110,32 +1177,254 @@ class ProjectService:
         a.always = decision == "always"
         a.event.set()
 
-    def undo_turn(self, pid: str) -> int:
-        """Undo the copilot's last turn, or the last toolbar command if one came after it."""
+    # ------------------------------------------------------------------
+    # version history: undo, redo, restore (see history.py)
+    # ------------------------------------------------------------------
+    def _hist(self, rt: _Runtime) -> ModelHistory:
+        if rt.history is None:
+            rt.history = ModelHistory(self.store.project_dir(rt.pid), MODEL_FILE)
+        return rt.history
+
+    def _history_limits(self) -> Dict[str, int]:
+        try:
+            s = self.load_settings()
+        except Exception:
+            return {}
+        return {"max_versions": int(getattr(s, "history_max_versions", 0) or 0),
+                "max_bytes": int(getattr(s, "history_max_mb", 0) or 0) * 1024 * 1024}
+
+    def _record_version(self, rt: _Runtime, source: str, label: str, **extra: Any) -> Optional[Dict[str, Any]]:
+        """Record the saved model as a version if it changed. Runs on the FreeCAD thread (the thumbnail
+        is rendered from the open document); a failure here never fails the change itself."""
+        render = getattr(self.backend, "thumbnail", None)
+        thumbnail = (lambda: render(rt.ctx)) if render is not None else None
+        signature = getattr(self.backend, "geometry_signature", None)
+        geometry = (lambda: signature(rt.ctx)) if signature is not None else None
+        try:
+            return self._hist(rt).record(source, label, thumbnail, limits=self._history_limits(), geometry=geometry,
+                                         **extra)
+        except OSError:
+            return None
+
+    def _history_baseline(self, rt: _Runtime, fresh: bool) -> None:
+        """The first version of a project: its new, empty model, or (``fresh`` false: projects made
+        before there was a history) the model as it was the first time it was opened since. On the
+        FreeCAD thread, right after the document was opened."""
+        if self._hist(rt).empty():
+            self._record_version(rt, "initial", "New project" if fresh else "The model when its history began")
+
+    def _mark_turn(self, rt: _Runtime, agent: Agent, turn: Turn) -> None:
+        """Remember the turn's place in the conversation and the version it starts from."""
+        try:
+            hist = self._hist(rt)
+            current = hist.current()
+            mark = {"conversation": self._convs(rt).active_id(), "turn": len(user_texts(agent.messages)),
+                    "before": current["id"] if current else 0}
+            turn.mark = mark
+            if current is not None:
+                hist.mark_turn(mark["conversation"], mark["turn"], current["id"])
+        except OSError:
+            pass
+
+    def _load_version(self, rt: _Runtime, vid: int) -> None:
+        """Replace the open document with a version of the model (closed, file copied, opened again).
+        The tool context starts afresh: nothing in it may point at objects of the old document."""
+        hist = self._hist(rt)
+
+        def job() -> None:
+            if rt.doc_name is not None and self.backend.is_open(rt.doc_name):
+                self.backend.close_document(rt.doc_name)
+            rt.doc_name = None
+            hist.write_model(vid)
+            project = self.store.get(rt.pid)
+            rt.doc_name = self.backend.open_document(self.store.model_path(rt.pid), project.name)
+            self.backend.activate(rt.doc_name)
+            camera = rt.ctx.state.get("camera") if rt.ctx is not None else None
+            rt.ctx = self.backend.tool_context(self.store.files_dir(rt.pid))
+            if camera is not None:
+                rt.ctx.state["camera"] = camera
+            if rt.agent is not None:
+                rt.agent.ctx = rt.ctx
+
+        self.worker.call(job)
+
+    def _history_ready(self, rt: _Runtime) -> ModelHistory:
+        """The history, with any change not recorded yet saved as a version first (FreeCAD thread)."""
+
+        def job() -> None:
+            self.backend.save()
+            self._record_version(rt, "command", "Changes not yet in the history")
+
+        self.in_project(rt, job)
+        return self._hist(rt)
+
+    def history(self, pid: str) -> Dict[str, Any]:
+        """The model's versions for the history panel: {current, count, can_undo, can_redo, undo_label,
+        redo_label, versions: [{id, time, source, label, parent, size, thumbnail, current, undone, on_line,
+        conversation?, turn?, restored_from?}]} (newest first)."""
+        rt = self._rt(pid)
+        if self._hist(rt).empty():
+            self.in_project(rt, lambda: None)  # opening the model records its first version
+        return self._hist(rt).listing()
+
+    def _after_move(self, pid: str, rt: _Runtime, result: Dict[str, Any]) -> Dict[str, Any]:
+        self.store.update(pid, lambda p: None)  # bumps 'updated'
+        result["history"] = self._hist(rt).summary()
+        return result
+
+    def undo(self, pid: str) -> Dict[str, Any]:
+        """Step the model back one version: {undone: 1, version, from, history}, or {undone: 0} when
+        there is nothing to undo."""
         rt = self._rt(pid)
         with rt.lock:
             if rt.busy:
                 raise _busy_error()
-            if rt.ctx is None:  # nothing ran since the project was opened
-                return 0
-            count = self.in_project(rt, rt.ctx.undo_turn)
-            if count:
-                self.in_project(rt, self.backend.save)
-                if rt.undo_note in rt.commands:  # undone before the copilot heard of it
-                    del rt.commands[len(rt.commands) - 1 - rt.commands[::-1].index(rt.undo_note)]
-            rt.undo_note = None
-            return count
+            hist = self._history_ready(rt)
+            if not hist.can_undo():
+                return {"undone": 0, "history": hist.summary()}
+            current = hist.current() or {}
+            target = hist.undo_target()
+            self._load_version(rt, target["id"])
+            hist.moved(target["id"], "undo")
+            note = current.get("note")
+            if note and note in rt.commands:  # a toolbar command the copilot has not heard of yet
+                del rt.commands[len(rt.commands) - 1 - rt.commands[::-1].index(note)]
+                rt.unheard[current["id"]] = note
+            else:
+                hist.add_note('the user undid "%s" (version %d); the model is back at version %d ("%s")'
+                              % (current.get("label", ""), current.get("id", 0), target["id"], target["label"]))
+        return self._after_move(pid, rt, {"undone": 1, "version": public(target), "from": public(current)})
+
+    def undo_turn(self, pid: str) -> int:
+        """Undo the last change (kept for callers of the one-step "Undo turn"). Returns 1 or 0."""
+        return self.undo(pid)["undone"]
+
+    def redo(self, pid: str) -> Dict[str, Any]:
+        """Step forward again to the version the last undo left: {redone: 1, version, history} or {redone: 0}."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            hist = self._history_ready(rt)
+            if not hist.can_redo():
+                return {"redone": 0, "history": hist.summary()}
+            target = hist.redo_target()
+            self._load_version(rt, target["id"])
+            hist.moved(target["id"], "redo")
+            if target["id"] in rt.unheard:
+                rt.commands.append(rt.unheard.pop(target["id"]))
+            else:
+                hist.add_note('the user redid "%s"; the model is at version %d again' % (target["label"], target["id"]))
+        return self._after_move(pid, rt, {"redone": 1, "version": public(target)})
+
+    def restore_version(self, pid: str, vid: Any, label: str = "") -> Dict[str, Any]:
+        """Make an earlier version the model again. The restore is a new version (whose parent is the
+        version that was current), so Undo goes back and nothing is lost. Returns {restored: bool,
+        version, history}; restored is false when the model already is that version."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            hist = self._history_ready(rt)
+            old = hist.get(vid)
+            current = hist.current() or {}
+            if old["hash"] == current.get("hash"):
+                return self._after_move(pid, rt, {"restored": False, "version": public(current)})
+            self._load_version(rt, old["id"])
+            label = label or 'Restored version %d: %s' % (old["id"], old["label"])
+            new = self.in_project(rt, lambda: self._record_version(rt, "restore", label, restored_from=old["id"]))
+            if new is None:  # cannot happen unless the disk failed
+                raise StoreError("could not record the restored version", 500)
+            hist.add_note('the user restored version %d ("%s"), so the model is as it was then; it is now version %d'
+                          % (old["id"], old["label"], new["id"]))
+        return self._after_move(pid, rt, {"restored": True, "version": public(new)})
+
+    def version_before_turn(self, pid: str, turn: int, conversation: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """The model version that was current when request number ``turn`` (0-based, counting the
+        user's messages as the transcript shows them) of a conversation (default: the open one) started.
+        None when unknown (a turn from before the history began) or pruned."""
+        rt = self._rt(pid)
+        return self._hist(rt).version_before_turn(conversation or self._convs(rt).active_id(), int(turn))
+
+    def restore_before_turn(self, pid: str, turn: int, conversation: Optional[str] = None) -> Dict[str, Any]:
+        """Put the model back as it was before request number ``turn`` of the open conversation (e.g. to
+        retry or edit that request). Like restore_version (a new version; {restored: false} when the model
+        already is that version). 404 when that version is not in the history."""
+        before = self.version_before_turn(pid, turn, conversation)
+        if before is None:
+            raise HistoryError("The model from before that request is not in the version history.", 404)
+        return self.restore_version(pid, before["id"], "Restored the model from before request %d" % (int(turn) + 1))
+
+    def version_file(self, pid: str, vid: Any) -> Tuple[str, str]:
+        """(path, download name) of a version's FreeCAD file."""
+        rt = self._rt(pid)
+        v = self._hist(rt).get(vid)
+        stem = os.path.splitext(download_name(self.store.get(pid), "fcstd"))[0]
+        return self._hist(rt).blob_path(v["hash"]), "%s-v%d%s" % (stem, v["id"], _FORMAT_EXT["fcstd"])
+
+    def version_thumbnail(self, pid: str, vid: Any) -> str:
+        rt = self._rt(pid)
+        path = self._hist(rt).thumb_path(self._hist(rt).get(vid)["hash"])
+        if not os.path.isfile(path):
+            raise NotFound("version %s has no thumbnail" % vid)
+        return path
+
+    # ------------------------------------------------------------------
+    # conversations (see conversations.py): the model is the project's, shared by all of them
+    # ------------------------------------------------------------------
+    def _convs(self, rt: _Runtime) -> ConversationArchive:
+        if rt.conversations is None:
+            rt.conversations = ConversationArchive(self.store.project_dir(rt.pid))
+        return rt.conversations
+
+    def _forget_chat(self, rt: _Runtime) -> None:
+        """The open conversation changed on disk: the next turn loads it afresh."""
+        if rt.agent is not None:
+            rt.agent.reset()
+        rt.agent = None
+        rt.auto_approve = False
+        rt.turn = None
+
+    def conversations(self, pid: str) -> Dict[str, Any]:
+        """{conversations: [{id, title, renamed, active, created, updated, turns}]}: the open one first."""
+        rt = self._rt(pid)
+        return {"conversations": self._convs(rt).listing()}
+
+    def open_conversation(self, pid: str, cid: str) -> Dict[str, Any]:
+        """Continue an archived conversation: its chat history and compaction come back, the open one is
+        archived. The model stays as it is."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            conv = self._convs(rt).open(cid)
+            self._forget_chat(rt)
+        return {"conversation": conv, "transcript": self.transcript(pid),
+                "conversations": self._convs(rt).listing()}
+
+    def rename_conversation(self, pid: str, cid: str, title: Any) -> Dict[str, Any]:
+        rt = self._rt(pid)
+        return {"conversation": self._convs(rt).rename(cid, title), "conversations": self._convs(rt).listing()}
+
+    def delete_conversation(self, pid: str, cid: str) -> Dict[str, Any]:
+        rt = self._rt(pid)
+        with rt.lock:
+            convs = self._convs(rt)
+            if rt.busy and convs.active_id() == cid:
+                raise _busy_error()
+            if convs.delete(cid):
+                self._forget_chat(rt)
+            self._hist(rt).forget_conversation(cid)
+        return {"deleted": cid, "conversations": self._convs(rt).listing()}
 
     def reset_chat(self, pid: str) -> None:
+        """New conversation: the open one is archived (when it has anything in it), not deleted."""
         rt = self._rt(pid)
         with rt.lock:
             if rt.busy:
                 raise _busy_error()
-            if rt.agent is not None:
-                rt.agent.reset()
-            rt.auto_approve = False
-            rt.turn = None
-            self.store.save_conversation(pid, None)
+            self._convs(rt).start_new()
+            self._forget_chat(rt)
 
 
 # ----------------------------------------------------------------------

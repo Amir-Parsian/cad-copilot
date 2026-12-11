@@ -33,7 +33,17 @@ JSON API (all paths under ``/api``)::
     POST   /projects/<id>/command             {tool, args} -> {tool, changed, result}: a toolbar command
                                            (fillet, measure, ...; service.COMMAND_TOOLS) run directly
     GET    /projects/<id>/events?turn=T       Server-Sent Events of a turn (replayable)
-    POST   /projects/<id>/stop | undo | reset
+    POST   /projects/<id>/stop | undo | redo | reset
+                                           undo / redo step the model back / forward one version;
+                                           reset archives the conversation and opens an empty one
+    GET    /projects/<id>/history             the model's versions, newest first (web/history.py)
+    POST   /projects/<id>/history/<v>/restore make version v the model again (as a new version)
+    GET    /projects/<id>/history/<v>/model   download version v (FreeCAD file)
+    GET    /projects/<id>/history/<v>/thumbnail   a PNG of version v
+    GET    /projects/<id>/conversations       the open and the archived conversations (web/conversations.py)
+    POST   /projects/<id>/conversations/<c>/open   continue conversation c (the model does not change)
+    PATCH  /projects/<id>/conversations/<c>   {title}
+    DELETE /projects/<id>/conversations/<c>
     POST   /projects/<id>/compact             compact the conversation for the model -> {turn}
     POST   /projects/<id>/approve             {id, decision: run | always | deny}
 
@@ -112,6 +122,15 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("GET", r"/api/projects/%s/events" % _PID, "events"),
         ("POST", r"/api/projects/%s/stop" % _PID, "stop"),
         ("POST", r"/api/projects/%s/undo" % _PID, "undo"),
+        ("POST", r"/api/projects/%s/redo" % _PID, "redo"),
+        ("GET", r"/api/projects/%s/history" % _PID, "history"),
+        ("POST", r"/api/projects/%s/history/(?P<vid>[0-9]{1,9})/restore" % _PID, "restore_version"),
+        ("GET", r"/api/projects/%s/history/(?P<vid>[0-9]{1,9})/model" % _PID, "version_model"),
+        ("GET", r"/api/projects/%s/history/(?P<vid>[0-9]{1,9})/thumbnail" % _PID, "version_thumbnail"),
+        ("GET", r"/api/projects/%s/conversations" % _PID, "conversations"),
+        ("POST", r"/api/projects/%s/conversations/(?P<cid>[0-9a-f]{10})/open" % _PID, "open_conversation"),
+        ("PATCH", r"/api/projects/%s/conversations/(?P<cid>[0-9a-f]{10})" % _PID, "rename_conversation"),
+        ("DELETE", r"/api/projects/%s/conversations/(?P<cid>[0-9a-f]{10})" % _PID, "delete_conversation"),
         ("POST", r"/api/projects/%s/reset" % _PID, "reset"),
         ("POST", r"/api/projects/%s/compact" % _PID, "compact"),
         ("POST", r"/api/projects/%s/approve" % _PID, "approve"),
@@ -529,7 +548,36 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"stopping": self.svc.stop(pid)})
 
     def h_undo(self, pid: str) -> None:
-        self._json({"undone": self.svc.undo_turn(pid)})
+        self._json(self.svc.undo(pid))
+
+    def h_redo(self, pid: str) -> None:
+        self._json(self.svc.redo(pid))
+
+    def h_history(self, pid: str) -> None:
+        self._json(self.svc.history(pid))
+
+    def h_restore_version(self, pid: str, vid: str) -> None:
+        self._json(self.svc.restore_version(pid, int(vid)))
+
+    def h_version_model(self, pid: str, vid: str) -> None:
+        path, name = self.svc.version_file(pid, int(vid))
+        self._send_file(path, name)
+
+    def h_version_thumbnail(self, pid: str, vid: str) -> None:
+        # a version's content never changes
+        self._send_file(self.svc.version_thumbnail(pid, int(vid)), ctype="image/png", cache="private, max-age=86400")
+
+    def h_conversations(self, pid: str) -> None:
+        self._json(self.svc.conversations(pid))
+
+    def h_open_conversation(self, pid: str, cid: str) -> None:
+        self._json(self.svc.open_conversation(pid, cid))
+
+    def h_rename_conversation(self, pid: str, cid: str) -> None:
+        self._json(self.svc.rename_conversation(pid, cid, self._body_json().get("title")))
+
+    def h_delete_conversation(self, pid: str, cid: str) -> None:
+        self._json(self.svc.delete_conversation(pid, cid))
 
     def h_reset(self, pid: str) -> None:
         self.svc.reset_chat(pid)
