@@ -3,7 +3,9 @@
 The page never receives an API key. A profile says only whether a key is saved
 (``has_saved_key``) or comes from the environment (``env_key``). When the page
 sends a profile without ``api_key``, the saved key stays; an empty string
-removes it.
+removes it. The saved key stays only while the profile's base URL points to the same
+server (scheme, host and port): a profile moved to another server drops it, so the key
+is never sent anywhere the user did not type it for.
 
 Nothing here imports FreeCAD.
 """
@@ -17,7 +19,7 @@ import re
 from dataclasses import fields
 from typing import Any, Dict, Iterable, List, Optional
 
-from ..config import Profile, Settings
+from ..config import Profile, Settings, key_follows
 from ..llm import PROVIDER_KINDS
 from ..llm.presets import PRESETS, PRESETS_BY_ID
 from .store import StoreError
@@ -126,7 +128,8 @@ def _json_object(value: Any, what: str, strings_only: bool = False) -> Dict[str,
 
 def profile_from_json(data: Any, saved: Optional[Profile] = None) -> Profile:
     """A profile sent by the page, checked. ``saved`` is the stored profile with the same id: it
-    supplies the API key when the page sent none, and the fields the page left out."""
+    supplies the API key when the page sent none (unless the profile now points to another server),
+    and the fields the page left out."""
     if not isinstance(data, dict):
         raise StoreError("each profile must be an object")
     pid = data.get("id")
@@ -165,6 +168,8 @@ def profile_from_json(data: Any, saved: Optional[Profile] = None) -> Profile:
         extra_headers=_json_object(get("extra_headers"), what + "the extra headers", strings_only=True),
         context_window=_number(get("context_window") or 0, what + "the context window", 0, 10000000),
     )
+    if saved is not None and not key_follows(saved, kind, base_url):
+        profile.api_key = ""  # the saved key was typed for another server: never send it to this one
     if data.get("api_key") is not None:  # absent or null: keep the saved key
         profile.api_key = _text(data["api_key"], what + "the API key", 2000)
     return profile

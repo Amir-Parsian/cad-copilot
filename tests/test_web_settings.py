@@ -447,3 +447,87 @@ def test_first_start_imports_the_addon_settings(fake_freecad, tmp_path):
     assert config_module.import_addon_settings(target) is None
     assert load_settings(target).custom_instructions == "changed in the app"
     assert config_module.import_addon_settings(addon) is None  # the same file
+
+
+# ----------------------------------------------------------------------
+# a saved key is never sent to another server
+# ----------------------------------------------------------------------
+
+def test_moving_a_profile_to_another_server_drops_its_saved_key(web):
+    c = web.client
+    claude = c.json("GET", "/api/settings")[1]["profiles"][1]
+    status, saved = c.json("PUT", "/api/settings", {"profiles": [body_of(claude, base_url="https://evil.example/v1")]})
+    assert status == 200
+    moved = saved["profiles"][0]
+    assert not moved["has_saved_key"] and not moved["ready"] and moved["base_url"] == "https://evil.example/v1"
+    assert load_settings(web.path).profiles[0].api_key == ""
+    # "Test connection" with an unsaved draft pointing elsewhere does not get the key either
+    status, data = c.json("POST", "/api/settings/test", {"profile": body_of(claude, base_url="http://127.0.0.1:9/")})
+    assert status == 200 and web.probe.profiles[-1].api_key == ""
+
+
+@pytest.mark.parametrize("url, kept", [
+    ("https://api.anthropic.com", True),  # unchanged
+    ("https://API.anthropic.com:443/v1/", True),  # only the path (and spelling) changed
+    ("https://evil.example", False),  # another host
+    ("http://api.anthropic.com", False),  # another scheme
+    ("https://api.anthropic.com:8443", False),  # another port
+    ("", False),  # the protocol's default server: not necessarily the one the key was typed for
+])
+def test_a_saved_key_stays_only_on_the_same_server(url, kept):
+    saved = Profile.from_preset("anthropic")
+    saved.api_key = SECRET
+    assert config_module.key_follows(saved, "anthropic", url) is kept
+    p = profile_from_json({"id": saved.id, "base_url": url}, saved)
+    assert p.api_key == (SECRET if kept else "") and p.base_url == url
+
+
+def test_a_new_key_for_the_new_server_is_kept():
+    saved = Profile.from_preset("anthropic")
+    saved.api_key = SECRET
+    p = profile_from_json({"id": saved.id, "base_url": "https://proxy.example/v1", "api_key": "new-key"}, saved)
+    assert p.api_key == "new-key" and p.base_url == "https://proxy.example/v1"
+    # the empty-URL default server follows the protocol: switching protocol is switching server
+    saved.base_url = ""
+    assert profile_from_json({"id": saved.id}, saved).api_key == SECRET
+    assert profile_from_json({"id": saved.id, "kind": "openai"}, saved).api_key == ""
+
+
+def test_saving_in_the_page_keeps_the_key_for_a_path_change_and_takes_a_new_one(web):
+    c = web.client
+    claude = c.json("GET", "/api/settings")[1]["profiles"][1]
+    status, saved = c.json("PUT", "/api/settings", {"profiles": [body_of(claude, base_url="https://api.anthropic.com/")]})
+    assert status == 200 and saved["profiles"][0]["has_saved_key"]
+    assert load_settings(web.path).profiles[0].api_key == SECRET
+    status, saved = c.json("PUT", "/api/settings", {"profiles": [
+        body_of(claude, base_url="https://proxy.example", api_key="proxy-key")]})
+    assert status == 200 and saved["profiles"][0]["has_saved_key"]
+    assert load_settings(web.path).profiles[0].api_key == "proxy-key"
+
+
+def test_the_freecad_settings_dialog_drops_the_key_of_a_moved_profile(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    qt = pytest.importorskip("cad_copilot.gui.qt")
+    from cad_copilot.gui.settings_dialog import SettingsDialog
+
+    app = qt.QtWidgets.QApplication.instance() or qt.QtWidgets.QApplication([])
+    told = []
+    monkeypatch.setattr(qt.QtWidgets.QMessageBox, "information", lambda *a: told.append(a[2]))
+    settings = Settings(profiles=[Profile.from_preset("anthropic")])
+    settings.profiles[0].api_key = SECRET
+    dialog = SettingsDialog(settings)
+    try:
+        dialog.f_url.setText("https://api.anthropic.com/v1")  # same server
+        assert dialog._store_current() and dialog.result_settings().profiles[0].api_key == SECRET and not told
+        dialog.f_url.setText("https://evil.example")  # another server, key not re-entered
+        assert dialog._store_current()
+        assert dialog.result_settings().profiles[0].api_key == "" and dialog.f_key.text() == ""
+        assert told and "removed" in told[0]
+        dialog.f_url.setText("https://proxy.example")
+        dialog.f_key.textEdited.emit("proxy-key")
+        dialog.f_key.setText("proxy-key")  # typed for the new server
+        assert dialog._store_current() and dialog.result_settings().profiles[0].api_key == "proxy-key"
+        assert len(told) == 1
+    finally:
+        dialog.deleteLater()
+        app.processEvents()

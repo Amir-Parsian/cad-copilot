@@ -18,6 +18,7 @@ import os
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 from .llm.base import ProviderConfig
 from .llm.presets import PRESETS_BY_ID, known_context_window
@@ -94,6 +95,28 @@ class Profile:
     def needs_key(self) -> bool:
         preset = PRESETS_BY_ID.get(self.preset)
         return preset.needs_key if preset else self.kind != "openai"
+
+
+def endpoint_origin(kind: str, base_url: str) -> str:
+    """The server a profile's requests (and its API key) go to: scheme, host and port of the base URL,
+    or the protocol's default server when the URL is empty. Two profiles with the same origin may share
+    a key; changing only the URL's path keeps it."""
+    url = (base_url or "").strip()
+    if not url:
+        return "default:%s" % (kind or "").strip().lower()
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        port = parts.port or {"http": 80, "https": 443}.get(scheme)
+        return "%s://%s:%s" % (scheme, (parts.hostname or "").lower(), port)
+    except ValueError:  # e.g. a port that is not a number
+        return url.lower()
+
+
+def key_follows(old: Profile, kind: str, base_url: str) -> bool:
+    """Whether ``old``'s saved API key may stay when the profile now uses ``kind`` and ``base_url``:
+    only if the requests still go to the same server. A key typed for one server is never sent to another."""
+    return endpoint_origin(old.kind, old.base_url) == endpoint_origin(kind, base_url)
 
 
 @dataclass

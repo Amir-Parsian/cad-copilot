@@ -2,7 +2,8 @@
  *
  * The server never sends an API key. A profile says whether one is saved (has_saved_key) or comes
  * from the environment (env_key); the page sends api_key only when the user typed a new one or
- * removed the saved one. */
+ * removed the saved one. A saved key stays only while the base URL points to the same server
+ * (scheme, host, port); the server drops it otherwise, and the page says so before saving. */
 "use strict";
 
 (() => {
@@ -64,8 +65,20 @@
   // ------------------------------------------------------------------
   // profiles
   // ------------------------------------------------------------------
+  /** The server a profile's key goes to; the same rule as endpoint_origin in config.py. */
+  function origin(kind, url) {
+    if (!url) return `default:${kind}`;
+    try {
+      const u = new URL(url);
+      return `${u.protocol}//${u.host}`;
+    } catch (_) {
+      return url.toLowerCase();
+    }
+  }
+
   function keyState(p) {
     if (typeof p.api_key === "string") return p.api_key ? "new" : "removed";
+    if (p.has_saved_key && p.savedOrigin && origin(p.kind, p.base_url) !== p.savedOrigin) return "moved";
     if (p.has_saved_key) return "saved";
     return p.env_key ? "env" : "none";
   }
@@ -119,6 +132,7 @@
       env: `Using ${p.api_key_env} from the environment`,
       none: p.needs_key ? "Paste your API key" : "Not needed for this provider",
       removed: p.needs_key ? "Paste your API key" : "Not needed for this provider",
+      moved: "Paste the API key for the new server",
       new: "",
     }[state];
     f.keyRemove.hidden = state !== "saved";
@@ -126,6 +140,8 @@
       saved: "The saved key is kept on this computer in the settings file, readable only by you.",
       env: "",
       removed: "The saved key will be removed when you save.",
+      moved: "The base URL now points to another server, so the saved key will not be sent there: it is "
+        + "removed when you save. Enter the key again.",
       none: p.needs_key
         ? `This provider needs a key${p.api_key_env ? `, here or in the environment variable ${p.api_key_env}` : ""}.`
         : "",
@@ -315,6 +331,7 @@
       return;
     }
     draft = settings;
+    for (const p of draft.profiles) p.savedOrigin = origin(p.kind, p.base_url);
     current = Math.max(0, draft.profiles.findIndex((p) => p.id === draft.active_profile));
     f.kind.textContent = "";
     for (const kind of draft.kinds) f.kind.append(h("option", { value: kind, text: KIND_LABELS[kind] || kind }));
@@ -355,12 +372,15 @@
       compact_threshold: draft.compact_threshold,
       disabled_tools: draft.disabled_tools,
     };
+    const moved = draft.profiles.filter((p) => keyState(p) === "moved").map((p) => p.name);
     busy = true;
     f.save.disabled = true;
     try {
       await deps.api("PUT", "/api/settings", body);
       dialog.close();
-      deps.toast("Settings saved.", "ok");
+      deps.toast(moved.length
+        ? `Settings saved. The saved API key of ${moved.join(", ")} was removed because the base URL now `
+          + "points to another server; enter the key again." : "Settings saved.", "ok");
       deps.onSaved();
     } catch (err) {
       showError(err.message);
@@ -423,6 +443,17 @@
         renderList();
       });
     }
+    // a new base URL or protocol can move the profile to another server, which drops its saved key
+    f.url.addEventListener("input", () => {
+      draft.profiles[current].base_url = f.url.value.trim();
+      fillKey();
+      renderList();
+    });
+    f.kind.addEventListener("change", () => {
+      draft.profiles[current].kind = f.kind.value;
+      fillKey();
+      renderList();
+    });
     f.isDefault.addEventListener("change", () => {
       if (f.isDefault.checked) draft.active_profile = draft.profiles[current].id;
       renderList();
