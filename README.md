@@ -135,18 +135,51 @@ installing anything else.
 
 ## Install and start
 
-You need [FreeCAD](https://www.freecad.org/downloads.php) (0.21 or newer; 1.0+ recommended, and assembly
-joints need 1.0+) and Python 3.8 or newer. Then:
+One line installs CAD Copilot for you, without administrator rights, and offers to install FreeCAD if
+you don't have it yet.
+
+Linux and macOS:
 
 ```bash
-pip install git+https://github.com/Amir-Parsian/cad-copilot
+curl -LsSf https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.sh | sh
 ```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.ps1 | iex"
+```
+
+Then start it:
 
 ```bash
 cad-copilot
 ```
 
-Or without installing, from a clone of this repository:
+The installer uses pipx or uv if you have one, otherwise a private environment of its own, and puts
+`cad-copilot` on your PATH (on Windows also in the Start menu). It needs Python 3.8 or newer, uv, or
+FreeCAD's own Python. If no FreeCAD is found, it offers to install the official release: the AppImage
+on Linux, FreeCAD.app in `~/Applications` on macOS (or Homebrew), a per-user install on Windows (or
+winget). Options, uninstalling and what goes where: [docs/install.md](docs/install.md).
+
+With pipx or uv, install it yourself:
+
+```bash
+pipx install cad-copilot          # or: uv tool install cad-copilot
+cad-copilot install-freecad       # only if you don't have FreeCAD yet
+```
+
+(Until the first release is on PyPI, the one-line installers install from GitHub, and
+`pipx install git+https://github.com/Amir-Parsian/cad-copilot` does the same.)
+
+CAD Copilot uses [FreeCAD](https://www.freecad.org/downloads.php) 0.21 or newer as its engine (1.0+
+recommended; assembly joints need 1.0+). `cad-copilot install-freecad` downloads FreeCAD's latest
+release from FreeCAD's GitHub, checks the download against the SHA-256 digest GitHub lists for it and
+installs it for you alone; if you start
+`cad-copilot` in a terminal without FreeCAD, it offers to do that for you.
+
+Other ways: `pip install git+https://github.com/Amir-Parsian/cad-copilot`, or without installing, from
+a clone of this repository:
 
 ```bash
 python -m cad_copilot
@@ -163,7 +196,8 @@ To stop, close the window or choose **Quit**; FreeCAD stops with it.
 **Finding FreeCAD.** The app looks for the FreeCAD that worked last time, then `freecadcmd` or
 `freecad` on your `PATH`, then the usual places: `/Applications/FreeCAD.app` on macOS,
 `Program Files\FreeCAD *` on Windows, `/usr/bin`, `/opt` and AppImages in `~/Applications`,
-`~/Downloads` and `~/Desktop` on Linux, and an active conda environment. If yours is somewhere else,
+`~/Downloads` and `~/Desktop` on Linux, what `cad-copilot install-freecad` installed, and an active conda
+environment. If yours is somewhere else,
 name the program, the installation folder, the AppImage or the macOS app bundle:
 
 ```bash
@@ -811,6 +845,7 @@ of the recorded benchmark cassettes, and a GUI smoke test. The smoke test drives
 Xvfb, exports a drawing through TechDraw's GUI, then lets an MCP client drive the same window, and uploads
 screenshots as artifacts. The MCP Inspector checks `cad-copilot mcp` as a reference client.
 `.github/workflows/bench.yml` runs the benchmark against real models when started by hand.
+`.github/workflows/release.yml` publishes a tagged version to PyPI; see [docs/releasing.md](docs/releasing.md).
 
 ## License
 

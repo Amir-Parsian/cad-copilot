@@ -1,15 +1,55 @@
 [build-system]
-requires = ["setuptools>=61"]
-build-backend = "setuptools.build_meta"
+# hatchling: SPDX license metadata (PEP 639) and still builds on Python 3.8, FreeCAD's oldest bundled Python.
+# hatch-fancy-pypi-readme turns the README's relative links into GitHub links for the PyPI page.
+requires = ["hatchling>=1.26", "hatch-fancy-pypi-readme>=22.5"]
+build-backend = "hatchling.build"
 
 [project]
 name = "cad-copilot"
 version = "0.1.0"
 description = "AI CAD copilot: a desktop app with FreeCAD as its engine, and pluggable LLM providers"
-readme = "README.md"
-license = { text = "MIT" }
+dynamic = ["readme"]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Amir-Parsian" }]
+maintainers = [{ name = "Amir-Parsian" }]
 requires-python = ">=3.8"
 dependencies = []  # standard library only, so it runs inside FreeCAD's bundled Python
+keywords = [
+    "cad", "freecad", "copilot", "ai", "llm", "agent", "mcp", "claude", "openai", "gemini", "ollama",
+    "3d", "step", "dxf", "techdraw", "mechanical-engineering",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Manufacturing",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: JavaScript",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/Amir-Parsian/cad-copilot"
+Documentation = "https://github.com/Amir-Parsian/cad-copilot#readme"
+Source = "https://github.com/Amir-Parsian/cad-copilot"
+Issues = "https://github.com/Amir-Parsian/cad-copilot/issues"
+Releases = "https://github.com/Amir-Parsian/cad-copilot/releases"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
@@ -21,11 +61,39 @@ cad-copilot = "cad_copilot.cli:main"
 [project.gui-scripts]
 cad-copilot-app = "cad_copilot.desktop.launcher:main"  # the desktop app, without a console window on Windows
 
-[tool.setuptools.packages.find]
-include = ["cad_copilot*"]
+# The wheel holds the whole package folder: code, the web app's static files, icons and any other data
+# (tests/test_packaging.py checks that nothing the app needs is left out).
+[tool.hatch.build.targets.wheel]
+packages = ["cad_copilot"]
+core-metadata-version = "2.4"  # PEP 639 license fields; the newest version every index and installer reads
 
-[tool.setuptools.package-data]
-cad_copilot = ["resources/icons/*.svg", "resources/demos/*.json", "resources/samples/*", "web/static/*"]
+[tool.hatch.build.targets.sdist]
+include = [
+    "/cad_copilot", "/tests", "/bench", "/docs", "/InitGui.py", "/package.xml", "/install.sh", "/install.ps1",
+    "/README.md", "/LICENSE",
+]
+exclude = ["__pycache__", "*.py[cod]"]
+core-metadata-version = "2.4"
+
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+# Images: from raw.githubusercontent.com, so PyPI shows them (a blob/ page is HTML, not the image).
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '!\[([^\]]*)\]\((?!https?://)([^)\s]+)\)'
+replacement = '![\1](https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/\2)'
+
+# Links to files in the repository and to sections of the README, made absolute for the PyPI page.
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#|mailto:)([^)\s]+)\)'
+replacement = '](https://github.com/Amir-Parsian/cad-copilot/blob/main/\1)'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\(#([^)\s]+)\)'
+replacement = '](https://github.com/Amir-Parsian/cad-copilot#\1)'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

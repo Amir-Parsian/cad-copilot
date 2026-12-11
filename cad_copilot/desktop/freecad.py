@@ -24,6 +24,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence
 
 ENV_VAR = "CAD_COPILOT_FREECAD"
 DOWNLOAD_URL = "https://www.freecad.org/downloads.php"
+INSTALL_COMMAND = "cad-copilot install-freecad"
 
 # Names on PATH: the command-line program first, then the GUI program (run with -c).
 CMD_NAMES = ("freecadcmd", "FreeCADCmd", "freecad-cmd", "freecadcmd-daily", "freecad.cmd")
@@ -80,6 +81,9 @@ def from_path(path: str, source: str) -> List[Engine]:
     if os.path.isdir(path):
         out = [_for_program(p, source) for p in (os.path.join(path, *rel.split("/")) for rel in _IN_FOLDER)
                if _is_program(p)]
+        app_run = os.path.join(path, "AppRun")  # an extracted AppImage: AppRun sets up FreeCAD's environment
+        if _is_program(app_run) and _is_program(os.path.join(path, "usr", "bin", "freecadcmd")):
+            out.insert(0, Engine([app_run, "freecadcmd"], path, source))
         for sub in ("", "lib", os.path.join("usr", "lib")):
             folder = os.path.join(path, sub) if sub else path
             if any(os.path.isfile(os.path.join(folder, n)) for n in _MODULE_FILES) and sys.executable:
@@ -107,10 +111,23 @@ def _newest_first(paths: Iterable[str]) -> List[str]:
     return sorted(paths, key=_version_key, reverse=True)
 
 
+def downloads_dir(platform: Optional[str] = None, environ: Optional[Mapping[str, str]] = None) -> str:
+    """Where ``cad-copilot install-freecad`` keeps the FreeCAD it downloads (an AppImage on Linux)."""
+    environ = os.environ if environ is None else environ
+    platform = sys.platform if platform is None else platform
+    home = os.path.expanduser("~")
+    if platform.startswith("win"):
+        base = environ.get("LOCALAPPDATA") or environ.get("APPDATA") or home
+    else:
+        base = environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    return os.path.join(base, "cad-copilot", "freecad")
+
+
 def _standard_places(platform: str, environ: Mapping[str, str]) -> List[str]:
     """Programs and folders where FreeCAD is usually installed, newest version first."""
     home = os.path.expanduser("~")
-    places: List[str] = []
+    places: List[str] = _newest_first(p for p in glob.glob(os.path.join(downloads_dir(platform, environ), "FreeCAD*"))
+                                      if not p.endswith((".part", ".dmg", ".exe", ".zsync")))
     if platform == "darwin":
         for base in ("/Applications", os.path.join(home, "Applications")):
             places += _newest_first(glob.glob(os.path.join(base, "FreeCAD*.app")))
@@ -192,7 +209,10 @@ def not_found_message(explicit: Optional[str] = None, environ: Optional[Mapping[
         return ("No FreeCAD was found at %s.\nGive the FreeCAD program (freecadcmd, FreeCADCmd.exe, FreeCAD or an "
                 "AppImage), its installation folder, or the macOS app bundle." % named)
     return ("CAD Copilot uses FreeCAD as its CAD engine, and no FreeCAD installation was found.\n"
-            "Install FreeCAD (1.0 or newer is best) from %s, then start CAD Copilot again.\n"
+            "Get it with one command, which downloads FreeCAD's official release for this computer and\n"
+            "installs it for you alone (no administrator rights needed):\n"
+            "    %s\n"
+            "or install FreeCAD (1.0 or newer is best) yourself from %s, then start CAD Copilot again.\n"
             "If FreeCAD is installed in an unusual place, say where:\n"
             "    cad-copilot --freecad /path/to/FreeCAD\n"
-            "or set the environment variable %s to that path." % (DOWNLOAD_URL, ENV_VAR))
+            "or set the environment variable %s to that path." % (INSTALL_COMMAND, DOWNLOAD_URL, ENV_VAR))
