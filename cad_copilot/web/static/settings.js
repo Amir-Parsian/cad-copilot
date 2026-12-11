@@ -323,7 +323,7 @@
       f.addMenu.append(h("li", { role: "none" }, h("button", { type: "button", role: "menuitem", text: preset.label,
         onclick: () => { closeAddMenu(); addProfile(preset); } })));
     }
-    showError("");
+    showError(draft.warning || "");  // e.g. the settings file was damaged and set aside
     fillForm();
     renderList();
     fillBehaviour();

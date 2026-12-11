@@ -746,6 +746,83 @@ def test_mesh_endpoint_etag_gzip_and_updates(web):
     assert c.request("GET", "/api/projects/zzzzzzzzzzzz/mesh")[0] == 404
 
 
+def test_damaged_model_restored_from_newest_good_backup(web):
+    """A model that cannot be opened is set aside (never deleted) and the newest backup that opens takes
+    its place; the user is told in the tree (fetched when the project opens) and in the project."""
+    c = web.client
+    pid = new_project(c)
+    folder = web.store.project_dir(pid)
+    model = web.store.model_path(pid)
+    with open(model, "w") as fh:
+        fh.write('["bracket.step", "tool:ri')  # cut short
+    for name, content, age in [("model.20260101-000000.FCBak", '["old"]', 300),
+                               ("model.20260102-000000.FCBak", '["bracket.step"]', 200),
+                               ("model.20260103-000000.FCBak", "garbage", 100)]:  # newest, but unusable
+        path = os.path.join(folder, name)
+        with open(path, "w") as fh:
+            fh.write(content)
+        os.utime(path, (time.time() - age, time.time() - age))
+    status, tree = c.json("GET", "/api/projects/%s/tree" % pid)
+    assert status == 200 and [n["name"] for n in tree["objects"]] == ["bracket.step"]
+    notice, = tree["notices"]
+    assert "model.20260102-000000.FCBak" in notice and "could not be opened" in notice
+    names = sorted(os.listdir(folder))
+    damaged = [n for n in names if n.startswith("model.damaged-") and n.endswith(".FCStd")]
+    assert len(damaged) == 1 and damaged[0] in notice
+    with open(os.path.join(folder, damaged[0])) as fh:
+        assert fh.read() == '["bracket.step", "tool:ri'
+    assert "model.20260103-000000.FCBak.damaged" in names  # tried, set aside (FreeCAD would rotate it away)
+    assert "model.20260101-000000.FCBak" in names and "model.20260102-000000.FCBak" in names
+    with open(model) as fh:
+        assert json.load(fh) == ["bracket.step"]
+    assert c.json("GET", "/api/projects/%s" % pid)[1]["notices"] == [notice]
+
+
+def test_damaged_model_without_backup_starts_empty_and_keeps_it(web):
+    c = web.client
+    pid = new_project(c)
+    model = web.store.model_path(pid)
+    with open(model, "w") as fh:
+        fh.write("not a model")
+    status, tree = c.json("GET", "/api/projects/%s/tree" % pid)
+    assert status == 200 and tree["objects"] == []
+    notice, = tree["notices"]
+    assert "no backup" in notice and "empty model" in notice
+    folder = web.store.project_dir(pid)
+    damaged = [n for n in os.listdir(folder) if n.startswith("model.damaged-")]
+    assert len(damaged) == 1 and damaged[0] in notice
+    with open(os.path.join(folder, damaged[0])) as fh:
+        assert fh.read() == "not a model"
+    # the project works again: the copilot's changes are saved in a new model.FCStd
+    web.provider.script = [[ToolCall("t1", "add_object", {"name": "rib"})], "done"]
+    c.chat(pid, "add a rib")
+    with open(model) as fh:
+        assert json.load(fh) == ["tool:rib"]
+
+
+def test_check_fcstd(tmp_path):
+    import zipfile
+
+    from cad_copilot.web.store import check_fcstd
+
+    path = str(tmp_path / "m.FCStd")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Document.xml", '<Document><Objects Count="2" Dependencies="1"></Objects></Document>')
+        zf.writestr("Box.Shape.brp", "x" * 5000)
+    assert check_fcstd(path) == 2
+    with open(path, "rb") as fh:
+        data = fh.read()
+    for bad in (data[: len(data) // 2], b"", b"hello"):
+        with open(path, "wb") as fh:
+            fh.write(bad)
+        with pytest.raises(ValueError, match="damaged"):
+            check_fcstd(path)
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("other.txt", "x")
+    with pytest.raises(ValueError, match="Document.xml"):
+        check_fcstd(path)
+
+
 def test_tree_endpoint_etag_and_updates(web):
     c = web.client
     pid = new_project(c)

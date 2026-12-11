@@ -21,6 +21,7 @@ import os
 import queue
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -32,7 +33,7 @@ from ..agent.agent import Agent, AgentEvent
 from ..agent.context import document_context, freecad_version
 from ..agent.prompts import build_system_prompt
 from ..agent.session import agent_to_json, load_agent, messages_from_json
-from ..config import Settings, load_settings
+from ..config import Settings, config_warning, load_settings
 from ..llm.http import CancelToken
 from ..llm.types import Message, TextBlock, ToolCall, ToolResult
 from ..tools import standards
@@ -40,7 +41,8 @@ from ..tools.materials import MATERIALS
 from ..tools.registry import ToolError, ToolOutput, truncate
 from .features import features_public
 from .settings import apply_update, profile_from_json, public_settings
-from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
+from .store import (MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, check_fcstd, clean_text,
+                    file_kind)
 
 # One project is one document, which the server opens and saves itself.
 WEB_DISABLED_TOOLS = ("manage_document",)
@@ -192,7 +194,20 @@ class FreeCADBackend:
         from ..tools.fc import FreeCADContext
 
         if os.path.isfile(path):
-            doc = self.App.openDocument(path)
+            declared = check_fcstd(path)  # ValueError if damaged
+            before = set(self.App.listDocuments())
+            try:
+                doc = self.App.openDocument(path)
+                if declared and not doc.Objects:
+                    raise ValueError("%s opened as an empty model although it holds %d objects"
+                                     % (os.path.basename(path), declared))
+            except Exception:
+                for name in set(self.App.listDocuments()) - before:  # what a failed open left behind
+                    try:
+                        self.App.closeDocument(name)
+                    except Exception:  # pragma: no cover
+                        pass
+                raise
         else:
             doc = self.App.newDocument("Project")
             doc.saveAs(path)
@@ -460,6 +475,8 @@ class _Runtime:
         self.commands: List[str] = []
         # the note in 'commands' of the toolbar command "Undo turn" now reverts (instead of a turn)
         self.undo_note: Optional[str] = None
+        # what the user must hear about opening the model (e.g. it was damaged and restored from a backup)
+        self.notices: List[str] = []
 
     @property
     def busy(self) -> bool:
@@ -544,13 +561,54 @@ class ProjectService:
         def job() -> Any:
             if rt.doc_name is None or not self.backend.is_open(rt.doc_name):
                 project = self.store.get(rt.pid)
-                rt.doc_name = self.backend.open_document(self.store.model_path(rt.pid), project.name)
+                rt.doc_name = self._open_model(rt, project.name)
             self.backend.activate(rt.doc_name)
             if rt.ctx is None:
                 rt.ctx = self.backend.tool_context(self.store.files_dir(rt.pid))
             return fn()
 
         return self.worker.call(job)
+
+    def _open_model(self, rt: _Runtime, label: str) -> str:
+        """Open the project's model (on the FreeCAD thread). A model that cannot be opened is set aside
+        (renamed, never deleted) and replaced by its newest backup that opens; with none, the project
+        starts with an empty model. Either way the user is told (``rt.notices``)."""
+        path = self.store.model_path(rt.pid)
+        try:
+            return self.backend.open_document(path, label)
+        except Exception as exc:
+            if isinstance(exc, PermissionError) or not os.path.isfile(path):
+                raise  # not a damaged file
+            error = _one_line(exc) or type(exc).__name__
+        kept = self.store.set_model_aside(rt.pid, path)
+        name: Optional[str] = None
+        unusable = []
+        for backup in self.store.model_backups(rt.pid):
+            try:
+                self.store.restore_model(rt.pid, backup)
+                name = self.backend.open_document(path, label)
+            except Exception:
+                if os.path.exists(path):
+                    os.remove(path)  # the copy; the backup itself is set aside below
+                try:
+                    unusable.append(os.path.basename(self.store.set_model_aside(rt.pid, backup)))
+                except OSError:
+                    unusable.append(os.path.basename(backup))
+                continue
+            notice = ("The model could not be opened (%s), so it was restored from FreeCAD's backup %s, saved %s. "
+                      "Changes made after that backup are missing. The damaged file is kept as %s."
+                      % (error, os.path.basename(backup), time.strftime("%Y-%m-%d %H:%M", time.localtime(
+                          os.path.getmtime(backup))), kept))
+            break
+        else:
+            name = self.backend.open_document(path, label)  # a new, empty model
+            notice = ("The model could not be opened (%s) and %s, so the project starts with an empty model. "
+                      "The damaged file is kept as %s; nothing was deleted."
+                      % (error, "no backup of it could be opened either (%s)" % ", ".join(unusable) if unusable
+                         else "it has no backup", kept))
+        rt.notices.append(notice)
+        print("CAD Copilot: project %s: %s" % (rt.pid, notice), file=sys.stderr)
+        return name
 
     def freecad_version(self) -> str:
         if self._version is None:
@@ -589,10 +647,15 @@ class ProjectService:
                          "materials": [m.name for m in MATERIALS]},
         }
 
+    def _settings_warning(self) -> str:
+        """Why the settings file could not be read (it was set aside), if that happened."""
+        return config_warning(self.settings_path) if self.settings_path else ""
+
     def profiles(self) -> Dict[str, Any]:
         settings = self.load_settings()
         active = settings.active()
         return {
+            "settings_warning": self._settings_warning(),
             "default": active.id if active is not None else "",
             "profiles": [
                 {"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
@@ -612,8 +675,10 @@ class ProjectService:
         return {"features": features_public([t.name for t in self._tools()], self.load_settings().disabled_tools)}
 
     def settings(self) -> Dict[str, Any]:
-        return public_settings(self.load_settings(), self._tools(), self.settings_path,
+        data = public_settings(self.load_settings(), self._tools(), self.settings_path,
                                self.save_settings is not None)
+        data["warning"] = self._settings_warning()
+        return data
 
     def update_settings(self, data: Any) -> Dict[str, Any]:
         if self.save_settings is None:
@@ -678,6 +743,7 @@ class ProjectService:
             "transcript": self.transcript(pid),
             "turn": {"id": rt.turn.id} if rt is not None and rt.busy else None,
             "default_format": default_format(p),
+            "notices": list(rt.notices) if rt is not None else [],
         })
         return data
 
@@ -814,9 +880,12 @@ class ProjectService:
         group?, children?}]} (see cad_copilot/scene/tree.py)."""
         rt = self._rt(pid)
         try:
-            return self.in_project(rt, lambda: self.backend.tree(rt.ctx))
+            data = self.in_project(rt, lambda: self.backend.tree(rt.ctx))
         except ToolError as exc:
             raise StoreError(str(exc), 409)
+        if rt.notices:  # e.g. the model was restored from a backup when it was opened for this tree
+            data = dict(data, notices=list(rt.notices))
+        return data
 
     def properties(self, pid: str, name: str, element: str = "") -> Dict[str, Any]:
         """What the Properties panel shows for an object, or for one of its faces or edges:
