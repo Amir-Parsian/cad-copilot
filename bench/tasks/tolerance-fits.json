@@ -1,0 +1,21 @@
+{
+  "id": "tolerance-fits",
+  "category": "tolerances",
+  "tier": "advanced",
+  "difficulty": 3,
+  "description": "Nominal sizes fail: each toleranced diameter is checked to ±0.001 mm.",
+  "start": null,
+  "turns": [
+    "Model this locating block. Model every toleranced feature at the middle of its tolerance zone and untoleranced dimensions at their nominal size. Block 60 x 40 x 20 mm (X x Y x Z), corner at the origin. A Ø20 H7 (+0.021/0) through bore along Z at (20, 20). A Ø8 F7 (+0.028/+0.013) through hole along Z at (48, 10). On top, a cylindrical locating spigot Ø12 g6 (-0.006/-0.017), 8 mm tall (z = 20 to 28), centred at (48, 30)."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [60, 40, 28]},
+    {"type": "volume", "value": 41602.7925, "rel": 0.0005},
+    {"type": "cyl_faces", "label": "bore at mid H7: 20.0105 mm", "radius": 10.00525, "tol": 0.001, "count": 1, "through": true},
+    {"type": "cyl_faces", "label": "hole at mid F7: 8.0205 mm", "radius": 4.01025, "tol": 0.001, "count": 1, "through": true},
+    {"type": "cyl_faces", "label": "spigot at mid g6: 11.9885 mm", "radius": 5.99425, "tol": 0.001, "count": 1, "hole": false},
+    {"type": "python", "label": "bore at (20, 20)", "function": "hole_positions", "args": {"radius": 10.00525, "positions": [[20, 20]]}}
+  ]
+}

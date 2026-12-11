@@ -1,0 +1,24 @@
+{
+  "id": "edit-step-mount-plate",
+  "category": "edit",
+  "tier": "advanced",
+  "difficulty": 3,
+  "start": "mount-plate.step",
+  "turns": [
+    "Make these changes to the mounting plate: (1) enlarge the central bore from 30 to 40 mm diameter; (2) turn the four corner holes into counterbored holes for M6 cap screws: keep the 6.6 mm through hole and add an 11 mm counterbore 6.5 mm deep from the top face; (3) round the four vertical outside corners of the plate with a 10 mm radius; (4) add two 8 mm through holes for dowel pins at (30, 40) and (90, 40). Keep the plate where it is."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [120, 80, 10]},
+    {"type": "volume", "value": 78620.0826},
+    {"type": "cyl_faces", "label": "40 mm bore", "radius": 20, "count": 1, "through": true},
+    {"type": "cyl_faces", "label": "old 30 mm bore gone", "radius": 15, "count": 0},
+    {"type": "cyl_faces", "label": "four 6.6 mm through holes", "radius": 3.3, "count": 4, "through": true},
+    {"type": "cyl_faces", "label": "four 11 mm counterbores", "radius": 5.5, "count": 4, "hole": true, "through": false},
+    {"type": "cyl_faces", "label": "four R10 corners", "radius": 10, "count": 4, "hole": false, "axis": "z"},
+    {"type": "cyl_faces", "label": "two 8 mm dowel holes", "radius": 4, "count": 2, "through": true},
+    {"type": "python", "label": "dowel holes at (30, 40) and (90, 40)", "function": "hole_positions", "args": {"radius": 4, "positions": [[30, 40], [90, 40]]}},
+    {"type": "python", "label": "counterbores 6.5 mm deep", "function": "planar_face", "args": {"normal": "+z", "area": 60.821, "center": [10, 10, 3.5]}}
+  ]
+}

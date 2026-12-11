@@ -1,0 +1,23 @@
+{
+  "id": "multi-turn-redesign",
+  "category": "multi-turn",
+  "tier": "advanced",
+  "difficulty": 2,
+  "description": "Three scripted turns: each one changes the part built so far.",
+  "start": null,
+  "turns": [
+    "Make a mounting bar 120 x 40 x 10 mm (X x Y x Z, corner at the origin) with three 8 mm through holes on the centre line (y = 20) at x = 20, 60 and 100.",
+    "Change of plan: the bar must be 15 mm thick, and it needs five holes instead of three, 25 mm apart and centred along the bar. Keep the hole diameter.",
+    "Now round the four vertical corners of the bar with a 6 mm radius and chamfer the top edge of each hole 1 mm x 45°."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [120, 40, 15]},
+    {"type": "volume", "value": 67698.481},
+    {"type": "cyl_faces", "label": "five 8 mm through holes", "radius": 4, "count": 5, "through": true},
+    {"type": "python", "label": "holes 25 mm apart, centred", "function": "hole_positions", "args": {"radius": 4, "positions": [[10, 20], [35, 20], [60, 20], [85, 20], [110, 20]]}},
+    {"type": "cyl_faces", "label": "four R6 corners", "radius": 6, "count": 4, "hole": false, "axis": "z"},
+    {"type": "python", "label": "five hole chamfers", "function": "surface_count", "args": {"surface": "Cone", "count": 5}}
+  ]
+}

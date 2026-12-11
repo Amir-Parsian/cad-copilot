@@ -1,0 +1,21 @@
+{
+  "id": "v-belt-pulley",
+  "category": "turned",
+  "tier": "advanced",
+  "difficulty": 3,
+  "start": null,
+  "turns": [
+    "Model a V-belt pulley for an SPZ belt, axis along Z. The rim is 80 mm in outside diameter and 16 mm wide (z = 0 to 16), with one V groove centred at z = 8: 34° included angle, 9.7 mm wide at the outside diameter and 11 mm deep (measured radially from the outside diameter), with a flat bottom. A 40 mm hub protrudes 10 mm from the back face (z = -10 to 0). A 20 mm bore goes all the way through, with a 6 mm wide keyway on the +X side whose floor is 22.8 mm from the opposite side of the bore."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [-40, -40, -10], "max": [40, 40, 16]},
+    {"type": "volume", "value": 68826.0521},
+    {"type": "cyl_faces", "label": "20 mm bore", "radius": 10, "count": 1, "through": true},
+    {"type": "cyl_faces", "label": "40 mm hub", "radius": 20, "count": 1, "hole": false},
+    {"type": "python", "label": "groove flanks (two cones)", "function": "surface_count", "args": {"surface": "Cone", "count": 2}},
+    {"type": "python", "label": "groove bottom 11 mm deep", "function": "surface_count", "args": {"surface": "Cylinder", "count": 5}},
+    {"type": "python", "label": "keyway floor at x = 12.8", "function": "planar_face", "args": {"normal": "-x", "area": 156, "center": [12.8, 0, 3]}}
+  ]
+}

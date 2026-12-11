@@ -1,0 +1,19 @@
+{
+  "id": "heatsink-fins",
+  "category": "patterns",
+  "tier": "advanced",
+  "difficulty": 1,
+  "start": null,
+  "turns": [
+    "Model a finned heatsink: a base plate 62 x 50 x 4 mm (X x Y x Z, corner at the origin) with eleven straight fins on top, each 2 mm thick, 20 mm tall and running the full 50 mm along Y, on a 6 mm pitch with the first fin at x = 0 to 2 and the last at x = 60 to 62. Add two 3.4 mm mounting holes through the base, between fins, at (16, 25) and (46, 25)."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [62, 50, 24]},
+    {"type": "volume", "value": 34327.366377849},
+    {"type": "cyl_faces", "label": "two 3.4 mm holes", "radius": 1.7, "count": 2, "through": true},
+    {"type": "python", "label": "holes at (16, 25) and (46, 25)", "function": "hole_positions", "args": {"radius": 1.7, "positions": [[16, 25], [46, 25]]}},
+    {"type": "python", "label": "eleven separate 2 mm fins", "function": "section_faces", "args": {"z": 14, "count": 11, "area": 1100}}
+  ]
+}

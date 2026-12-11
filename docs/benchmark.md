@@ -28,6 +28,7 @@ and `gemini` work as names. `NAME=MODEL` benchmarks a profile with another model
 |---|---|
 | `--tasks DIR` | tasks folder or one task file (default `bench/tasks`) |
 | `--task ID`, `--category C` | only these tasks; wildcards like `--task 'param-*'` work (repeatable) |
+| `--tier T` | only this tier: `basic` or `advanced` (repeatable) |
 | `--repeat N` | runs per task and profile; models are not deterministic, so use 3 or more for comparisons |
 | `--out DIR` | results folder (default `bench-results`) |
 | `--timeout S` | time limit per run (default: the task's `timeout`, else 600 s) |
@@ -38,6 +39,8 @@ and `gemini` work as names. `NAME=MODEL` benchmarks a profile with another model
 | `--solutions` | run the reference solutions instead of a model (checks the checks) |
 | `--min-pass-rate R` | exit with status 1 if the overall pass rate is below `R` (0 to 1) |
 | `--list` | validate and list the tasks (no FreeCAD needed) |
+| `--table DIR...` | print a Markdown pass-rate table by model and tier from result folders (no FreeCAD needed); `--by category` or `--by difficulty`, `--table-out FILE`, `--update FILE` (see [Publishing results](#publishing-results)) |
+| `--cadgenbench DIR` | run the CADGenBench samples in `DIR` and package a submission (see [cadgenbench.md](cadgenbench.md)) |
 | `--in-process` | no worker processes (for debugging; time limits then only apply between model steps) |
 
 Each run gets a fresh document and a fresh agent built with `create_agent()`, with the same tools and
@@ -108,10 +111,22 @@ A task is one JSON file in `bench/tasks/`, named after its id:
 | `start` | `null`, or a file in `bench/fixtures/` (STEP, IGES, BREP, STL, FCStd) imported before the first turn |
 | `checks` | what must hold at the end |
 | `description`, `timeout`, `max_steps` | optional: a note for people, seconds per run, model calls per turn |
+| `tier`, `difficulty` | optional: `basic` (the default) or `advanced`; 1 (easy), 2 (medium) or 3 (hard). Reports split pass rates by tier |
+| `images` | optional: image files in `bench/fixtures/` sent with the first turn (a drawing, a sketch photo) |
+| `export` | optional: a file name such as `output.step`; after the run the harness writes the result there (in the run's `files/`), as a user's download would be |
 
-The task set covers primitives and booleans, sketch and pad, holes, patterns, fillets and chamfers on
-specific edges, shells, revolve, loft and sweep, parametric models (spreadsheets and expressions), edits to
-an imported STEP file, measurement questions, export and a two-turn task. `cad-copilot bench --list` shows them.
+The **basic** tier (33 tasks) covers primitives and booleans, sketch and pad, holes, patterns, fillets and
+chamfers on specific edges, shells, revolve, loft and sweep, parametric models (spreadsheets and
+expressions), edits to an imported STEP file, measurement questions, export and a two-turn task.
+
+The **advanced** tier (14 tasks) is realistic parts with several features each, checked feature by
+feature: an electronics enclosure with screw bosses and a lid lip, a pipe flange with a bolt circle and
+raised face, a stepped shaft with keyway and retaining-ring groove, a V-belt pulley, a ribbed angle bracket
+with counterbored holes, an involute spur gear, a bent sheet-metal bracket, a finned heatsink, a pin
+assembly with a clearance check and a reported clearance, a block toleranced with ISO fits (modelled at
+mid-tolerance, checked to ±0.001 mm), a fully parametric flange whose hole count follows a parameter, two
+multi-change edits of imported STEP parts and a three-turn design change. `cad-copilot bench --list` shows
+the tasks with their tiers.
 
 ### What is measured
 
@@ -150,7 +165,10 @@ have `hole: false`.
 combined shape), `text` (the final answer), `workdir` (the run's folder) and `description` (what the
 other checks see). Return `True`/`False` or `(ok, "detail")`. The file is parsed (not imported) when tasks
 are loaded, so import FreeCAD modules inside the functions. Available now: `hole_positions`,
-`planar_face`, `surface_count` and `distance_between_holes`.
+`planar_face`, `surface_count`, `distance_between_holes`, `bolt_circle` (count, pitch circle, equal spacing
+and start angle of a hole pattern), `ring_crossings` (separate pieces of material on a circle: gear teeth,
+spokes), `section_faces` (separate regions and their area in a horizontal cut: fins, ribs, walls) and
+`clearance` (solids don't overlap; smallest gap between them in a range).
 
 ### Reference solutions
 
@@ -170,6 +188,23 @@ failed by a broken check.
 4. Run it against a model or two and read the transcripts of the failures: is the model wrong, or the
    task?
 5. `python -m pytest tests` checks the task file; `python -m pytest tests/freecad` runs every solution.
+
+## Publishing results
+
+`--table` turns one or more results folders into a Markdown table by model and tier (pass rate, passed /
+runs, tasks, mean model calls, tokens, cost and time per run), with a line naming the runs it comes from.
+Runs of the same profile are pooled across folders; replayed cassettes and reference solutions are
+marked, since they are not model results.
+
+```bash
+python -m cad_copilot bench --table bench-results                       # print it
+python -m cad_copilot bench --table run1 run2 --by category             # pool two runs, rows by category
+python -m cad_copilot bench --table bench-results --update docs/results.md   # replace the published table
+```
+
+`--update` replaces the text between `<!-- bench-results:start -->` and `<!-- bench-results:end -->`.
+[results.md](results.md) is the published page, and describes the whole workflow, including the
+Benchmark workflow in GitHub Actions, which writes `table.md` to its artifact and job summary.
 
 ## Record and replay
 
@@ -200,6 +235,8 @@ python -m cad_copilot bench --profile anthropic --task box-basic --task plate-4-
   `--min-pass-rate 1`.
 - `.github/workflows/bench.yml` (started by hand): runs real models with the repository secrets
   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY`, adds the report to the job summary and uploads
-  the results folder. Inputs: profiles, tasks, repeats, whether to record cassettes and the FreeCAD version.
+  the results folder. Inputs: profiles, tier, tasks, repeats, whether to record cassettes and the FreeCAD
+  version. It also writes the pass-rate table (`table.md`, and by category and difficulty) to the artifact
+  and the job summary.
   An optional secret `CAD_COPILOT_BENCH_CONFIG` holds a complete settings file, for your own profiles and
   prices.

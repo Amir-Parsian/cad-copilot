@@ -1,0 +1,24 @@
+{
+  "id": "param-flange",
+  "category": "parametric",
+  "tier": "advanced",
+  "difficulty": 3,
+  "start": null,
+  "turns": [
+    "Make a parametric round flange driven by a spreadsheet with the aliases outer_diameter = 100 mm, thickness = 12 mm, bore = 40 mm, bolt_count = 6, bolt_circle = 75 mm and bolt_hole = 9 mm. Centre it on the origin with its axis along Z from z = 0 up; the bolt holes go through and are equally spaced on the bolt circle, the first on the +X axis. Changing any parameter and recomputing must update the model, including the number of bolt holes."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [-50, -50, 0], "max": [50, 50, 12]},
+    {"type": "volume", "value": 74587.6928},
+    {"type": "cyl_faces", "label": "six 9 mm bolt holes", "radius": 4.5, "count": 6, "through": true},
+    {"type": "python", "label": "on a 75 mm circle, first on +X", "function": "bolt_circle", "args": {"radius": 4.5, "count": 6, "pcd": 75, "start_angle": 0}},
+    {"type": "parameter", "name": "bolt_count", "value": 6},
+    {"type": "parameter", "name": "outer_diameter", "value": 100},
+    {"type": "expression_drives", "label": "bolt_count = 8 gives eight holes", "parameter": "bolt_count", "value": 8, "checks": [{"type": "cyl_faces", "radius": 4.5, "count": 8, "through": true}, {"type": "valid"}]},
+    {"type": "expression_drives", "label": "outer_diameter drives the disc", "parameter": "outer_diameter", "value": 120, "checks": [{"type": "bbox", "size": [120, 120, 12]}]},
+    {"type": "expression_drives", "label": "bolt_hole drives the holes", "parameter": "bolt_hole", "value": 11, "checks": [{"type": "cyl_faces", "radius": 5.5, "count": 6, "through": true}]},
+    {"type": "expression_drives", "label": "thickness drives the flange", "parameter": "thickness", "value": 20, "checks": [{"type": "bbox", "size": [100, 100, 20]}, {"type": "cyl_faces", "radius": 4.5, "count": 6, "through": true}]}
+  ]
+}

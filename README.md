@@ -87,8 +87,10 @@ installing anything else.
   A CAD feature puts a starter request in the message box for you to adjust and send.
 - **Also a FreeCAD add-on and a web server.** The same copilot docks as a chat panel inside FreeCAD,
   and the app's interface can be served to browsers from a server.
-- **Benchmark.** 33 CAD tasks with geometric checks show which models actually build correct parts, and
-  catch regressions after prompt or tool changes.
+- **Benchmark.** 47 CAD tasks with geometric checks, in a basic tier (33 single-feature tasks) and an
+  advanced tier (14 realistic multi-feature parts), show which models actually build correct parts and
+  catch regressions after prompt or tool changes. Pass rates by model: [docs/results.md](docs/results.md)
+  (none published yet). Also runs [CADGenBench](docs/cadgenbench.md).
 - **MCP server.** Use the CAD tools from Claude Desktop, Claude Code, Cursor or another MCP client,
   either headless or in your open FreeCAD window.
 
@@ -583,6 +585,8 @@ exported files and numeric answers. It needs FreeCAD, like `chat`:
 python -m cad_copilot bench --profile anthropic --profile openai --repeat 3 --out bench-results
 python -m cad_copilot bench --profile anthropic=claude-haiku-5-5 --category holes   # another model, some tasks
 python -m cad_copilot bench --list                                                   # the tasks (no FreeCAD needed)
+python -m cad_copilot bench --profile anthropic --tier advanced --repeat 3          # only the advanced tier
+python -m cad_copilot bench --table bench-results --update docs/results.md          # publish the pass-rate table
 ```
 
 Each run gets a fresh document and agent, in its own process with a time limit, so one failing or hanging
@@ -592,9 +596,14 @@ per category, steps, tool calls and errors, `run_python` use, tokens, time, and 
 final `.FCStd`, the exported files and what the checks measured. `--python deny` or `--python off` tests
 the models without `run_python`.
 
-The 33 tasks in `bench/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets and
-chamfers on specific edges, shells, revolve, loft and sweep, spreadsheet parameters, edits to an imported
-STEP file, measurement questions, export and a follow-up turn. To add one:
+The 33 basic tasks in `bench/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets
+and chamfers on specific edges, shells, revolve, loft and sweep, spreadsheet parameters, edits to an imported
+STEP file, measurement questions, export and a follow-up turn. The 14 advanced tasks are realistic parts with
+several features each (an enclosure with bosses and a lid lip, a flange, a keyed shaft, a gear, a sheet-metal
+bracket, an assembly with a clearance check, ISO fits, multi-change STEP edits, a three-turn redesign); reports
+split pass rates by tier. `--table` turns result folders into the model x tier table published in
+[docs/results.md](docs/results.md), and `--cadgenbench DIR` runs the external
+[CADGenBench](docs/cadgenbench.md) samples and packages a submission. To add a task:
 
 1. Write `bench/tasks/<id>.json`: the request in `turns`, and `checks` such as
    `{"type": "volume", "value": 23528.76}` or `{"type": "cyl_faces", "radius": 2.5, "count": 4, "through": true}`.
