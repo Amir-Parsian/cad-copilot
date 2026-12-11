@@ -26,6 +26,7 @@ import os
 import secrets
 import signal
 import sys
+import threading
 import time
 import urllib.parse
 import webbrowser
@@ -34,12 +35,14 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .. import __version__
 from ..config import config_path, data_dir
 from . import freecad
-from .engine import EngineError, EngineProcess, describe, fetch_info, free_port
+from .engine import EngineControl, EngineError, EngineProcess, describe, fetch_info, free_port
 from .freecad import Engine
 from .window import MODES, WindowError, open_window
 
 MAX_RESTARTS = 3  # within RESTART_WINDOW seconds, before giving up on a crashing engine
 RESTART_WINDOW = 120.0
+STOP_TIMEOUT = 20.0  # seconds an engine that answers gets to save and stop before it is ended
+ANSWER_TIMEOUT = 5.0  # an engine that does not answer within this is taken to hang
 
 
 def add_arguments(ap: argparse.ArgumentParser) -> None:
@@ -186,13 +189,14 @@ def _has_console() -> bool:
 # ----------------------------------------------------------------------
 
 def start_engine(engines: List[Engine], port: int, token: str, config: str, data: str, log: str,
-                 extra_args: List[str], on_try: Callable[[Engine], None] = lambda e: None
+                 extra_args: List[str], on_try: Callable[[Engine], None] = lambda e: None,
+                 extra_env: Optional[Dict[str, str]] = None
                  ) -> Tuple[Optional[EngineProcess], List[Tuple[Engine, str]]]:
     """Try the engines in order. Returns the first that answers and why the earlier ones did not."""
     failures: List[Tuple[Engine, str]] = []
     for engine in engines:
         on_try(engine)
-        proc = EngineProcess(engine, port, token, config, data, log, extra_args)
+        proc = EngineProcess(engine, port, token, config, data, log, extra_args, extra_env)
         try:
             proc.start()
             proc.wait_ready()
@@ -249,8 +253,10 @@ def run(args: argparse.Namespace) -> int:
     extra = ["--max-upload-mb", str(args.max_upload_mb)]
     folder.trim_log()
     say("CAD Copilot %s" % __version__)
+    control = None if args.check else EngineControl(secrets.token_urlsafe(32))
     proc, failures = start_engine(engines, port, token, config, data, folder.log, extra,
-                                  on_try=lambda e: say("Starting the CAD engine: %s ..." % e.label))
+                                  on_try=lambda e: say("Starting the CAD engine: %s ..." % e.label),
+                                  extra_env=control.env() if control is not None else None)
     if args.check:
         for engine, reason in failures:
             say("  does not work: %s (%s)\n%s" % (engine.label, engine.source, reason))
@@ -259,6 +265,8 @@ def run(args: argparse.Namespace) -> int:
             proc.stop()
         return 0 if proc is not None else 2
     if proc is None:
+        if control is not None:
+            control.close()
         problem(folder, "The CAD engine did not start",
                 "CAD Copilot found FreeCAD but could not start it as its engine.\n\n" + _failure_text(failures, folder.log),
                 show_pages)
@@ -291,6 +299,8 @@ def run(args: argparse.Namespace) -> int:
         say("Close the window or choose Quit in the app to stop." if window.tracks_close
             else "Choose Quit in the app, or press Ctrl+C here, to stop.")
         supervisor = Supervisor(proc)
+        if control is not None:  # the page's way to the app when the engine hangs (Stop, Quit)
+            control.handlers.update(restart=supervisor.restart, quit=supervisor.quit)
         _stop_on_termination()
         try:
             window.run(supervisor.alive)
@@ -303,7 +313,9 @@ def run(args: argparse.Namespace) -> int:
                     "FreeCAD stopped and could not be kept running, so CAD Copilot closed. Your projects are as "
                     "last saved.\n\n%s\n\nThe engine's full output is in %s" % (proc.log_tail(), folder.log), True)
     finally:
-        proc.stop()
+        proc.stop(STOP_TIMEOUT)
+        if control is not None:
+            control.close()  # after answering a Quit in progress
         folder.remove(folder.instance, folder.page)
     return status
 
@@ -325,35 +337,68 @@ def _stop_on_termination() -> None:
 
 class Supervisor:
     """Keeps the engine running while the window is open: FreeCAD can crash on bad geometry, and the
-    app should survive that. The projects are saved after every turn, so a restart loses little."""
+    app should survive that. The projects are saved after every turn, so a restart loses little.
+
+    :meth:`restart` and :meth:`quit` come from the page through :class:`EngineControl`, on another
+    thread: Stop when FreeCAD hangs in an operation, and Quit."""
 
     def __init__(self, proc: EngineProcess, clock: Callable[[], float] = time.monotonic) -> None:
         self.proc = proc
         self.clock = clock
         self.crashes: List[float] = []
         self.gave_up = False
+        self.quitting = False
+        self._restart_asked = False
+        self._lock = threading.Lock()  # held while the engine is started again
 
     def alive(self) -> bool:
         code = self.proc.poll()
         if code is None:
             return True
-        if code == 0:  # Quit in the app, or its last window was closed
+        if code == 0 or self.quitting:  # Quit in the app, or its last window was closed
             return False
-        now = self.clock()
-        self.crashes = [t for t in self.crashes if now - t < RESTART_WINDOW] + [now]
-        if len(self.crashes) > MAX_RESTARTS:
-            self.gave_up = True
-            return False
-        say("The CAD engine stopped unexpectedly (exit code %s); starting it again." % code)
-        try:
-            self.proc.start()
-            self.proc.wait_ready()
-        except EngineError as exc:
-            if self.proc.poll() == 0:  # told to quit while it was starting again
+        with self._lock:
+            if self._restart_asked:  # it hung and was ended (Stop): not a crash
+                self._restart_asked = False
+                say("The CAD engine did not stop when asked and was ended; starting it again.")
+            else:
+                now = self.clock()
+                self.crashes = [t for t in self.crashes if now - t < RESTART_WINDOW] + [now]
+                if len(self.crashes) > MAX_RESTARTS:
+                    self.gave_up = True
+                    return False
+                say("The CAD engine stopped unexpectedly (exit code %s); starting it again." % code)
+            try:
+                self.proc.start()
+                self.proc.wait_ready()
+            except EngineError as exc:
+                if self.quitting or self.proc.poll() == 0:  # told to quit while it was starting again
+                    return False
+                say(str(exc))
+                self.gave_up = True
                 return False
-            say(str(exc))
-            self.gave_up = True
-            return False
+        return not self.quitting
+
+    def restart(self) -> bool:
+        """End an engine that hangs; :meth:`alive` then starts a fresh one, which opens the projects as
+        last saved. False if the app is quitting."""
+        with self._lock:  # not while one is starting
+            if self.quitting:
+                return False
+            if self.proc.poll() is None:
+                self._restart_asked = True
+                self.proc.kill()
+        return True
+
+    def quit(self) -> bool:
+        """Stop the engine, and return once it is gone: let it save if it answers, else end it."""
+        self.quitting = True
+        if fetch_info(self.proc.port, self.proc.token, timeout=ANSWER_TIMEOUT) is None:
+            self.proc.kill()  # it hangs (or is starting again): nothing to save
+        else:
+            self.proc.stop(STOP_TIMEOUT)
+        with self._lock:  # an engine that was starting again meanwhile
+            self.proc.stop(STOP_TIMEOUT)
         return True
 
 

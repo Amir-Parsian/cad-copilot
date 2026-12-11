@@ -336,7 +336,9 @@ How it behaves:
   finished turn. If it crashes a fourth time within two minutes, the app stops and shows the engine's
   last output.
 - **Undo turn** reverts the copilot's last request, or the last change from the ribbon if you made one
-  after it (colours are kept). **Stop** cancels the current request.
+  after it (colours are kept). **Stop** cancels the current request; if FreeCAD hangs in an operation
+  and does not stop within 5 seconds, the app ends it and starts it again with the project as last
+  saved.
 - Long conversations are compacted for the model automatically (see
   [Long conversations](#long-conversations)); **⋯ → Compact conversation** does it on request.
 - When the copilot wants to run Python, the page asks you first (**Run**, **Always allow in this chat**,

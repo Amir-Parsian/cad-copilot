@@ -21,6 +21,8 @@
   const state = {
     info: { formats: [], upload_extensions: [], max_upload_bytes: 0, desktop: false },
     engine: { lost: false, quitting: false, timer: 0 },
+    // Stop: the turn's agent loop has ended (turn_end), and the timer that ends a stuck engine
+    stopping: { ended: false, timer: 0, restarting: false },
     profiles: { default: "", profiles: [] },
     projects: [],
     project: null,
@@ -438,6 +440,8 @@
   function listen(pid, turnId) {
     closeStream();
     if (!state.project || state.project.id !== pid) return;
+    clearTimeout(state.stopping.timer);
+    state.stopping.ended = state.stopping.restarting = false;
     setBusy(true);
     setStatus("Thinking…");
     const es = new EventSource(`${projectUrl(pid, "/events")}?turn=${encodeURIComponent(turnId)}&since=0`);
@@ -531,6 +535,7 @@
         addEntry({ kind: "notice", error: true, text: ev.message });
         break;
       case "turn_end":
+        state.stopping.ended = true;
         closeAssistant();
         if (ev.status === "cancelled") addEntry({ kind: "notice", text: "Stopped." });
         break;
@@ -591,10 +596,42 @@
     }
   }
 
+  // FreeCAD can hang in an operation and then answer nothing, not even Stop: after this long the
+  // desktop app ends the engine and starts a fresh one (the projects as last saved)
+  const STOP_GRACE_MS = 5000;
+
   async function stop() {
     if (!state.project) return;
+    const pid = state.project.id;
     setStatus("Stopping…");
-    try { await api("POST", projectUrl(state.project.id, "/stop")); } catch (err) { toast(err.message, "error"); }
+    if (state.info.control) {
+      clearTimeout(state.stopping.timer);
+      state.stopping.timer = setTimeout(() => {
+        if (state.busy && !state.stopping.ended && state.project && state.project.id === pid) restartEngine();
+      }, STOP_GRACE_MS);
+    }
+    try {
+      await api("POST", projectUrl(pid, "/stop"));
+    } catch (err) {
+      if (!state.engine.lost && !state.stopping.restarting) toast(err.message, "error");
+    }
+  }
+
+  /** The desktop app itself, for when the engine does not answer (see EngineControl in desktop/engine.py). */
+  async function control(action) {
+    const c = state.info.control;
+    const res = await fetch(`${c.url}/${action}`, { method: "POST", body: c.key, cache: "no-store" });
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  }
+
+  async function restartEngine() {
+    setStatus("The CAD engine does not respond; restarting it…");
+    state.stopping.restarting = true;
+    try {
+      await control("restart");  // the page then hears that the engine is gone, and back
+    } catch (err) {
+      toast(`Could not restart the CAD engine: ${err.message}`, "error");
+    }
   }
 
   async function undoTurn() {
@@ -1917,10 +1954,14 @@
   async function quitApp() {
     if (state.busy && !confirm("The copilot is still working. Quit anyway? The model is saved as it is now.")) return;
     state.engine.quitting = true;
+    showOverlay("CAD Copilot is quitting…", "Saving and stopping the CAD engine.");
     try {
-      await api("POST", "/api/quit");
+      // the app answers once the engine is gone, also when it hangs; on its own, the engine only says it will stop
+      if (state.info.control) await control("quit");
+      else await api("POST", "/api/quit");
     } catch (err) {
       state.engine.quitting = false;
+      els.overlay.hidden = true;
       toast(`Could not quit: ${err.message}`, "error");
       return;
     }

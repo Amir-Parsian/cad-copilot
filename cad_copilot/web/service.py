@@ -1127,6 +1127,13 @@ class ProjectService:
         status = "error"
 
         def forward(ev: AgentEvent) -> None:
+            if ev.kind == "assistant_message" and ev.data["message"].tool_calls:
+                # Saved before its tools run: if FreeCAD hangs in one (and is ended) or crashes, the
+                # conversation still shows the calls, answered as not finished (session.read_session).
+                try:
+                    self.store.save_conversation(rt.pid, agent_to_json(agent, meta={"project": rt.pid}))
+                except Exception:
+                    pass
             data = event_json(ev)
             if data is not None:
                 turn.emit(data)

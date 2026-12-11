@@ -546,6 +546,23 @@ def test_static_files(web):
     assert c.request("GET", "/static/missing.js")[0] == 404
 
 
+def test_desktop_engine_tells_the_page_the_apps_own_address(web):
+    """As the desktop app's engine, the page learns where to reach the app when the engine hangs,
+    and may connect there."""
+    assert "control" not in web.client.json("GET", "/api/info")[1]
+    assert "connect-src 'self';" in web.client.request("GET", "/")[1]["Content-Security-Policy"]
+    control = {"url": "http://127.0.0.1:1234", "key": "k" * 40}
+    httpd = make_server(web.service, "127.0.0.1", 0, control=control)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        c = Client("http://127.0.0.1:%d" % httpd.server_address[1])
+        assert c.json("GET", "/api/info")[1]["control"] == control
+        assert "connect-src 'self' http://127.0.0.1:1234;" in c.request("GET", "/")[1]["Content-Security-Policy"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 # ----------------------------------------------------------------------
 # chat
 # ----------------------------------------------------------------------
@@ -641,6 +658,40 @@ def test_stop_busy_and_upload_during_turn(web):
     assert next(e for e in events if e["kind"] == "turn_end")["status"] == "cancelled"
     assert events[-1]["status"] == "cancelled"
     assert c.json("POST", "/api/projects/%s/stop" % pid) == (200, {"stopping": False})
+
+
+def test_a_turn_is_saved_before_its_tools_run(web):
+    """If FreeCAD hangs in a tool (and the desktop app ends it) or crashes, the restarted engine shows
+    the conversation up to that tool, answered as not finished, and the copilot can go on from there."""
+    c = web.client
+    pid = new_project(c)
+    seen = {}
+
+    def look(request, on_event, cancel):  # the next model call: the tool has run by now
+        with open(web.store.conversation_path(pid)) as fh:
+            seen["saved"] = fh.read()
+        return ChatResponse(Message("assistant", [TextBlock("Added the rib.")]), STOP_END)
+
+    web.provider.script = [[ToolCall("t1", "add_object", {"name": "rib"})], look]
+    c.chat(pid, "add a rib")
+    assert [(e["kind"], e.get("state")) for e in web.new_service().transcript(pid)] == [
+        ("user", None), ("tool", "ok"), ("assistant", None)]
+
+    # as saved while the tool ran: what a restarted engine finds
+    web.store.save_conversation(pid, seen["saved"])
+    service = web.new_service()
+    entries = service.transcript(pid)
+    assert [(e["kind"], e.get("state")) for e in entries] == [("user", None), ("tool", "error")]
+    assert "the CAD engine stopped while this tool was running" in entries[1]["result"]
+    web.httpd.app.service = service
+    web.provider.script = ["Let me check the model first."]
+    web.provider.requests.clear()
+    c.chat(pid, "go on")
+    history = web.provider.requests[0]
+    assert history[1].tool_calls[0].id == "t1"
+    result = history[2].tool_results[0]
+    assert result.tool_call_id == "t1" and result.is_error and "do not retry" in result.text
+    assert history[2].content[-1].text == "go on"
 
 
 def test_undo_reset_and_restart(web):

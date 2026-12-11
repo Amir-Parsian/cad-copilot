@@ -2,7 +2,9 @@
 
 JSON API (all paths under ``/api``)::
 
-    GET    /info                              version, FreeCAD version, upload and download formats
+    GET    /info                              version, FreeCAD version, upload and download formats; as the
+                                           desktop app's engine also ``control``, the app's own address
+                                           for when the engine hangs (desktop/engine.py EngineControl)
     GET    /profiles                          model profiles (never API keys)
     GET    /settings                          model profiles and behaviour for the Settings dialog (never API keys)
     PUT    /settings                          save them; a profile without api_key keeps its saved key
@@ -158,7 +160,8 @@ class WebApp:
 
     def __init__(self, service: Any, allowed_hosts: Optional[Iterable[str]] = None,
                  max_upload: int = DEFAULT_MAX_UPLOAD, keepalive: float = 15.0, token: Optional[str] = None,
-                 on_quit: Optional[Callable[[], None]] = None) -> None:
+                 on_quit: Optional[Callable[[], None]] = None,
+                 control: Optional[Dict[str, str]] = None) -> None:
         self.service = service
         self.allowed_hosts = None if allowed_hosts is None else {h.lower() for h in allowed_hosts}
         self.max_upload = max_upload
@@ -166,6 +169,9 @@ class WebApp:
         self.token = token or None
         self.cookie_name = "cad_copilot"  # make_server adds the port: cookies are shared between ports
         self.on_quit = on_quit
+        # the desktop app's own address ({url, key}): the page may connect to it, beside its own origin
+        self.control = control
+        self.csp = _CSP if not control else _CSP.replace("connect-src 'self'", "connect-src 'self' " + control["url"])
         # open pages (desktop app): each holds a /api/presence stream and says /api/bye when it closes
         self.presence_interval = 2.0
         self._pages = 0
@@ -384,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
             # files are data: never let one run scripts, even an SVG opened directly
             extra["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
         else:
-            extra["Content-Security-Policy"] = _CSP
+            extra["Content-Security-Policy"] = self.app.csp
         ctype = ctype or mimetypes.guess_type(path)[0] or "application/octet-stream"
         self._headers(200, ctype, size, extra)
         with open(path, "rb") as fh:
@@ -483,6 +489,8 @@ class Handler(BaseHTTPRequestHandler):
     def h_info(self) -> None:
         info = self.svc.info()
         info["max_upload_bytes"] = self.app.max_upload
+        if self.app.control:
+            info["control"] = self.app.control
         self._json(info)
 
     def h_profiles(self) -> None:
@@ -637,15 +645,17 @@ def is_loopback(host: str) -> bool:
 
 def make_server(service: Any, host: str = "127.0.0.1", port: int = 8765, allow_hosts: Iterable[str] = (),
                 max_upload: int = DEFAULT_MAX_UPLOAD, token: Optional[str] = None,
-                on_quit: Optional[Callable[[], None]] = None) -> ThreadingHTTPServer:
+                on_quit: Optional[Callable[[], None]] = None,
+                control: Optional[Dict[str, str]] = None) -> ThreadingHTTPServer:
     """An HTTP server for ``service``. Host checking is on when listening on a loopback address.
-    With ``token``, requests need the session cookie (see ``/login``); ``on_quit`` enables ``POST /api/quit``."""
+    With ``token``, requests need the session cookie (see ``/login``); ``on_quit`` enables ``POST /api/quit``.
+    ``control`` (``{url, key}``) is the desktop app's own address, for the page (see ``/info``)."""
     allowed: Optional[set] = None
     if is_loopback(host):
         allowed = set(LOOPBACK_NAMES) | {host.lower()} | {h.lower() for h in allow_hosts}
     elif allow_hosts:
         allowed = {h.lower() for h in allow_hosts}
-    app = WebApp(service, allowed, max_upload, token=token, on_quit=on_quit)
+    app = WebApp(service, allowed, max_upload, token=token, on_quit=on_quit, control=control)
     handler = type("CopilotHandler", (Handler,), {"app": app})
     ThreadingHTTPServer.allow_reuse_address = True
     httpd = ThreadingHTTPServer((host, port), handler)
@@ -726,7 +736,11 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
                              desktop=managed)
     # answer the page before stopping
     on_quit = (lambda: threading.Timer(0.3, stop.set).start()) if managed else None
-    httpd = make_server(service, host, port, allow_hosts, max_upload_mb * 1024 * 1024, token=token, on_quit=on_quit)
+    control = None
+    if managed and os.environ.get("CAD_COPILOT_CONTROL", "").startswith("http://127.0.0.1:"):
+        control = {"url": os.environ["CAD_COPILOT_CONTROL"], "key": os.environ.get("CAD_COPILOT_CONTROL_KEY", "")}
+    httpd = make_server(service, host, port, allow_hosts, max_upload_mb * 1024 * 1024, token=token, on_quit=on_quit,
+                        control=control)
     shown = "localhost" if is_loopback(host) else host
     url = "http://%s:%d/" % (shown if ":" not in shown else "[%s]" % shown, httpd.server_address[1])
     print("CAD Copilot %s (FreeCAD %s)" % (__version__, service.freecad_version() or "?"))
