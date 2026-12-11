@@ -159,7 +159,7 @@ class GeminiProvider(Provider):
         for msg in messages:
             if msg.role == "assistant":
                 raw = msg.raw_for(self.kind)
-                if raw is not None:
+                if raw is not None and not msg.is_blank:  # a blank turn is sent as "(no output)" below
                     for part in raw:
                         fc = part.get("functionCall") if isinstance(part, dict) else None
                         if fc and fc.get("id"):
@@ -167,7 +167,7 @@ class GeminiProvider(Provider):
                     out.append({"role": "model", "parts": raw})
                     continue
                 parts: List[Dict[str, Any]] = []
-                if msg.text:
+                if msg.text.strip():
                     parts.append({"text": msg.text})
                 for c in msg.tool_calls:
                     parts.append({"functionCall": {"name": c.name, "args": c.arguments or {}}})
@@ -212,7 +212,7 @@ class GeminiProvider(Provider):
                 url = self._join_url(base, "%s:streamGenerateContent?alt=sse" % model)
                 chunks = []
                 emit = on_event or (lambda e: None)
-                for _event, data in self.http.stream_sse(url, self._headers(), body, cancel):
+                for _event, data in self._stream_events(url, self._headers(), body, cancel):
                     try:
                         chunk = json.loads(data)
                     except ValueError:
@@ -225,6 +225,8 @@ class GeminiProvider(Provider):
                         if part.get("functionCall"):
                             emit(StreamEvent("tool_call_start", tool_name=part["functionCall"].get("name")))
                     chunks.append(chunk)
+                if not any(_finished(c) for c in chunks):
+                    raise self._incomplete("finishReason")
                 return self.parse_chunks(chunks)
             url = self._join_url(base, "%s:generateContent" % model)
             data = self.http.post_json(url, self._headers(), body, cancel)
@@ -302,6 +304,12 @@ class GeminiProvider(Provider):
             if "generateContent" in (m.get("supportedGenerationMethods") or ["generateContent"]):
                 names.append(m.get("name", "").replace("models/", "", 1))
         return sorted(n for n in names if n)
+
+
+def _finished(chunk: Dict[str, Any]) -> bool:
+    """Whether a streamed chunk ends the reply: a finish reason, or a blocked prompt."""
+    cands = chunk.get("candidates") or []
+    return bool((cands and cands[0].get("finishReason")) or (chunk.get("promptFeedback") or {}).get("blockReason"))
 
 
 def _parts(chunk: Dict[str, Any]) -> List[Dict[str, Any]]:

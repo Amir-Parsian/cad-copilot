@@ -120,6 +120,34 @@ def test_refusal_stops():
     assert res.status == "refusal"
 
 
+def test_blank_replies_are_stored_as_a_note_and_the_conversation_continues():
+    agent, provider, _ = make_agent([("", [], STOP_REFUSAL), ("  ", [], STOP_END), ("", [], STOP_MAX_TOKENS),
+                                     ("fine", [], STOP_END)])
+    events = []
+    assert agent.run("one", on_event=events.append).status == "refusal"
+    assert agent.run("two", on_event=events.append).status == "error"
+    assert agent.run("three", on_event=events.append).status == "truncated"
+    errors = [e.data["message"] for e in events if e.kind == "error"]
+    assert "declined" in errors[0] and "empty reply" in errors[1] and "cut off" in errors[2]
+    assert agent.run("four").status == "done"
+    assert [m.role for m in agent.messages] == ["user", "assistant"] * 4
+    assert not any(m.is_blank for m in agent.messages)
+    assert all(m.raw is None for m in agent.messages[1:6:2])  # the blank replies' raw payloads are not kept
+    last = provider.requests[-1]
+    assert [m.role for m in last] == ["user", "assistant"] * 3 + ["user"] and not any(m.is_blank for m in last)
+
+
+def test_saved_blank_turn_is_repaired_when_loaded():
+    from cad_copilot.agent.session import load_agent, messages_to_json
+
+    agent, provider, _ = make_agent([("hello", [], STOP_END)])
+    saved = messages_to_json([Message.user("x"), Message("assistant", [], raw={"provider": "fake", "content": []})])
+    load_agent(agent, saved)
+    assert agent.run("again").status == "done"
+    sent = provider.requests[0]
+    assert [m.role for m in sent] == ["user", "assistant", "user"] and sent[1].text.strip()
+
+
 def test_retry_on_retryable_error(monkeypatch):
     agent, provider, _ = make_agent([ProviderError("overloaded", 529, retryable=True), ("fine", [], STOP_END)])
     monkeypatch.setattr(CancelToken, "wait", lambda self, s: False)

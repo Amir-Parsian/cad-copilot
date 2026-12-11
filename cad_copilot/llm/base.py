@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .http import CancelToken, HttpClient, HTTPStatusError
 from .types import ChatRequest, ChatResponse, Message, StreamEvent, ThinkingBlock
@@ -30,6 +30,14 @@ class ProviderError(Exception):
 
 class ContextLengthError(ProviderError):
     """The conversation no longer fits in the model's context window."""
+
+
+class IncompleteReplyError(ProviderError):
+    """A streamed reply ended before the provider said it was complete (connection dropped, server
+    closed the stream early). The partial reply is not a finished one; trying again may help."""
+
+    def __init__(self, message: str, status: Optional[int] = None, retryable: bool = True):
+        super().__init__(message, status, retryable)
 
 
 @dataclass
@@ -99,6 +107,26 @@ class Provider:
         return Message(message.role, [b for b in message.content if not isinstance(b, ThinkingBlock)])
 
     # -- helpers -------------------------------------------------------
+    def _stream_events(
+        self, url: str, headers: Dict[str, str], body: Dict[str, Any], cancel: Optional[CancelToken]
+    ) -> Iterator[Tuple[Optional[str], str]]:
+        """``http.stream_sse`` where a connection lost after the reply started is an incomplete reply."""
+        started = False
+        try:
+            for item in self.http.stream_sse(url, headers, body, cancel):
+                started = True
+                yield item
+        except OSError as exc:
+            if not started or (cancel is not None and cancel.cancelled):
+                raise
+            raise IncompleteReplyError("incomplete reply: the connection was lost mid-stream (%s)" % exc)
+
+    @staticmethod
+    def _incomplete(terminal: str) -> IncompleteReplyError:
+        return IncompleteReplyError(
+            "incomplete reply: the stream ended before the model finished (no %s). Try again." % terminal
+        )
+
     def _wrap_http_error(self, exc: HTTPStatusError) -> ProviderError:
         message = exc.error_message()
         lowered = message.lower()

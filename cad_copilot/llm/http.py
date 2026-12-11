@@ -10,6 +10,7 @@ and cancellation from another thread.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import random
@@ -235,10 +236,12 @@ class HttpClient:
                 if cancel:
                     cancel.raise_if_cancelled()
                 yield item
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, http.client.HTTPException) as exc:
             # Closing the socket from another thread surfaces as one of these.
             if cancel and cancel.cancelled:
                 raise CancelledError("cancelled")
+            if isinstance(exc, http.client.HTTPException):  # e.g. IncompleteRead: the server closed mid-chunk
+                raise ConnectionError("connection lost while streaming: %r" % exc)
             raise
         finally:
             if cancel:

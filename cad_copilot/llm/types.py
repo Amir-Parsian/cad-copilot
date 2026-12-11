@@ -117,6 +117,15 @@ class Message:
             return self.raw.get("content")
         return None
 
+    @property
+    def is_blank(self) -> bool:
+        """An assistant turn with nothing to replay: no visible text and no tool calls.
+
+        Providers reject (or are confused by) such turns, e.g. after a refusal or an empty reply, so they
+        are never stored as they are nor sent with their raw payload.
+        """
+        return self.role == "assistant" and not self.tool_calls and not self.text.strip()
+
 
 # --------------------------------------------------------------------------
 # Requests / responses
