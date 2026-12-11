@@ -37,6 +37,21 @@ class ImageBlock:
 
 
 @dataclass
+class DocumentBlock:
+    """Base64 encoded document the user attached, such as a PDF drawing (no data: prefix).
+
+    Only some providers read documents (``Provider.supports_documents``); ``pages`` is the page count
+    when it is known (0 otherwise), for size estimates.
+    """
+
+    data: str
+    media_type: str = "application/pdf"
+    name: str = ""
+    pages: int = 0
+    type: str = field(default="document", init=False)
+
+
+@dataclass
 class ThinkingBlock:
     """Model reasoning that the provider chose to expose (may be empty)."""
 
@@ -80,7 +95,7 @@ class ToolResult:
         return [b for b in self.content if isinstance(b, ImageBlock)]
 
 
-Block = Union[TextBlock, ImageBlock, ThinkingBlock, ToolCall, ToolResult]
+Block = Union[TextBlock, ImageBlock, DocumentBlock, ThinkingBlock, ToolCall, ToolResult]
 
 
 @dataclass
@@ -102,6 +117,11 @@ class Message:
     @property
     def tool_results(self) -> List[ToolResult]:
         return [b for b in self.content if isinstance(b, ToolResult)]
+
+    @property
+    def attachments(self) -> List[Union[ImageBlock, DocumentBlock]]:
+        """Images and documents the user attached (not those inside tool results)."""
+        return [b for b in self.content if isinstance(b, (ImageBlock, DocumentBlock))]
 
     @classmethod
     def user(cls, *blocks: Union[str, Block]) -> "Message":

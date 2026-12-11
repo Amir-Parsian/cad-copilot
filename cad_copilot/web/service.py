@@ -14,6 +14,7 @@ without losing anything.
 
 from __future__ import annotations
 
+import base64
 import gzip
 import json
 import math
@@ -32,16 +33,18 @@ from ..agent.agent import Agent, AgentEvent
 from ..agent.compaction import Checkpoint
 from ..agent.context import document_context, freecad_version
 from ..agent.prompts import build_system_prompt
-from ..agent.session import agent_to_json, load_agent, read_session
+from ..agent.session import agent_to_json, load_agent, messages_from_json, read_session
 from ..config import Settings, load_settings
+from ..llm import attachments as llm_attachments
 from ..llm.http import CancelToken
 from . import consent_api
-from ..llm.types import Message, TextBlock, ToolCall, ToolResult
+from ..llm.types import DocumentBlock, ImageBlock, Message, TextBlock, ToolCall, ToolResult
 from ..tools import standards
 from ..tools.materials import MATERIALS
 from ..tools.registry import ToolError, ToolOutput, truncate
+from .attachments import AttachmentStore, block_meta
 from .conversations import ConversationArchive, user_texts
-from .conversation import (changed_model, clean_notices, image_ref, make_notice, notices_before,
+from .conversation import (IMAGE_REF, changed_model, clean_notices, image_ref, make_notice, notices_before,
                            truncate as truncate_messages, user_turns)
 from .features import features_public
 from .history import HistoryError, ModelHistory, public
@@ -377,6 +380,7 @@ class Turn:
         self.id = uuid.uuid4().hex[:10]
         self.text = text
         self.selection = selection or []
+        self.attachments: List[Any] = []  # ImageBlock / DocumentBlock the user attached
         self.started = time.time()
         self.cancel = CancelToken()
         self.events: List[Dict[str, Any]] = []
@@ -444,7 +448,8 @@ def event_json(ev: AgentEvent) -> Optional[Dict[str, Any]]:
     return None
 
 
-def transcript_entries(messages: List[Message], notices: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+def transcript_entries(messages: List[Message], notices: Optional[List[Dict[str, Any]]] = None,
+                       image_data: Optional[Callable[[str], str]] = None) -> List[Dict[str, Any]]:
     """A saved conversation as the entries the web page shows (user, assistant and tool rows, and the
     errors and notices of ``notices``, see web/conversation.py). User rows carry their turn's number
     (``turn``), tool rows the file names of their images (``images``)."""
@@ -461,17 +466,29 @@ def transcript_entries(messages: List[Message], notices: Optional[List[Dict[str,
     for mi, m in enumerate(messages):
         if m.role == "user":
             selection: List[Dict[str, Any]] = []
+            attached: List[Dict[str, Any]] = []  # attachments come before the text they go with
             for bi, b in enumerate(m.content):
                 show_notices((mi, bi))
                 if isinstance(b, TextBlock) and b.text.startswith("<freecad_context>"):
                     selection = parse_selection_line(b.text)
+                elif llm_attachments.is_attachment_note(b):
+                    continue
                 elif isinstance(b, TextBlock):
                     entry = {"kind": "user", "text": b.text, "turn": turn}
                     turn += 1
                     if selection:
                         entry["selection"] = selection
                         selection = []
+                    if attached:
+                        entry["attachments"], attached = attached, []
                     out.append(entry)
+                elif isinstance(b, (ImageBlock, DocumentBlock)):
+                    if isinstance(b, ImageBlock) and b.data.startswith(IMAGE_REF) and image_data is not None:
+                        try:  # loaded as a reference to its file (see web/conversation.py): its id needs the data
+                            b = ImageBlock(image_data(b.data[len(IMAGE_REF):]), b.media_type)
+                        except (OSError, ValueError, NotFound):
+                            continue
+                    attached.append(block_meta(b))
                 elif isinstance(b, ToolResult):
                     entry = tools.get(b.tool_call_id)
                     if entry is not None:
@@ -480,6 +497,11 @@ def transcript_entries(messages: List[Message], notices: Optional[List[Dict[str,
                         entry["state"] = "declined" if declined else ("error" if b.is_error else "ok")
                         if b.images:
                             entry["images"] = [image_ref(img) for img in b.images]
+            if attached:  # a message with attachments and no text
+                entry = {"kind": "user", "text": "", "attachments": attached}
+                if selection:
+                    entry["selection"] = selection
+                out.append(entry)
         else:
             if m.text:
                 out.append({"kind": "assistant", "text": m.text})
@@ -585,6 +607,7 @@ class ProjectService:
         from ..tools import build_registry
 
         self.store = store
+        self.attachments = AttachmentStore(store)
         self.backend = backend
         self.worker = worker
         self.load_settings = settings_loader or load_settings
@@ -661,6 +684,7 @@ class ProjectService:
             "settings_writable": self.save_settings is not None,
             "data_dir": self.store.root,
             "upload_extensions": UPLOAD_EXTENSIONS,
+            "attachments": llm_attachments.limits(),
             "formats": [{"id": f, "label": label, "ext": ext} for f, label, ext in DOWNLOAD_FORMATS],
             # for the command ribbon's forms
             "commands": {"tools": list(COMMAND_TOOLS), "hole_sizes": list(standards.SIZES),
@@ -673,8 +697,9 @@ class ProjectService:
         return {
             "default": active.id if active is not None else "",
             "profiles": [
-                {"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
-                 "ready": bool(p.has_key or not p.needs_key or p.env_key_pending), "key_env": p.api_key_env}
+                dict({"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
+                      "ready": bool(p.has_key or not p.needs_key or p.env_key_pending), "key_env": p.api_key_env},
+                     **llm_attachments.capabilities(p.kind, p.model, p.base_url, p.options))
                 for p in settings.profiles
             ],
         }
@@ -822,6 +847,27 @@ class ProjectService:
                 result["import_error"] = str(exc)
         result["files"] = self.store.list_files(pid)
         return result
+
+    def upload_attachment(self, pid: str, filename: str, stream: Any, length: int) -> Dict[str, Any]:
+        """Store an image or PDF for the next chat message (see ``web/attachments.py``)."""
+        return self.attachments.add(pid, filename, stream, length)
+
+    def attachment_file(self, pid: str, aid: str) -> Tuple[str, str]:
+        """(path, media type) of an attachment, written back from the conversation if its file is missing."""
+        try:
+            return self.attachments.find(pid, aid)
+        except NotFound:
+            text = self.store.load_conversation(pid)
+            found = None
+            if text:
+                try:
+                    blocks = [b for m in messages_from_json(text) for b in m.attachments]
+                except (ValueError, KeyError, TypeError):
+                    blocks = []
+                found = self.attachments.restore(pid, aid, blocks)
+            if found is None:
+                raise
+            return found
 
     def import_file(self, pid: str, name: str) -> Dict[str, Any]:
         """Add a project file to the model. Problems with the file itself are reported, not raised."""
@@ -996,15 +1042,28 @@ class ProjectService:
             return []
         try:
             session = read_session(text)
-            return transcript_entries(session.messages, clean_notices(session.meta.get("notices")))
+            return transcript_entries(session.messages, clean_notices(session.meta.get("notices")),
+                                      image_data=lambda name: self._image_data(pid, name))
         except (ValueError, KeyError, TypeError):
             return [{"kind": "error", "text": "The saved conversation could not be read."}]
 
-    def start_turn(self, pid: str, text: Any, selection: Any = None, camera: Any = None) -> str:
+    def _image_data(self, pid: str, name: str) -> str:
+        with open(self.store.image_path(pid, name), "rb") as fh:
+            return base64.b64encode(fh.read()).decode("ascii")
+
+    def start_turn(self, pid: str, text: Any, selection: Any = None, camera: Any = None,
+                   attachments: Any = None, blocks: Any = None) -> str:
         """Start a chat turn. ``selection`` is what the user picked in the viewer
-        (``[{"object": "Pad", "elements": ["Edge3"]}]``) and ``camera`` the viewer's camera
-        (``{"direction", "up", "center", "height"}``); both are optional."""
-        text = clean_message(text)
+        (``[{"object": "Pad", "elements": ["Edge3"]}]``), ``camera`` the viewer's camera
+        (``{"direction", "up", "center", "height"}``) and ``attachments`` the ids of images and PDFs
+        uploaded with :meth:`upload_attachment`; all are optional. ``blocks`` (for Retry and Edit) are
+        attachment blocks of an earlier request, sent again."""
+        text = str(text or "").strip()
+        blocks = list(blocks or ()) + list(self.attachments.blocks(pid, attachments))
+        if not text and not blocks:
+            raise StoreError("the message is empty")
+        if len(text) > MAX_MESSAGE_CHARS:
+            raise StoreError("the message is too long (%d characters; the limit is %d)" % (len(text), MAX_MESSAGE_CHARS))
         items = clean_selection(selection)
         view = clean_camera(camera)
         rt = self._rt(pid)
@@ -1012,6 +1071,9 @@ class ProjectService:
             if rt.busy:
                 raise _busy_error()
             agent = self._prepare_agent(rt, self.store.get(pid))
+            problem = llm_attachments.provider_reason(agent.provider, blocks)
+            if problem:
+                raise StoreError(problem, 422)
 
             def use_view() -> List[Dict[str, Any]]:
                 checked = self.backend.check_selection(rt.ctx, items) if items else []
@@ -1026,6 +1088,7 @@ class ProjectService:
                 raise StoreError("The selection does not match the model any more (%s). Pick the faces or "
                                  "edges again." % exc, 409)
             turn = rt.turn = Turn(text, checked)
+            turn.attachments = blocks
             self._mark_turn(rt, agent, turn)
         threading.Thread(target=self._run_turn, args=(rt, agent, turn), name="cad-copilot-turn", daemon=True).start()
         return turn.id
@@ -1155,12 +1218,16 @@ class ProjectService:
                 self._keep(rt, agent, ev, data)
                 turn.emit(data)
 
-        user: Dict[str, Any] = {"kind": "user", "text": turn.text, "turn": len(user_turns(agent.messages))}
+        user: Dict[str, Any] = {"kind": "user", "text": turn.text}
+        if turn.text:  # a message of attachments only is not a request that can be edited
+            user["turn"] = len(user_turns(agent.messages))
         if turn.selection:
             user["selection"] = turn.selection
+        if turn.attachments:
+            user["attachments"] = [block_meta(b) for b in turn.attachments]
         turn.emit(user)
         try:
-            status = agent.run(turn.text, on_event=forward, cancel=turn.cancel).status
+            status = agent.run(turn.text, images=turn.attachments, on_event=forward, cancel=turn.cancel).status
         except Exception as exc:  # never let a turn die silently
             message = "%s: %s" % (type(exc).__name__, exc)
             rt.notices.append(make_notice(agent.messages, "error", message))
@@ -1540,12 +1607,13 @@ class ProjectService:
             rt.commands = (told + rt.commands)[-MAX_COMMAND_LOG:]
             self.store.save_conversation(pid, self._conversation_json(rt, agent))
             items = [{"object": s["object"], "elements": s["elements"]} for s in parse_selection_line(turns[k].context)]
+            again = list(turns[k].attachments)  # the request's images and PDFs go with it again
             try:
-                turn_id = self.start_turn(pid, new_text, items)
+                turn_id = self.start_turn(pid, new_text, items, blocks=again)
             except StoreError as exc:  # the picked faces are gone: run it without them
                 if exc.status != 409 or not items:
                     raise
-                turn_id = self.start_turn(pid, new_text)
+                turn_id = self.start_turn(pid, new_text, blocks=again)
         return {"turn": turn_id, "index": k, "discarded": last - k, "reverted": reverted}
 
     def _rewind_plan(self, rt: _Runtime, agent: Agent, turns: List[Any], k: int) -> Tuple[Optional[Dict[str, Any]], str]:

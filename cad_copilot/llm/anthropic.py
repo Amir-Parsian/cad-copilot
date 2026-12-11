@@ -33,6 +33,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
+from .attachments import omitted_note
 from .base import Provider, ProviderError, StreamCallback
 from .http import CancelToken, HTTPStatusError
 from .types import (
@@ -43,6 +44,7 @@ from .types import (
     STOP_TOOL_USE,
     ChatRequest,
     ChatResponse,
+    DocumentBlock,
     ImageBlock,
     Message,
     StreamEvent,
@@ -157,12 +159,21 @@ class AnthropicProvider(Provider):
             blocks.append({"type": "text", "text": "(no output)"})
         return blocks
 
-    @staticmethod
-    def _media_block(b: Any) -> Optional[Dict[str, Any]]:
+    def _media_block(self, b: Any) -> Optional[Dict[str, Any]]:
         if isinstance(b, TextBlock):
             return {"type": "text", "text": b.text} if b.text else None
         if isinstance(b, ImageBlock):
+            if not self.supports_images:
+                return {"type": "text", "text": omitted_note(b)}
             return {"type": "image", "source": {"type": "base64", "media_type": b.media_type, "data": b.data}}
+        if isinstance(b, DocumentBlock):
+            if not self.supports_documents:
+                return {"type": "text", "text": omitted_note(b)}
+            block: Dict[str, Any] = {"type": "document",
+                                     "source": {"type": "base64", "media_type": b.media_type, "data": b.data}}
+            if b.name:
+                block["title"] = b.name
+            return block
         return None
 
     def _user_blocks(self, msg: Message) -> List[Dict[str, Any]]:

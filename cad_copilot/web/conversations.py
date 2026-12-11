@@ -27,6 +27,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from ..agent.session import read_session
+from ..llm.attachments import is_attachment_note
 from ..llm.types import TextBlock
 from .store import StoreError
 
@@ -48,7 +49,7 @@ def user_texts(messages: List[Any]) -> List[str]:
         if m.role != "user":
             continue
         for b in m.content:
-            if isinstance(b, TextBlock) and not b.text.startswith(CONTEXT_PREFIX):
+            if isinstance(b, TextBlock) and not b.text.startswith(CONTEXT_PREFIX) and not is_attachment_note(b):
                 out.append(b.text)
     return out
 

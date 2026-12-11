@@ -11,7 +11,11 @@ Options (``ProviderConfig.options``):
 ``stream_usage``      send ``stream_options.include_usage`` (default True).
 ``reasoning_effort``  forwarded as ``reasoning_effort`` when set.
 ``auth``              "bearer" (default), "api-key" (Azure) or "none".
-``vision``            whether the model accepts images (default True).
+``vision``            whether the model accepts images (default: by model name,
+                      see ``attachments.capabilities``).
+``pdf``               whether the model reads PDF documents the user attaches,
+                      sent as ``file`` content parts (default: True on OpenAI
+                      and OpenRouter, False on other servers).
 ``tool_images``       how to return images produced by tools. Chat Completions
                       tool messages only carry text, so by default
                       ("user_message") images are sent in a follow-up user
@@ -24,6 +28,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
+from .attachments import omitted_note
 from .base import Provider, ProviderError, StreamCallback
 from .http import CancelToken, HTTPStatusError
 from .types import (
@@ -34,6 +39,7 @@ from .types import (
     STOP_TOOL_USE,
     ChatRequest,
     ChatResponse,
+    DocumentBlock,
     ImageBlock,
     Message,
     StreamEvent,
@@ -102,6 +108,7 @@ class OpenAICompatProvider(Provider):
     def convert_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         vision = self.supports_images
+        documents = self.supports_documents
         tool_images = self.config.options.get("tool_images", "user_message")
         for msg in messages:
             if msg.role == "assistant":
@@ -139,8 +146,10 @@ class OpenAICompatProvider(Provider):
                 elif isinstance(b, TextBlock):
                     if b.text:
                         parts.append({"type": "text", "text": b.text})
-                elif isinstance(b, ImageBlock) and vision:
-                    parts.append(_image_part(b))
+                elif isinstance(b, ImageBlock):
+                    parts.append(_image_part(b) if vision else {"type": "text", "text": omitted_note(b)})
+                elif isinstance(b, DocumentBlock):
+                    parts.append(_file_part(b) if documents else {"type": "text", "text": omitted_note(b)})
             if pending_images and vision and tool_images == "user_message":
                 img_parts: List[Dict[str, Any]] = [{"type": "text", "text": "Images returned by the tool calls above:"}]
                 img_parts.extend(_image_part(i) for i in pending_images)
@@ -336,3 +345,8 @@ class OpenAICompatProvider(Provider):
 
 def _image_part(b: ImageBlock) -> Dict[str, Any]:
     return {"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (b.media_type, b.data)}}
+
+
+def _file_part(b: DocumentBlock) -> Dict[str, Any]:
+    return {"type": "file", "file": {"filename": b.name or "document.pdf",
+                                     "file_data": "data:%s;base64,%s" % (b.media_type, b.data)}}

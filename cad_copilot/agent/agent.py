@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
+from ..llm.attachments import ATTACHMENT_NOTE_PREFIX, split_supported
 from ..llm.base import ContextLengthError, Provider, ProviderError
 from ..llm.http import CancelledError, CancelToken
 from ..llm.types import (
@@ -165,10 +166,13 @@ class Agent:
     def run(
         self,
         user_text: str,
-        images: Sequence[ImageBlock] = (),
+        images: Sequence[Any] = (),
         on_event: Optional[EventCallback] = None,
         cancel: Optional[CancelToken] = None,
     ) -> TurnResult:
+        """One user turn. ``images`` are the user's attachments: ``ImageBlock`` and ``DocumentBlock``
+        (PDF). Front-ends check them first (``llm.attachments.provider_reason``) and tell the user when
+        the model cannot take them; any that still reach a model that cannot are replaced by a note."""
         emit = on_event or (lambda e: None)
         cancel = cancel or CancelToken()
         if hasattr(self.ctx, "begin_turn"):
@@ -180,9 +184,14 @@ class Agent:
                 blocks.append(TextBlock(self.executor.call(self.context_builder)))
             except Exception as exc:  # context is helpful, not essential
                 blocks.append(TextBlock("<freecad_context>unavailable: %s</freecad_context>" % exc))
-        blocks.append(TextBlock(user_text))
-        if self.provider.supports_images:
-            blocks.extend(images)
+        # attachments go before the request: models read an image best with the question after it
+        kept, notes = split_supported(images, self.provider.supports_images, self.provider.supports_documents)
+        blocks.extend(kept)
+        if user_text or not kept:
+            blocks.append(TextBlock(user_text))
+        if notes:
+            blocks.append(TextBlock(ATTACHMENT_NOTE_PREFIX + "%s, but the current model cannot take %s. Tell the user "
+                                    "so if it matters for the request.]" % (", ".join(notes), "them" if len(notes) > 1 else "it")))
         self._append_user(blocks)
 
         tools = self.tool_specs()

@@ -33,6 +33,10 @@ installing anything else.
   Chamfer; click a face and it offers Hole and Shell; click a sketch in the design tree and it offers
   Extrude and Pocket. Material, colour, mass, measure, delete and view commands are always there, and
   **Ask copilot** suggests requests about the selection.
+- **Photos, sketches and drawings in, CAD out.** Attach images (PNG, JPEG, WebP, GIF) or PDF drawings to a
+  message with the paperclip, by pasting or by dropping them on the chat, and ask the copilot to model
+  them. It reads dimensions and units from drawings and asks for missing ones instead of guessing. See
+  [Images and drawings](docs/attachments.md).
 - **Streaming chat.** Replies stream in. Each tool call shows as a line you can click to expand, and
   Stop cancels mid-reply. The copilot's screenshots show under their step (click to enlarge), every
   message and code block has a copy button, and **Retry** and **Edit** run a request again.
@@ -199,6 +203,8 @@ Create a project, add CAD files if you have some, type a request and press **Ent
 - *"Import outline.dxf, pad it 3 mm and add the holes."* / *"Export the top face as DXF for laser cutting."*
 - *"Make an A3 drawing with front, top, right and iso views, dimensions and hole callouts, and export
   it as PDF and DXF."* See [engineering drawings](docs/drawings.md).
+- *"Model this bracket from the attached drawing."* (with a photo, sketch or PDF drawing attached; see
+  [Images and drawings](docs/attachments.md))
 
 Tips:
 
@@ -219,7 +225,8 @@ Every request sends the conversation to the model, and models have a limit on ho
 once (the *context window*). When a request would use more than 70% of it (after leaving room for the
 reply), the copilot compacts the conversation, cheapest step first:
 
-1. it replaces screenshots in tool results older than the last 6 turns with a short note;
+1. it replaces screenshots in tool results, and images and PDFs you attached, older than the last 6 turns
+   with a short note;
 2. it drops the document summaries (`<freecad_context>`) from all but your latest message;
 3. it shortens long tool results older than the last 6 turns to their start and end;
 4. if that is not enough, it asks the model (one extra request without tools) to summarize the older turns
@@ -251,8 +258,8 @@ Behaviour → Model services you allowed** (**Privacy** in the add-on). On the c
 `cad-copilot consent --grant PROFILE`. Details: [docs/addon-index.md](docs/addon-index.md).
 
 What the service receives: your messages, a short summary of the active document (object names, types, sizes and materials) and
-your selection, plus tool results (geometry data and, if used, screenshots). Your FCStd files are not
-uploaded. When a long conversation is summarized, its text goes to the model chosen under *Summarize with*
+your selection, plus tool results (geometry data and, if used, screenshots) and the images and PDFs you
+attach to a message. Your FCStd files are not uploaded. When a long conversation is summarized, its text goes to the model chosen under *Summarize with*
 (by default the one you are using). Switch off the document summary under **Behaviour** if you prefer.
 Files you add to a project stay on your computer (or, with `serve`, on the server running the app);
 the model provider sees the same kind of summaries plus the names of the project's files, the faces
@@ -462,7 +469,8 @@ If you're unsure, run `App.getUserAppDataDir()` in FreeCAD's Python console to s
    view to tell it what "these edges" are.
 
 In the panel, **Attach view** sends a screenshot of the 3D view with your message (vision models
-only), **Ctrl+Z** undoes one copilot step at a time, **Undo turn** and **Redo turn** take back or bring
+only), **Image...** attaches photos, sketches or PDF drawings (you can also paste an image or drop files
+on the message box), **Ctrl+Z** undoes one copilot step at a time, **Undo turn** and **Redo turn** take back or bring
 back a whole request (up to 50 back), and the **☰** menu exports a transcript to
 Markdown, saves and loads conversations as JSON and compacts the conversation. The add-on keeps its
 settings in `<FreeCAD user data>/cad_copilot/config.json`; the desktop app copies them on its first
@@ -619,7 +627,9 @@ FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat --profile Ollama
 ```
 
 Interactive commands: `/new`, `/undo`, `/compact` (summarize the conversation so far for the model), `/usage`
-(tokens used and the size of the conversation), `/save file.FCStd`, `/export file.md|file.json`, `/quit`.
+(tokens used and the size of the conversation), `/image file` (attach an image or PDF to the next message),
+`/save file.FCStd`, `/export file.md|file.json`, `/quit`.
+`--image drawing.pdf` (repeatable) attaches images or PDF drawings to the first request.
 `--yes` auto-approves `run_python`. `--resume conversation.json` continues a saved chat.
 Without the GUI, `capture_view` renders the model in software, so vision models can check their work
 here too. `serve` starts the [web server](#run-it-as-a-web-server-instead), and `mcp` starts the

@@ -28,7 +28,8 @@ import re
 import uuid
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from ..llm.types import ImageBlock, Message, TextBlock, ToolCall, ToolResult
+from ..llm.attachments import is_attachment_note
+from ..llm.types import DocumentBlock, ImageBlock, Message, TextBlock, ToolCall, ToolResult
 
 IMAGES_DIR = "images"
 BRANCHES_DIR = "branches"
@@ -173,9 +174,10 @@ def internalize_images(text: str, folder: str, refs: bool = False) -> str:
 # ----------------------------------------------------------------------
 
 class UserTurn(NamedTuple):
-    pos: Position  # where the turn starts: its context block, else its text
+    pos: Position  # where the turn starts: its context block, else its attachments, else its text
     text: str  # what the user wrote
     context: str  # the turn's <freecad_context> block ("" if it had none)
+    attachments: Tuple[Any, ...] = ()  # the images and PDFs sent with it (before its text)
 
 
 def is_context(block: Any) -> bool:
@@ -189,15 +191,26 @@ def user_turns(messages: Sequence[Message]) -> List[UserTurn]:
         if m.role != "user":
             continue
         context_at: Optional[int] = None
+        attached: List[Any] = []
+        attached_at: Optional[int] = None
         for bi, b in enumerate(m.content):
             if is_context(b):
-                context_at = bi
+                context_at, attached, attached_at = bi, [], None
+            elif isinstance(b, (ImageBlock, DocumentBlock)):  # the turn's attachments come before its text
+                if attached_at is None:
+                    attached_at = bi
+                attached.append(b)
+            elif is_attachment_note(b):
+                continue
             elif isinstance(b, TextBlock):
-                if context_at is not None and context_at == bi - 1:
-                    out.append(UserTurn((mi, context_at), b.text, m.content[context_at].text))
+                start = attached_at if attached_at is not None else bi
+                if context_at is not None and context_at == start - 1:
+                    out.append(UserTurn((mi, context_at), b.text, m.content[context_at].text, tuple(attached)))
                 else:
-                    out.append(UserTurn((mi, bi), b.text, ""))
-                context_at = None
+                    out.append(UserTurn((mi, start), b.text, "", tuple(attached)))
+                context_at, attached, attached_at = None, [], None
+            else:
+                context_at, attached, attached_at = None, [], None
     return out
 
 

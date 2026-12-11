@@ -251,6 +251,27 @@ def cmd_chat(args) -> int:
         pass
 
     agent = create_agent(settings, profile, gui=False, approver=cli_approver(args.yes))
+    from .llm.attachments import AttachmentError, describe, load_file, provider_reason
+
+    pending: List[Any] = []  # images and PDFs for the next request (--image, /image)
+
+    def attach(path: str) -> bool:
+        try:
+            block = load_file(os.path.expanduser(path))
+        except AttachmentError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return False
+        problem = provider_reason(agent.provider, [block])
+        if problem:
+            print("error: %s" % problem, file=sys.stderr)
+            return False
+        pending.append(block)
+        print("(attached %s)" % describe(block))
+        return True
+
+    for path in args.image or []:
+        if not attach(path):
+            return 2
     if args.resume:
         with open(args.resume, "r", encoding="utf-8") as fh:
             load_agent(agent, fh.read())
@@ -258,8 +279,10 @@ def cmd_chat(args) -> int:
 
     def run(text: str) -> Any:
         cancel = CancelToken()
+        images = list(pending)
+        del pending[:]
         try:
-            return agent.run(text, on_event=printer, cancel=cancel)
+            return agent.run(text, images=images, on_event=printer, cancel=cancel)
         except KeyboardInterrupt:
             cancel.cancel()
             print("\n(interrupted)")
@@ -291,7 +314,8 @@ def cmd_chat(args) -> int:
                 if cmd in ("/quit", "/exit"):
                     break
                 elif cmd == "/help":
-                    print("/new  /undo  /redo  /compact  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
+                    print("/new  /undo  /redo  /compact  /usage  /image FILE (attach to the next message)  /save FILE.FCStd  "
+                          "/export FILE.md|.json  /quit")
                 elif cmd == "/new":
                     agent.reset()
                     print("(new conversation)")
@@ -315,6 +339,8 @@ def cmd_chat(args) -> int:
                     size, window = agent.context_estimate()
                     print("context: about %d of %d tokens%s" % (
                         size, window, " (compacted)" if not agent.checkpoint.empty else ""))
+                elif cmd == "/image" and rest:
+                    attach(rest.strip())
                 elif cmd == "/save" and rest:
                     FreeCAD.ActiveDocument.saveAs(os.path.abspath(rest.strip()))
                     print("Saved %s" % FreeCAD.ActiveDocument.FileName)
@@ -494,6 +520,8 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--open", help="FreeCAD document to open first")
     chat.add_argument("--save", help="save the document here at the end")
     chat.add_argument("--resume", help="continue a conversation saved with /export x.json")
+    chat.add_argument("--image", action="append", metavar="FILE",
+                      help="attach an image (PNG, JPEG, WebP, GIF) or PDF drawing to the first request (repeatable)")
     chat.add_argument("--yes", action="store_true", help="auto-approve run_python")
     chat.add_argument("-v", "--verbose", action="store_true")
     chat.set_defaults(func=cmd_chat)
