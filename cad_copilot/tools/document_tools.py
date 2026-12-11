@@ -328,37 +328,32 @@ def register(reg: ToolRegistry) -> None:
     @reg.tool(
         "set_property",
         """
-        Set a property of an object. 'value' is a string interpreted by property type:
-        numbers or quantities with units ("12.5", "10 mm", "45 deg", "1 in"), true/false, enumeration
-        names, object names for links, JSON for vectors ([x,y,z]), lists and placements
-        ({"position":[x,y,z],"rotation_axis":[0,0,1],"rotation_angle":30}).
+        Set a property of an object, as the user does in the Properties panel. 'value' is text:
+        numbers or quantities with units ("12.5", "10 mm", "0.5 in", "45 deg"), yes/no, enumeration
+        names, object names for links, vectors "(x, y, z) mm" or JSON [x,y,z], placements
+        "(10, 0, 5) mm, 30 deg about +Z" or JSON {"position":[x,y,z],"rotation_axis":[0,0,1],"rotation_angle":30}.
+        A value starting with "=" binds an expression ("=Params.thickness * 2"); a plain value replaces
+        an expression that drove the property. 'property' may be a path: Placement.Base.x,
+        Placement.Rotation.Angle, AttachmentOffset.Base.z, a sketch dimension Constraints.width (by name)
+        or Constraints[5] (index from 0), Label to rename. Read-only properties are refused with the reason.
         Use get_object_details to see property names and types.
         """,
         {
             "object": string("Object name or label."),
-            "property": string("Property name, e.g. Length, Radius, Placement, Reversed."),
-            "value": string("New value (see description)."),
+            "property": string("Property name or path, e.g. Length, Radius, Placement.Base.z, Reversed, Constraints.width."),
+            "value": string("New value as text (see description), or =expression."),
         },
         required=["object", "property", "value"],
         mutates=True,
         category="edit",
     )
     def set_property(ctx: FreeCADContext, a: Dict[str, Any]):
+        from .property_edit import set_property as apply
+
         obj = ctx.get(a["object"])
-        prop = a["property"]
-        if prop not in obj.PropertiesList:
-            close = [p for p in obj.PropertiesList if p.lower() == prop.lower()]
-            if close:
-                prop = close[0]
-            else:
-                raise ToolError("%s has no property %r. Properties: %s" % (obj.Name, prop, ", ".join(obj.PropertiesList)))
-        ptype = obj.getTypeIdOfProperty(prop)
-        value = coerce_property_value(ctx, ptype, a["value"])
-        try:
-            setattr(obj, prop, value)
-        except Exception as exc:
-            raise ToolError("could not set %s.%s (%s) to %r: %s" % (obj.Name, prop, ptype, a["value"], exc))
-        return {"object": obj.Name, "property": prop, "value": format_value(ctx, obj, prop), "result": ctx.later(obj, False)}
+        out = apply(ctx, obj, a["property"], a["value"], legacy=lambda ptype, text: coerce_property_value(ctx, ptype, text))
+        out["result"] = ctx.later(obj, False)
+        return out
 
     # ------------------------------------------------------------------
     @reg.tool(
