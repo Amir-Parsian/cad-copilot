@@ -14,23 +14,34 @@ Ask for what you need, for example:
   hole callouts, and export it as PDF and DXF."*
 - *"Add a section through the holes, seen from the right."*
 - *"Third angle, please, and put 'S235' in the material field."*
+- *"Give the bore an H7 fit, the overall length ±0.1, and add a detail of the groove at 5:1."*
+- *"Drawing of the gearbox assembly with a parts list and balloons."*
 
 ## What you get
 
-- **A standard sheet**: ISO A4 to A0, landscape or portrait, with a frame (ISO 5457) and a title
-  block (ISO 7200 layout): title, drawing number, material, drawn by, date, revision, scale, sheet
-  size, units and the projection symbol. The copilot fills it in: the title defaults to the part's
-  label, the date to today, "drawn by" to FreeCAD's author preference (Preferences → General →
-  Document), and the material to the one assigned to the part with `set_material`
-  ([materials](materials.md)), if any.
+- **A standard sheet**: ISO A4 to A0, landscape or portrait, with a frame and grid reference zones
+  (ISO 5457: numbers 1, 2, 3 … along the top and bottom, letters A, B, C … down the sides, so a
+  view or detail can be found as "C4"; `zones: false` turns them off) and a title block (ISO 7200
+  layout): title, drawing number, material, drawn by, approved by, date, revision, scale, sheet
+  size, units, the projection symbol, the **general tolerance** (ISO 2768-m unless you give another,
+  such as ISO 2768-f) and the **surface finish** (e.g. `Ra 3.2`, drawn after the ISO 21920-1
+  surface texture symbol). The copilot fills it in: the title defaults to the part's label, the
+  date to today, "drawn by" to FreeCAD's author preference (Preferences → General → Document), and
+  the material to the one assigned to the part with `set_material` ([materials](materials.md)), if
+  any.
 - **Views** of the parts you name, or of every visible solid (an [assembly](assemblies.md) is drawn
   with all its parts in place): front, top, right, left, back and bottom views in a projection group,
   plus an optional isometric view. Hidden edges are dashed. First angle (ISO) or third angle (ASME)
   projection; the default follows FreeCAD's TechDraw preference, which is first angle unless you
   changed it.
+- **Centre lines** (on by default, `centerlines: false` turns them off): a centre mark on every
+  hole, boss and round edge seen end-on, an axis through cylinders seen from the side, and for
+  three or more equal holes evenly spaced on a circle, the pitch circle with a radial centre line
+  through each hole (a bolt circle). They are thin chain lines that stop a short distance beyond
+  the feature (ISO 128-2).
 - **A scale that fits**: with scale `auto`, the largest ISO 5455 scale (… 2:1, 1:1, 1:2, 1:5 …,
   never above 10:1) at which every view, with room for its dimensions, fits beside the title block
-  without overlapping. You can also ask for a fixed scale such as 1:2.
+  (and the parts list and notes) without overlapping. You can also ask for a fixed scale such as 1:2.
 - **Dimensions** (`add_dimensions`, mode `auto`):
   - the overall length, width and height, each once, in the clearest view;
   - a callout for every group of equal holes, in a view that looks along the hole axis, for example
@@ -42,8 +53,39 @@ Ask for what you need, for example:
   horizontal, vertical, radius, diameter, angle) between view edges and vertices, optionally with
   its own text, such as `2× Ø6 H7`. When dimensions need more room, the views move apart, and with
   an `auto` scale the drawing may move down to the next smaller scale.
+- **Tolerances** (`set_tolerance`, on dimensions by name or by what they measure, e.g. `overall:X`):
+
+  | Kind | Example input | Drawn as |
+  |---|---|---|
+  | symmetric | `{"kind": "symmetric", "value": 0.1}` | `80 ±0.1` |
+  | deviation | `{"kind": "deviation", "upper": 0.2, "lower": -0.1}` | `40` with `+0.2` over `-0.1` |
+  | limits | `{"kind": "limits", "upper": 0, "lower": -0.05}` | `50.00` over `49.95` |
+  | fit | `{"kind": "fit", "fit": "H7"}` | `Ø10 H7 (+0.015/0)`; on a hole callout `4× Ø6.6 H7 THRU …` |
+  | basic | `{"kind": "basic"}` | the size in a frame (theoretically exact) |
+
+  Fit deviations come from the ISO 286 tables in `cad_copilot/tools/standards.py` (holes C to S and
+  JS, shafts c to s and js, IT1 to IT16, sizes up to 500 mm) for the measured size, and follow the
+  dimension if the model changes. Deviations are written as ISO 129-1 / ISO 14405-1 ask: same
+  number of decimals, zero without a sign, lower deviation on the baseline. The tolerance is also
+  put into TechDraw's own dimension properties, so FreeCAD's page shows it. Sizes without a
+  tolerance follow the general tolerance in the title block.
 - **Section views**: the part cut by a plane, seen from one side, with the cut face hatched and the
   cutting line, arrows and letters (A-A) on the base view.
+- **Detail views** (`add_detail_view`): a small region of a view enlarged, e.g. *"a detail of the
+  counterbore at 5:1"*. The region is a circle around a model point, a view edge or vertex (a
+  circle edge centres it on the hole) or view coordinates. The base view shows the circle with its
+  letter, the detail is captioned `DETAIL A (2:1)`, and its scale is a standard ratio (`auto`: at
+  least twice the sheet scale) or the one you ask for.
+- **Notes**: numbered general notes ("Break all sharp edges 0.3 × 45°.") above the title block.
+- **Parts list and balloons** for assemblies: the bill of materials of the assembly (the same rows
+  as `bill_of_materials`: item, part, quantity, material and mass in kg) as an ISO 7573 parts list
+  on top of the title block, header at the bottom and item 1 above it, and a balloon with the item
+  number for each part, its leader ending in a dot on the part (ISO 6433), on the isometric view
+  (else the front view, or the view you name). Both are on by default when the drawing shows an
+  assembly.
+
+`update_drawing` changes any of this afterwards: title block fields, notes, centre lines, zones,
+parts list and balloons, and lays the views out again.
 
 ### Where hole callouts come from
 
@@ -60,34 +102,69 @@ geometry says it is threaded.
 
 ## Export
 
-| Format | In the FreeCAD panel | Headless (web app, CLI) |
+| Format | Writer | Notes |
 |---|---|---|
-| PDF | TechDraw's own export (the page opens in a tab; your workbench and 3D view are restored afterwards) | built-in writer |
-| SVG | TechDraw's own export | built-in writer |
-| DXF | TechDraw | TechDraw |
+| PDF | built-in | One A-size page, vector, standard Helvetica font (no font files needed) |
+| SVG | built-in | Sheet millimetres, opens in any browser or Inkscape |
+| DXF | built-in | R12 (AC1009), millimetres, opens in AutoCAD, LibreCAD, QCAD, FreeCAD, ezdxf |
 
-The built-in writer redraws the page from the views' projected edges: lines, arcs, the title block
-and the dimensions, with symbols such as ⌴ and ↧ drawn as lines so they print with any font. The
-PDF uses the standard Helvetica font and needs no font files. DXF files contain the views and the
-dimensions (as DXF `DIMENSION` entities), but not the frame or the title block.
+The built-in writer draws the whole sheet in all three formats from the same picture: frame, zones,
+title block, the views' projected edges (visible thick, hidden dashed), centre lines, sections,
+details, dimensions with their tolerances, balloons, the parts list and notes. Symbols such as ⌴,
+↧ and the surface texture symbol are drawn as lines, so they print with any font.
+
+The DXF has one layer per kind of content, so a CAD program can switch them on and off or plot them
+with different pens:
+
+| Layer | Content | Line type |
+|---|---|---|
+| `BORDER` | frame, centring marks, zones | CONTINUOUS |
+| `TITLE` | title block lines and texts | CONTINUOUS |
+| `VISIBLE` | visible edges | CONTINUOUS |
+| `HIDDEN` | hidden edges | HIDDEN |
+| `CENTER` | centre marks, centre lines, bolt circles | CENTER |
+| `DIMENSIONS` | dimensions (DXF `DIMENSION` entities, each with its own block) | CONTINUOUS |
+| `HATCH` | section hatching | CONTINUOUS |
+| `ANNOTATION` | section lines, detail circles and captions, balloons | CONTINUOUS |
+| `PARTS_LIST`, `NOTES` | parts list, notes | CONTINUOUS |
+
+Circles and arcs are true `CIRCLE` and `ARC` entities; text heights are capital heights, so the text
+is as large as in the PDF. Ø, ± and ° are written as `%%c`, `%%p` and `%%d`.
+
+`export_drawing` with `renderer: "freecad"` uses FreeCAD's own export instead: TechDraw's DXF writer
+headless (views and dimensions only, no frame or title block), and for PDF and SVG TechDraw's page
+export, which needs the FreeCAD GUI. TechDraw's export is also used automatically for PDF and SVG
+in the FreeCAD panel when the page holds TechDraw objects that the built-in writer does not draw
+(annotations or symbols you added by hand); the result's `not_drawn` lists them otherwise.
+
+In FreeCAD itself, the page shows the views, dimensions with tolerances (limit sizes as their
+deviations), details, balloons, the parts list and notes; centre lines and the bolt circle are drawn by the exports only.
 
 In the web app, exported drawings appear in the project's file list. SVG files have a preview
 button; PDF and DXF files download.
 
 ## Limits
 
-- No GD&T frames, surface-finish symbols or tolerances yet. Write them as dimension text if needed.
+- No GD&T feature control frames or datums, and no surface-finish symbols on individual surfaces:
+  the title block carries the general surface finish. Write anything else as dimension text or a
+  note.
 - Section planes must be seen edge-on in the base view: the normal runs along the view's horizontal
-  or vertical direction. Aligned and offset sections are not supported.
+  or vertical direction. Aligned and offset sections are not supported. Detail boundaries are
+  circles.
 - Hole callouts need a view along the hole axis. If no view looks that way, the result of
   `add_dimensions` says which holes were left out, so the copilot can add a view.
+- Balloons go in a column left or right of their view; with many parts in a small view, leaders may
+  cross other parts.
 - Dimensions reference the views' projected edges. If the model changes a lot, run `add_dimensions`
   again, or recreate the drawing.
 
 ## How it works
 
-The tools are in `cad_copilot/tools/drawing_tools.py`, with the page logic in `drawing_pages.py`,
-the geometry in `drawing_geometry.py` and the sheet, layout and SVG/PDF writer (pure Python) in
-`drawing_sheet.py`. See [architecture.md](architecture.md#drawings-techdraw) for the design:
+The tools are in `cad_copilot/tools/drawing_tools.py`, with the page logic and renderer in
+`drawing_pages.py`, the geometry in `drawing_geometry.py`, centre lines, balloons and tolerances
+found with FreeCAD in `drawing_features.py`, and in pure Python: the sheet, layout and SVG/PDF
+writer in `drawing_sheet.py`, tolerances, centre lines, details, balloons, parts list and notes in
+`drawing_annotations.py`, the DXF writer in `drawing_dxf.py`, and the ISO 286 / ISO 2768 tables in
+`standards.py`. See [architecture.md](architecture.md#drawings-techdraw) for the design:
 why the copilot ships its own title-block template, how views are laid out, and how it waits for
 TechDraw's asynchronous projections.

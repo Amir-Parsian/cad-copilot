@@ -83,9 +83,11 @@ installing anything else.
     them to editable solids, scale and combine them ([guide](docs/meshes.md))
   - 2D: DXF and SVG drawings import as sketches; faces, sections and projections export as DXF or SVG
     for laser, waterjet, plasma and CNC-router cutting (see [2D drawings](docs/dxf-svg.md))
-  - drawings: dimensioned engineering drawings (TechDraw) on ISO sheets with a filled-in title block,
-    views in first- or third-angle projection, overall dimensions, hole callouts and positions,
-    section views; exported as PDF, SVG and DXF, also without the GUI ([guide](docs/drawings.md))
+  - drawings: dimensioned engineering drawings (TechDraw) on ISO sheets with grid zones and a
+    filled-in title block (general tolerance, surface finish), views in first- or third-angle
+    projection, overall dimensions, hole callouts and positions, centre lines, section and detail
+    views, tolerances and ISO 286 fits, notes, and a parts list with balloons for assemblies;
+    exported as PDF, SVG and layered DXF, also without the GUI ([guide](docs/drawings.md))
   - manufacturing checks: 3D printing (FDM/SLA overhangs, bridges, thin walls, small holes, build volume,
     print orientation) and CNC milling, sheet metal and injection moulding (corner radii, undercuts, drill
     sizes, draft); the web app highlights each issue's faces. See [docs/dfm.md](docs/dfm.md).

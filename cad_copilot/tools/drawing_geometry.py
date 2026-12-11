@@ -300,13 +300,38 @@ def _geometry_signature(view: Any) -> Tuple[float, ...]:
 
 
 def _expected_size(ctx: FreeCADContext, view: Any) -> Optional[P2]:
-    """The size (model mm) the view should have, from its source shape; None if it cannot be predicted."""
+    """The size (model mm) the view should have, from its source shape; None if it cannot be predicted
+    (a detail view shows only what lies inside its circle)."""
+    if view.TypeId == "TechDraw::DrawViewDetail":
+        return None
     try:
         shape = source_shape(ctx, list(view.Source))
         if view.TypeId == "TechDraw::DrawViewSection":
             shape = kept_piece(ctx, shape, as_vec(view.SectionOrigin), normalized(as_vec(view.SectionNormal)))
         x0, x1, y0, y1 = projected_bounds(ctx, shape, view_axes(as_vec(view.Direction), as_vec(view.XDirection)))
         return (x1 - x0, y1 - y0)
+    except Exception:
+        return None
+
+
+_SETTLED: Dict[Tuple[str, str], Tuple[Any, ...]] = {}
+
+
+def _detail_inputs(view: Any) -> Optional[Tuple[Any, ...]]:
+    """What a detail view's projection depends on (its size cannot be predicted from the model), with
+    its current edges; None for other views."""
+    if view.TypeId != "TechDraw::DrawViewDetail":
+        return None
+    try:
+        base = view.BaseView
+        sources = []
+        for o in list(getattr(base, "Source", None) or []) + list(view.Source or []):
+            shape = getattr(o, "Shape", None)
+            sources.append((o.Name, shape.hashCode() if shape is not None else 0))
+        return (as_float(view.Scale), tuple(round(c, 6) for c in as_vec(view.AnchorPoint)),
+                round(as_float(view.Radius), 6), base.Name, round(as_float(base.Scale), 9),
+                tuple(as_vec(base.Direction)), tuple(as_vec(base.XDirection)), tuple(sources),
+                _geometry_signature(view))
     except Exception:
         return None
 
@@ -318,7 +343,8 @@ def settle(ctx: FreeCADContext, views: Iterable[Any], timeout: float = 120.0) ->
     through the Qt event loop; until then a view keeps its old edges (rescaled to the new scale). A
     headless FreeCAD has no event loop, so one is created here and pumped. A view counts as done when
     its drawn size matches the size predicted from the model, or, if that cannot be predicted, once
-    its edges have not changed for a second.
+    its edges have not changed for a second. A detail view whose inputs and edges are those it had
+    when it last settled is done at once.
     """
     views = list(views)
     if not views:
@@ -346,6 +372,10 @@ def settle(ctx: FreeCADContext, views: Iterable[Any], timeout: float = 120.0) ->
                 waiting.append(v)
                 continue
             exp, scale = expected[v.Name], view_scale(v)
+            if exp is None:
+                key = _detail_inputs(v)
+                if key is not None and _SETTLED.get((v.Document.Name, v.Name)) == key:
+                    continue
             if exp is not None:
                 tol = 0.005 * max(exp) * scale + 0.05
                 if abs(sig[2] - sig[1] - exp[0] * scale) < tol and abs(sig[4] - sig[3] - exp[1] * scale) < tol:
@@ -354,6 +384,10 @@ def settle(ctx: FreeCADContext, views: Iterable[Any], timeout: float = 120.0) ->
                 continue  # stable, though not the size we predicted (e.g. a rotated view)
             waiting.append(v)
         if not waiting:
+            for v in views:
+                key = _detail_inputs(v)
+                if key is not None:
+                    _SETTLED[(v.Document.Name, v.Name)] = key
             return
         if now - start > timeout:
             names = ", ".join(v.Label for v in waiting)

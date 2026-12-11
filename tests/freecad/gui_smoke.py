@@ -176,7 +176,8 @@ def drawing_turn(panel, doc):
         [ToolCall("d3", "boolean", {"operation": "cut", "base": "Block", "tools": ["Bore"], "label": "Plate"})],
         [ToolCall("d4", "create_drawing", {"sheet": "A4", "views": ["front", "top", "iso"]})],
         [ToolCall("d5", "add_dimensions", {})],
-        [ToolCall("d6", "export_drawing", {"path": pdf}), ToolCall("d7", "export_drawing", {"path": svg})],
+        [ToolCall("d6", "export_drawing", {"path": pdf, "renderer": "freecad"}),
+         ToolCall("d7", "export_drawing", {"path": svg, "renderer": "freecad"})],
         [ToolCall("d8", "capture_view", {"view": "iso", "width": 480, "height": 360})],
         "The drawing is exported.",
     ])
