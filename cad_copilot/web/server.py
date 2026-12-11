@@ -46,6 +46,10 @@ JSON API (all paths under ``/api``)::
     DELETE /projects/<id>/conversations/<c>
     POST   /projects/<id>/compact             compact the conversation for the model -> {turn}
     POST   /projects/<id>/approve             {id, decision: run | always | deny}
+    POST   /projects/<id>/retry               {force?} run the last request again -> {turn} or {confirm}
+    POST   /projects/<id>/edit                {turn, message, force?} run request <turn> again with a new
+                                           message, dropping what came after it -> {turn} or {confirm}
+    GET    /projects/<id>/images/<name>       a screenshot or other image of the conversation
 
 Requests that change something must carry the ``X-CAD-Copilot`` header. Browsers
 only send custom headers from pages on the same origin, so other web sites
@@ -78,6 +82,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .. import ICON_PATH, __version__
+from .conversation import IMAGE_TYPES
 from .store import StoreError
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -137,6 +142,9 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("POST", r"/api/projects/%s/reset" % _PID, "reset"),
         ("POST", r"/api/projects/%s/compact" % _PID, "compact"),
         ("POST", r"/api/projects/%s/approve" % _PID, "approve"),
+        ("POST", r"/api/projects/%s/retry" % _PID, "retry"),
+        ("POST", r"/api/projects/%s/edit" % _PID, "edit"),
+        ("GET", r"/api/projects/%s/images/(?P<name>[0-9a-f]{32}\.\w+)" % _PID, "image"),
     )
 ]
 
@@ -605,6 +613,24 @@ class Handler(BaseHTTPRequestHandler):
         data = self._body_json()
         self.svc.answer_approval(pid, str(data.get("id") or ""), str(data.get("decision") or ""))
         self._json({"ok": True})
+
+    def h_retry(self, pid: str) -> None:
+        data = self._body_json()
+        result = self.svc.rerun_turn(pid, force=bool(data.get("force")))
+        self._json(result, 200 if "confirm" in result else 202)
+
+    def h_edit(self, pid: str) -> None:
+        data = self._body_json()
+        if data.get("message") is None:
+            raise HttpError(400, "the edited message is missing")
+        result = self.svc.rerun_turn(pid, data.get("turn"), data.get("message"), force=bool(data.get("force")))
+        self._json(result, 200 if "confirm" in result else 202)
+
+    def h_image(self, pid: str, name: str) -> None:
+        path = self.svc.image_path(pid, name)
+        # named by content, so they never change
+        self._send_file(path, ctype=IMAGE_TYPES.get(os.path.splitext(name)[1], "application/octet-stream"),
+                        cache="private, max-age=31536000, immutable")
 
 
 def content_disposition(name: str) -> str:

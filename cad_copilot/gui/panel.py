@@ -45,17 +45,37 @@ class Transcript(QtWidgets.QTextBrowser):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.images: Dict[str, Any] = {}
+        self.full_images: Dict[str, Any] = {}  # the same images unscaled, for "click to enlarge"
         self.setOpenLinks(False)
         # break long paths or names that have no spaces instead of scrolling sideways
         self.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
 
     def add_image(self, b64: str) -> str:
-        key = "img://%d" % len(self.images)
+        # Not "img://N": Qt reads N as a host and asks for "img://0.0.0.0", so the image never showed.
+        # The key is compared as Qt hands it back to loadResource.
+        key = QtCore.QUrl("copilot-image:%d" % len(self.images)).toString()
         img = QtGui.QImage.fromData(QtCore.QByteArray(base64.b64decode(b64)))
+        self.full_images[key] = img
         if not img.isNull() and img.width() > 320:
             img = img.scaledToWidth(320, QtCore.Qt.SmoothTransformation)
         self.images[key] = img
         return key
+
+    def show_image(self, key: str) -> None:
+        """The image at its own size in a dialog (scrolls when it is larger than the screen)."""
+        img = self.full_images.get(key)
+        if img is None or img.isNull():
+            return
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("CAD Copilot screenshot")
+        lay = QtWidgets.QVBoxLayout(dlg)
+        label = QtWidgets.QLabel()
+        label.setPixmap(QtGui.QPixmap.fromImage(img))
+        area = QtWidgets.QScrollArea()
+        area.setWidget(label)
+        lay.addWidget(area)
+        dlg.resize(min(img.width() + 40, 1400), min(img.height() + 40, 1000))
+        exec_dialog(dlg)
 
     def loadResource(self, rtype, url):  # noqa: N802 - Qt override
         key = url.toString()
@@ -397,13 +417,25 @@ class CopilotPanel(QtWidgets.QWidget):
         with open(path, "r", encoding="utf-8") as fh:
             load_agent(self.agent, fh.read())
         self.entries = []
+        tools: Dict[str, Dict[str, Any]] = {}
         for m in self.agent.messages:
-            if m.role == "assistant" and m.text:
-                self._add_entry("assistant", text=m.text)
+            if m.role == "assistant":
+                if m.text:
+                    self._add_entry("assistant", text=m.text)
+                for c in m.tool_calls:
+                    tools[c.id] = self._add_entry("tool", id=c.id, name=c.name, args=c.arguments, state="ok",
+                                                  result="", expanded=False)
             elif m.role == "user":
                 texts = [b.text for b in m.content if getattr(b, "type", "") == "text" and not b.text.startswith("<freecad_context>")]
                 if texts:
                     self._add_entry("user", text="\n".join(texts))
+                for r in m.tool_results:  # their screenshots too
+                    entry = tools.get(r.tool_call_id)
+                    if entry is not None:
+                        entry["state"] = "error" if r.is_error else "ok"
+                        entry["result"] = r.text
+                        if r.images:
+                            entry["image"] = self.view.add_image(r.images[0].data)
         self._add_entry("info", text="Conversation loaded (%d messages)." % len(self.agent.messages))
 
     def _set_busy(self, busy: bool) -> None:
@@ -509,6 +541,8 @@ class CopilotPanel(QtWidgets.QWidget):
             if 0 <= i < len(self.entries):
                 self.entries[i]["expanded"] = not self.entries[i].get("expanded")
                 self._render(keep_scroll=True)
+        elif s.startswith("enlarge:"):
+            self.view.show_image(s.split(":", 1)[1])
         else:
             QtGui.QDesktopServices.openUrl(url)
 
@@ -561,7 +595,8 @@ class CopilotPanel(QtWidgets.QWidget):
                     res = html.escape(format_tool_text(e.get("result") or "", 6000))
                     pre = '<pre style="background-color:%s; white-space:pre-wrap;">%s</pre>'
                     body = pre % (code_bg, args) + pre % (code_bg, res)
-                img = '<br><img src="%s">' % e["image"] if e.get("image") else ""
+                img = ('<br><a href="enlarge:%s" title="Click to enlarge"><img src="%s"></a>' % (e["image"], e["image"])
+                       if e.get("image") else "")
                 parts.append('<table width="100%%" cellpadding="3" style="background-color:%s;"><tr><td>%s%s%s</td></tr></table>'
                              % (tool_bg, row, img, body))
             elif k == "error":
