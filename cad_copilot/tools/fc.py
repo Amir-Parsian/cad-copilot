@@ -7,8 +7,8 @@ Everything that touches FreeCAD goes through :class:`FreeCADContext`, which
 * recomputes afterwards and rolls the transaction back if the step left
   features in an error state - the model gets the error and the user's
   document is unchanged,
-* records the transactions of the current turn so the GUI can offer
-  "undo the whole AI turn".
+* records the transactions of each turn so the GUI can offer "undo the
+  whole AI turn", several turns back, and "redo turn".
 
 FreeCAD is imported lazily so the rest of the package works without it.
 """
@@ -24,6 +24,7 @@ from .materials import object_material
 from .registry import Tool, ToolContext, ToolError
 
 TRANSACTION_PREFIX = "Copilot: "
+MAX_UNDO_TURNS = 50  # earlier turns undo_turn can go back through (FreeCAD keeps its own limit too)
 # FreeCAD 1.0 corrupts a document when it undoes the creation of an object whose link properties are
 # set (App::Link, assembly joints): the freed object stays in the document's object list and the next
 # recompute crashes. Undoing a change of a link, and undoing the creation of an object that links to
@@ -176,6 +177,9 @@ class FreeCADContext(ToolContext):
                 self.gui_available = False
         # (document name, transaction name) committed during the current turn
         self.turn_transactions: List[Tuple[str, str]] = []
+        # the transactions of earlier turns (oldest first) and of turns undone (last undone last)
+        self.undo_turns: List[List[Tuple[str, str]]] = []
+        self.redo_turns: List[List[Tuple[str, str]]] = []
         self.python_namespace: Optional[Dict[str, Any]] = None
         # When set, file tools only read and write inside this folder (the web app's project files).
         self.file_root: Optional[str] = None
@@ -450,6 +454,7 @@ class FreeCADContext(ToolContext):
         undo_after = _undo_names(doc)
         if undo_after is None or (undo_after and undo_after[0] == name and undo_after != undo_before):
             self.turn_transactions.append((doc.Name, name))
+            self.redo_turns = []  # FreeCAD drops its redo steps when a new one is committed
         return result
 
     @contextlib.contextmanager
@@ -472,6 +477,7 @@ class FreeCADContext(ToolContext):
         if names is None or (names and names[0] == prepare):
             self.turn_transactions.append((doc.Name, prepare))
             self._prepared.append((doc.Name, prepare))
+            self.redo_turns = []
 
     def _undo_prepared(self, doc) -> None:
         """After a failed tool: undo the prepare steps it committed."""
@@ -486,6 +492,13 @@ class FreeCADContext(ToolContext):
         self._prepared = []
 
     def begin_turn(self) -> None:
+        self._close_turn()
+
+    def _close_turn(self) -> None:
+        """The current turn's transactions become the newest of the earlier turns."""
+        if self.turn_transactions:
+            self.undo_turns.append(self.turn_transactions)
+            del self.undo_turns[:-MAX_UNDO_TURNS]
         self.turn_transactions = []
 
     def run_command(self, tool: Tool, args: Dict[str, Any]) -> Any:
@@ -493,14 +506,20 @@ class FreeCADContext(ToolContext):
         that undo_turn reverts, as if it were a turn of its own; if it fails, the last turn stays undoable."""
         before = len(self.turn_transactions)
         result = self.invoke(tool, args)
-        if tool.mutates:
-            self.turn_transactions = self.turn_transactions[before:]
+        if tool.mutates and len(self.turn_transactions) > before:
+            added = self.turn_transactions[before:]
+            self.turn_transactions = self.turn_transactions[:before]
+            self._close_turn()
+            self.turn_transactions = added
         return result
 
     def undo_turn(self) -> int:
-        """Undo every Copilot transaction of the last turn. Returns the number undone."""
-        count = 0
-        for doc_name, tname in reversed(self.turn_transactions):
+        """Undo every Copilot transaction of the last turn not undone yet (called again, the turn before
+        it, and so on). Returns the number of steps undone; redo_turn redoes them."""
+        if not self.turn_transactions and self.undo_turns:
+            self.turn_transactions = self.undo_turns.pop()
+        steps, count = self.turn_transactions, 0
+        for doc_name, tname in reversed(steps):
             doc = self.App.getDocument(doc_name) if doc_name in self.App.listDocuments() else None
             if doc is None:
                 continue
@@ -509,12 +528,40 @@ class FreeCADContext(ToolContext):
                 break  # the user did something after the AI; stop to be safe
             doc.undo()
             count += 1
-        if count:
-            for doc_name, _ in self.turn_transactions:
-                if doc_name in self.App.listDocuments():
-                    self.App.getDocument(doc_name).recompute()
+        self._recompute(steps if count else [])
+        if steps and count == len(steps):
+            self.redo_turns.append(steps)
+        elif count:
+            self.redo_turns = []  # only part of the turn could be undone: do not redo half of it
         self.turn_transactions = []
         return count
+
+    def redo_turn(self) -> int:
+        """Redo the turn undo_turn undid last. Returns the number of steps redone."""
+        if not self.redo_turns:
+            return 0
+        steps, count = self.redo_turns.pop(), 0
+        for doc_name, tname in steps:
+            doc = self.App.getDocument(doc_name) if doc_name in self.App.listDocuments() else None
+            if doc is None:
+                continue
+            names = list(getattr(doc, "RedoNames", []) or [])
+            if not names or names[0] != tname:
+                break  # FreeCAD's redo stack changed (the user undid or did something else)
+            doc.redo()
+            count += 1
+        self._recompute(steps if count else [])
+        if count == len(steps):
+            self._close_turn()
+            self.turn_transactions = steps
+        else:
+            self.redo_turns = []
+        return count
+
+    def _recompute(self, steps: List[Tuple[str, str]]) -> None:
+        for doc_name in {d for d, _ in steps}:
+            if doc_name in self.App.listDocuments():
+                self.App.getDocument(doc_name).recompute()
 
     # ------------------------------------------------------------------
     def hide(self, *objs: Any) -> None:

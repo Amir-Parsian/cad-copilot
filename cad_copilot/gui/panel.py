@@ -150,6 +150,7 @@ class CopilotPanel(QtWidgets.QWidget):
         menu.addAction("Settings...", self.open_settings)
         menu.addAction("MCP server...", self.open_mcp)
         menu.addAction("Undo last AI turn", self.undo_turn)
+        menu.addAction("Redo AI turn", self.redo_turn)
         menu.addAction("Compact conversation", self.compact_conversation)
         menu.addSeparator()
         menu.addAction("Export transcript (Markdown)...", lambda: self.export("md"))
@@ -178,9 +179,13 @@ class CopilotPanel(QtWidgets.QWidget):
         self.attach_view.setToolTip("Send a screenshot of the 3D view with your message (vision models)")
         row.addWidget(self.attach_view)
         self.undo_btn = QtWidgets.QPushButton("Undo turn")
-        self.undo_btn.setToolTip("Undo every change the copilot made in its last turn")
+        self.undo_btn.setToolTip("Undo every change the copilot made in its last turn (again: the turn before)")
         self.undo_btn.clicked.connect(self.undo_turn)
         row.addWidget(self.undo_btn)
+        self.redo_btn = QtWidgets.QPushButton("Redo turn")
+        self.redo_btn.setToolTip("Redo the turn undone last")
+        self.redo_btn.clicked.connect(self.redo_turn)
+        row.addWidget(self.redo_btn)
         row.addStretch(1)
         self.stop_btn = QtWidgets.QPushButton("Stop")
         self.stop_btn.clicked.connect(self.stop)
@@ -338,10 +343,17 @@ class CopilotPanel(QtWidgets.QWidget):
         self.worker.start()
 
     def undo_turn(self) -> None:
+        """Undo the last turn's changes; again, the turn before it (FreeCAD's undo steps, per turn)."""
         if self.busy or self.agent is None:
             return
         n = self.agent.ctx.undo_turn()
         self._add_entry("info", text="Undid %d change(s) from the last turn." % n if n else "Nothing to undo.")
+
+    def redo_turn(self) -> None:
+        if self.busy or self.agent is None:
+            return
+        n = self.agent.ctx.redo_turn()
+        self._add_entry("info", text="Redid %d change(s)." % n if n else "Nothing to redo.")
 
     def export(self, fmt: str) -> None:
         if self.agent is None or not self.agent.messages:
@@ -380,6 +392,7 @@ class CopilotPanel(QtWidgets.QWidget):
         self.stop_btn.setEnabled(busy)
         self.new_btn.setEnabled(not busy)
         self.undo_btn.setEnabled(not busy)
+        self.redo_btn.setEnabled(not busy)
         self.profile_combo.setEnabled(not busy)
         if busy:
             self.status.setText("Thinking...")
