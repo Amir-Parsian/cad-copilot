@@ -5,6 +5,8 @@ Everything a running app needs besides the projects lives in ``<projects folder>
     instance.json     the running app (process id, port, session token), so a second start opens a
                       window on it instead of a second engine on the same projects
     open.html         the page a browser is sent to first; it signs the browser in and moves on
+                      (browsers confined by snap or Flatpak cannot read it: they get a one-time
+                      sign-in address instead, see ``ticket_url``)
     freecad.json      the FreeCAD that worked last time, tried first next time
     engine.log        what the engine printed
     window/           the app window's browser profile
@@ -103,6 +105,14 @@ class AppFolder:
 
 def login_url(port: int, token: str) -> str:
     return "http://127.0.0.1:%d/login?token=%s" % (port, urllib.parse.quote(token, safe=""))
+
+
+def ticket_url(port: int, token: str) -> str:
+    """A sign-in address for a browser that cannot read the private ``open.html`` (snap and Flatpak
+    browsers cannot read hidden folders): it carries a code that works once, not the token."""
+    from ..web.server import login_ticket
+
+    return "http://127.0.0.1:%d/login?ticket=%s" % (port, urllib.parse.quote(login_ticket(token), safe=""))
 
 
 def open_page(url: str) -> str:
@@ -243,7 +253,8 @@ def run(args: argparse.Namespace) -> int:
     status = 0
     try:
         try:
-            window = open_window(args.window, folder.page, login_url(port, token), folder.profile)
+            window = open_window(args.window, folder.page, login_url(port, token), folder.profile,
+                                 ticket_url=lambda: ticket_url(port, token))
         except WindowError as exc:
             problem(folder, "CAD Copilot could not open its window", str(exc), False)
             return 2
@@ -328,7 +339,8 @@ def _open_only(mode: str, folder: AppFolder, port: int, token: str) -> int:
     errors = []
     for kind in (("app", "browser") if mode in ("auto", "native") else (mode,)):
         try:
-            window = open_window(kind, folder.page, login_url(port, token), folder.profile)
+            window = open_window(kind, folder.page, login_url(port, token), folder.profile,
+                                 ticket_url=lambda: ticket_url(port, token))
         except WindowError as exc:
             errors.append(str(exc))
             continue

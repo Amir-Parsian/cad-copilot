@@ -348,7 +348,10 @@ How it behaves:
 requests that carry the session token the app made for this start, so other users and programs on the
 computer cannot use it. The token is kept in files only you can read (`.app/` in the projects folder)
 and is gone when the app stops. The copilot's file tools only reach the project's folder, and Python
-it wants to run needs your approval, but approved Python runs with your user's rights.
+it wants to run needs your approval, but approved Python runs with your user's rights. Browsers
+packaged as snaps or Flatpaks (Ubuntu's Firefox and Chromium) cannot read that folder, so on Linux the
+default browser, and a snap browser's app window, get a sign-in address on `127.0.0.1` with a code
+that works once and expires after three minutes instead.
 
 ### Run it as a web server instead
 
@@ -365,7 +368,9 @@ or with a Python matching FreeCAD's version:
 FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot serve --open
 ```
 
-Then open <http://localhost:8765/>. The server prints where it keeps its settings and projects: by
+Then open <http://localhost:8765/>. The page works in Chrome, Edge and Firefox 90 or newer and in
+Safari 14.1 or newer (macOS 10.14+, iOS 14.5+); an older browser shows a message instead of an
+empty page. The server prints where it keeps its settings and projects: by
 default `<FreeCAD user data>/cad_copilot/` (the add-on's settings file, so the same model profiles
 and keys), or `$CAD_COPILOT_CONFIG` and `$CAD_COPILOT_DATA`. Options: `--port`, `--data DIR`,
 `--max-upload-mb` (default 512) and `--host`. You can reload the page or close it mid-turn; the
@@ -483,6 +488,26 @@ the same command, arguments and environment:
 Use the full path to `freecadcmd`, because clients often start servers with a minimal `PATH`. On macOS
 it is `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd`, and on Windows
 `C:\Program Files\FreeCAD 1.0\bin\freecadcmd.exe`.
+
+**On Windows**, every backslash in a JSON string is written twice (`\\`), and `CAD_COPILOT_ARGS` is
+split by Windows rules: backslashes stay as they are, and a path with spaces goes in double quotes,
+written `\"` inside the JSON string. Don't end a quoted path with a backslash (`"C:\cad\"`), because
+`\"` is a literal quote there.
+
+```json
+{
+  "mcpServers": {
+    "freecad": {
+      "command": "C:\\Program Files\\FreeCAD 1.0\\bin\\freecadcmd.exe",
+      "args": ["-c", "import cad_copilot.cli as c; c.main()"],
+      "env": {"CAD_COPILOT_ARGS": "mcp --root \"C:\\Users\\me\\My CAD\""}
+    }
+  }
+}
+```
+
+Shells add their own quoting rules on top (PowerShell in particular), so on Windows the JSON setup
+above, or a `--root` path without spaces, is the least error-prone way.
 
 | Option | Effect |
 |---|---|

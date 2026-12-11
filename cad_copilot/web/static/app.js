@@ -2016,6 +2016,7 @@
     wireProperties();
     wireSearch();
     createViewer();
+    window.CopilotReady = true;  // compat.js shows an error page if this never happens
     try {
       const [info, profiles] = await Promise.all([api("GET", "/api/info"), api("GET", "/api/profiles")]);
       state.info = info;

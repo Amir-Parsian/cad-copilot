@@ -9,6 +9,12 @@ Three ways to show the interface, tried in this order (``--window auto``):
   browsing and closing the window ends the app;
 * ``browser``: a tab in the default browser.
 
+A browser normally opens ``open.html``, a private file in the app's hidden ``.app`` folder that
+signs it in. Browsers packaged as snaps or Flatpaks (Ubuntu's Firefox and Chromium) cannot read
+hidden folders, so they are given a one-time sign-in address on ``http://127.0.0.1`` instead: the
+default browser on Linux (``browser``), and an app window of a snap browser, whose profile then
+lives in the snap's own folder (``~/snap/<name>/common``).
+
 Every window has ``run(alive)``: it blocks until the window is closed, or until ``alive()``
 returns False (the engine is gone), and then closes the window.
 """
@@ -16,7 +22,9 @@ returns False (the engine is gone), and then closes the window.
 from __future__ import annotations
 
 import glob
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -182,15 +190,37 @@ class NoWindow(Window):
     description = "no window"
 
 
+def snap_name(program: str) -> Optional[str]:
+    """The snap a browser program belongs to (``/snap/bin/chromium``, or a wrapper such as Ubuntu's
+    ``/usr/bin/chromium-browser`` that starts one), else None."""
+    path = os.path.abspath(program)
+    if path.startswith("/snap/bin/"):
+        return os.path.basename(path).split(".")[0]
+    found = re.match(r"/snap/([^/]+)/", os.path.realpath(path))
+    if found:
+        return found.group(1)
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return None
+    found = re.search(rb"/snap/bin/([\w-]+)", head) if head.startswith(b"#!") else None
+    return found.group(1).decode() if found else None
+
+
 def open_window(mode: str, page_file: str, login_url: str, profile_dir: str,
-                environ: Optional[Mapping[str, str]] = None) -> Window:
+                environ: Optional[Mapping[str, str]] = None, ticket_url: Optional[Callable[[], str]] = None,
+                platform: Optional[str] = None) -> Window:
     """Open the app's window. ``page_file`` is a private local page that signs the browser in and
     moves on to the app; ``login_url`` does the same but shows the session token, so it is only
-    handed to a web view inside this process."""
+    handed to a web view inside this process. ``ticket_url`` makes a one-time sign-in address for
+    browsers that cannot read ``page_file`` (see the module's description)."""
     environ = os.environ if environ is None else environ
+    platform = sys.platform if platform is None else platform
     if mode == "none":
         return NoWindow()
     file_url = _file_url(page_file)
+    linux = platform.startswith("linux")
     errors: List[str] = []
     for kind in (("native", "app", "browser") if mode == "auto" else (mode,)):
         try:
@@ -202,9 +232,16 @@ def open_window(mode: str, page_file: str, login_url: str, profile_dir: str,
                     raise WindowError("no Chrome, Edge, Chromium, Brave or Vivaldi was found (set %s)" % BROWSER_ENV)
                 import shlex
 
-                return BrowserAppWindow(browser, file_url, profile_dir, shlex.split(environ.get(BROWSER_ARGS_ENV, "")))
+                url, profile = file_url, profile_dir
+                snap = snap_name(browser) if linux and ticket_url is not None else None
+                if snap:
+                    url = ticket_url()  # type: ignore[misc]
+                    profile = os.path.join(environ.get("HOME") or os.path.expanduser("~"), "snap", snap, "common",
+                                           "cad-copilot-" + hashlib.sha256(profile_dir.encode()).hexdigest()[:12])
+                return BrowserAppWindow(browser, url, profile, shlex.split(environ.get(BROWSER_ARGS_ENV, "")))
             if kind == "browser":
-                return BrowserTab(file_url)
+                # The default browser on Linux is often a snap (Ubuntu) or a Flatpak: give it an address.
+                return BrowserTab(ticket_url() if linux and ticket_url is not None else file_url)
         except WindowError as exc:
             errors.append("%s: %s" % (kind, exc))
     raise WindowError("; ".join(errors) or "unknown window mode %r" % mode)
