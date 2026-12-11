@@ -229,6 +229,7 @@
 
   function showHints() {
     const hasFiles = state.project && state.project.files.length > 0;
+    if (window.CopilotWelcome && window.CopilotWelcome.renderStarters(els.transcript, hasFiles)) return;
     const examples = hasFiles
       ? ["What is this part? Give me its overall size and volume.",
         "Add four M5 through holes, 8 mm from each corner of the top face.",
@@ -591,6 +592,8 @@
     const text = els.input.value.trim();
     const attach = window.CopilotAttachments;  // images and PDFs for this message (attachments.js)
     if ((!text && !(attach && attach.count())) || state.busy || !state.project) return;
+    // no model yet: say how to connect one (the message stays in the box)
+    if (window.CopilotWelcome && window.CopilotWelcome.needsModel()) { window.CopilotWelcome.showConnect(); return; }
     const pid = state.project.id;
     const body = { message: text };
     if (state.overBudget) { body.over_budget = true; state.overBudget = false; }  // cost.js: "Continue anyway"
@@ -613,6 +616,7 @@
     } catch (err) {
       setBusy(false);
       if (attach) setStatus("");
+      if (window.CopilotWelcome && window.CopilotWelcome.refused(err.message)) return;
       addEntry({ kind: "notice", error: true, text: err.message });
     }
   }
@@ -940,6 +944,7 @@
     document.title = "CAD Copilot";
     renderProjects();
     renderSetup();
+    if (window.CopilotWelcome) window.CopilotWelcome.renderWelcome();
   }
 
   async function openProject(pid) {
@@ -966,6 +971,7 @@
     renderHeader();
     renderProfiles();
     renderSetup();
+    if (window.CopilotWelcome) window.CopilotWelcome.projectOpened(p);
     renderDownload();
     renderFiles(p.files);
     clearTranscript();
@@ -2101,6 +2107,15 @@
         getProfile: () => state.profiles.profiles.find((p) => p.id === (els.profile.value || state.profiles.default)) });
     }
     $("#new-project").addEventListener("click", () => openDialog("create"));
+    if (window.CopilotWelcome) {
+      window.CopilotWelcome.init({
+        api, h, toast, loadProjects, openProject, writeToCopilot, openSettings,
+        project: () => state.project, projects: () => state.projects, profiles: () => state.profiles,
+        transcript: els.transcript, input: els.input, bannerAnchor: els.ribbon, emptyRoot: els.empty,
+        newProjectButton: $("#empty-new"),
+        showWelcome: () => { history.replaceState(null, "", location.pathname); showEmpty(); },
+      });
+    }
     $("#empty-new").addEventListener("click", () => openDialog("create"));
     $("#pd-cancel").addEventListener("click", () => els.dialog.close());
     $("#preview-close").addEventListener("click", () => els.preview.close());

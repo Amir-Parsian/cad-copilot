@@ -53,6 +53,11 @@ JSON API (all paths under ``/api``)::
     POST   /projects/<id>/edit                {turn, message, force?} run request <turn> again with a new
                                            message, dropping what came after it -> {turn} or {confirm}
     GET    /projects/<id>/images/<name>       a screenshot or other image of the conversation
+    GET    /welcome                           template cards and recorded demos for the welcome screen
+    POST   /welcome/template                  {template, sample?} -> {project, prompt, upload}: a project
+                                           for a template card (sample: start with its sample file)
+    POST   /welcome/demo                      {demo} -> {project, turn}: play a recorded demo in a new
+                                           project (real tools and FreeCAD, recorded replies, no API key)
 
 Requests that change something must carry the ``X-CAD-Copilot`` header. Browsers
 only send custom headers from pages on the same origin, so other web sites
@@ -152,6 +157,9 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("POST", r"/api/projects/%s/edit" % _PID, "edit"),
         ("GET", r"/api/projects/%s/images/(?P<name>[0-9a-f]{32}\.\w+)" % _PID, "image"),
         ("GET", r"/api/projects/%s/usage" % _PID, "usage"),
+        ("GET", r"/api/welcome", "welcome"),
+        ("POST", r"/api/welcome/template", "start_template"),
+        ("POST", r"/api/welcome/demo", "start_demo"),
     )
 ]
 
@@ -657,6 +665,15 @@ class Handler(BaseHTTPRequestHandler):
         # named by content, so they never change
         self._send_file(path, ctype=IMAGE_TYPES.get(os.path.splitext(name)[1], "application/octet-stream"),
                         cache="private, max-age=31536000, immutable")
+    def h_welcome(self) -> None:
+        self._json(self.svc.welcome())
+
+    def h_start_template(self) -> None:
+        data = self._body_json()
+        self._json(self.svc.start_template(data.get("template"), bool(data.get("sample"))), 201)
+
+    def h_start_demo(self) -> None:
+        self._json(self.svc.start_demo(self._body_json().get("demo")), 202)
 
 
 def content_disposition(name: str) -> str:

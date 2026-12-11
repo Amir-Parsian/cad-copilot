@@ -37,6 +37,10 @@ installing anything else.
   message with the paperclip, by pasting or by dropping them on the chat, and ask the copilot to model
   them. It reads dimensions and units from drawings and asks for missing ones instead of guessing. See
   [Images and drawings](docs/attachments.md).
+- **Try it before you set anything up.** The first screen offers template cards (enclosure, bracket,
+  flange, shaft, laser-cut plate, drawing, changing a STEP file) and a sample project that works
+  without an API key: a recorded demo, replayed through the real tools and FreeCAD. See
+  [First run](docs/first-run.md).
 - **Streaming chat.** Replies stream in. Each tool call shows as a line you can click to expand, and
   Stop cancels mid-reply. The copilot's screenshots show under their step (click to enlarge), every
   message and code block has a copy button, and **Retry** and **Edit** run a request again.
@@ -129,9 +133,13 @@ Or without installing, from a clone of this repository:
 python -m cad_copilot
 ```
 
-The app starts FreeCAD in the background and opens its window. On first start, add a model under
-**Settings** (see [Set up a model](#set-up-a-model)). To stop, close the window or choose **Quit**;
-FreeCAD stops with it.
+The app starts FreeCAD in the background and opens its window. On first start it shows a welcome
+screen: **Open sample project** plays a recorded demo (no API key needed; the copilot's replies are
+replayed from a recording, the CAD work is real), and the template cards start a project with a request
+in the message box. To chat with the copilot yourself, add a model under **Settings** (see
+[Set up a model](#set-up-a-model)); if you send a message before that, the app shows how to connect one.
+**Templates & demos** in the sidebar brings the welcome screen back. See [First run](docs/first-run.md).
+To stop, close the window or choose **Quit**; FreeCAD stops with it.
 
 **Finding FreeCAD.** The app looks for the FreeCAD that worked last time, then `freecadcmd` or
 `freecad` on your `PATH`, then the usual places: `/Applications/FreeCAD.app` on macOS,

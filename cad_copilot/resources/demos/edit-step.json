@@ -1,0 +1,291 @@
+{
+ "format": 1,
+ "demo": "edit-step",
+ "order": 3,
+ "title": "Change an uploaded STEP file",
+ "summary": "A sample L-bracket (l-bracket.step) gets a fillet in its inside corner and M5 holes in both legs; Download returns it as l-bracket.step.",
+ "project": "Demo: change a STEP file",
+ "prompts": [
+  "Round the inside corner of the bracket with a 5 mm fillet and add two M5 clearance holes in each leg, 10 mm from the sides."
+ ],
+ "samples": [
+  "l-bracket.step"
+ ],
+ "label": "scripted",
+ "source": "Scripted in tests/demo_scripts.py (not a model's output) and recorded with CAD Copilot 0.1.0 on FreeCAD 26.3.0.",
+ "profile": {
+  "id": "scripted-demo",
+  "name": "Scripted demo",
+  "kind": "openai",
+  "model": "scripted-demo",
+  "base_url": "https://scripted-demo.invalid/v1",
+  "preset": "custom",
+  "api_key_env": "",
+  "max_tokens": 4000,
+  "stream": true,
+  "timeout": 600.0,
+  "options": {
+   "max_tokens_param": "max_tokens"
+  },
+  "context_window": 0
+ },
+ "recorded": "2026-12-11T16:55:08",
+ "interactions": [
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 2,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Let me find the inside c\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"orner edge of the bracke\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"t first.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_200_0\", \"type\": \"function\", \"function\": {\"name\": \"get_object_details\", \"arguments\": \"{\\\"object\\\": \\\"l-bracket\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_200_1\", \"type\": \"function\", \"function\": {\"name\": \"get_topology\", \"arguments\": \"{\\\"object\\\": \\\"l-bracket\\\", \\\"kind\\\": \\\"edges\\\", \\\"aligned\\\": \\\"y\\\", \\\"near\\\": [6, 20, 6], \\\"limit\\\": 1}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 5,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_500_0\", \"type\": \"function\", \"function\": {\"name\": \"fillet\", \"arguments\": \"{\\\"object\\\": \\\"l-bracket\\\", \\\"edges\\\": [\\\"Edge6\\\"], \\\"radius\\\": 5, \\\"label\\\": \\\"Bracket fillet\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 7,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_700_0\", \"type\": \"function\", \"function\": {\"name\": \"get_topology\", \"arguments\": \"{\\\"object\\\": \\\"Fillet\\\", \\\"kind\\\": \\\"faces\\\", \\\"aligned\\\": \\\"+z\\\", \\\"near\\\": [35, 20, 6], \\\"limit\\\": 1}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 9,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Now the holes: two in th\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"e base from the top, two\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" in the upright from the\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" back.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_900_0\", \"type\": \"function\", \"function\": {\"name\": \"hole\", \"arguments\": \"{\\\"object\\\": \\\"Bracket fillet\\\", \\\"face\\\": \\\"Face6\\\", \\\"size\\\": \\\"M5\\\", \\\"kind\\\": \\\"clearance\\\", \\\"through_all\\\": true, \\\"positions\\\": [[38, 10, 6], [38, 30, 6]], \\\"label\\\": \\\"Base holes\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 11,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1100_0\", \"type\": \"function\", \"function\": {\"name\": \"get_topology\", \"arguments\": \"{\\\"object\\\": \\\"Holes\\\", \\\"kind\\\": \\\"faces\\\", \\\"aligned\\\": \\\"-x\\\", \\\"limit\\\": 1}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 13,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1300_0\", \"type\": \"function\", \"function\": {\"name\": \"hole\", \"arguments\": \"{\\\"object\\\": \\\"Base holes\\\", \\\"face\\\": \\\"Face9\\\", \\\"size\\\": \\\"M5\\\", \\\"kind\\\": \\\"clearance\\\", \\\"through_all\\\": true, \\\"positions\\\": [[0, 10, 26], [0, 30, 26]], \\\"label\\\": \\\"Bracket\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 15,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1500_0\", \"type\": \"function\", \"function\": {\"name\": \"check_geometry\", \"arguments\": \"{\\\"object\\\": \\\"Holes001\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 17,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Done: the inside corner \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"has a 5 mm fillet, and e\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"ach leg has two M5 clear\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"ance holes (5.5 mm), 10 \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"mm from the sides: in th\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"e base 38 mm from the ba\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"ck, in the upright 26 mm\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" above the bottom. Downl\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"oad gives you the change\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"d part as `l-bracket.ste\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"p`.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  }
+ ]
+}
