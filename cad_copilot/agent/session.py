@@ -15,6 +15,11 @@ from .compaction import Checkpoint
 
 FORMAT_VERSION = 2
 READABLE_FORMATS = (1, 2)
+# the answer to tool calls saved without a result: the process ended while they ran
+INTERRUPTED_TOOL = ("Not finished: the CAD engine stopped while this tool was running (it hung and was ended, "
+                    "or it crashed). The model was reopened as last saved, so "
+                    "changes made earlier in this request may be gone; check the model before going on, and "
+                    "do not retry this operation unchanged.")
 
 
 def block_to_dict(b: Any) -> Dict[str, Any]:
@@ -77,6 +82,10 @@ def read_session(text: str) -> Session:
     if not isinstance(data, dict) or data.get("format") not in READABLE_FORMATS:
         raise ValueError("unsupported conversation format %r" % (data.get("format") if isinstance(data, dict) else None))
     messages = [Message(m["role"], [block_from_dict(b) for b in m["content"]], m.get("raw")) for m in data["messages"]]
+    if messages and messages[-1].role == "assistant" and messages[-1].tool_calls:
+        # saved while its tools ran (web/service.py), and the process ended before they returned
+        messages.append(Message("user", [ToolResult(c.id, c.name, [TextBlock(INTERRUPTED_TOOL)], is_error=True)
+                                         for c in messages[-1].tool_calls]))
     meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
     return Session(messages, Checkpoint.from_dict(meta.get("checkpoint"), messages), meta)
 

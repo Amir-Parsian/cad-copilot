@@ -291,6 +291,19 @@ is the same page the web app serves, so there is one UI to maintain.
   is a crash, and the `Supervisor` starts the engine again on the same port with the same token, up
   to 3 times in 2 minutes. The page notices through the presence stream and reloads its state;
   projects are saved after every turn, so little is lost.
+- **A hung engine.** FreeCAD can spin forever in an operation (a boolean, a fillet) while holding
+  Python's global lock; then nothing in the engine answers, not Stop, not Quit, not the lifeline.
+  The engine runs in a process group of its own (`start_new_session` on POSIX,
+  `CREATE_NEW_PROCESS_GROUP` and `taskkill /T` on Windows), so `EngineProcess.kill` can always end it
+  with everything it started: SIGTERM, then SIGKILL after 5 seconds. The launcher also serves
+  `EngineControl`, a private address of its own (`/api/info` gives the page its URL and key, and the
+  page's CSP allows it): when a turn has not ended 5 seconds after **Stop**, the page asks it to
+  `restart`, which ends the engine (not counted as a crash) for the `Supervisor` to start a fresh one.
+  **Quit** goes there too: the launcher stops the engine (it saves if it answers; it is ended if it
+  does not) and only then answers, so the page says "has quit" once FreeCAD is gone. Closing the
+  window, Ctrl+C, SIGTERM and `atexit` stop the engine the same way. The conversation is saved
+  before each step's tools run, so the restarted engine shows the call that hung, answered as not
+  finished (`session.read_session`).
 - **Window** (`desktop/window.py`). `--window auto` tries pywebview (if installed), then a
   Chromium-family browser in app mode with a profile of its own under `<projects>/.app/window`
   (closing the window ends the browser process, which ends the app), then a tab in the default

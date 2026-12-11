@@ -18,7 +18,7 @@ import pytest
 from cad_copilot import cli
 from cad_copilot.desktop import engine as engine_module
 from cad_copilot.desktop import freecad, launcher, window
-from cad_copilot.desktop.engine import EngineError, EngineProcess, fetch_info, free_port
+from cad_copilot.desktop.engine import EngineControl, EngineError, EngineProcess, fetch_info, free_port
 from cad_copilot.desktop.freecad import Engine
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -249,6 +249,72 @@ def test_engine_that_never_answers_times_out(tmp_path):
     assert proc.poll() is not None  # and it is not left running
 
 
+def gone(pid):
+    """True once the process has ended (a zombie waiting for its parent counts as ended)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    try:
+        with open("/proc/%d/stat" % pid) as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except OSError:
+        return False
+
+
+@posix_only
+def test_a_hung_engine_is_ended_with_everything_it_started(tmp_path, monkeypatch):
+    """FreeCAD stuck in an operation answers nothing, not even its lifeline: stop() ends it anyway,
+    with the processes it started, in a bounded time."""
+    monkeypatch.setattr(engine_module, "TERMINATE_GRACE", 0.5)
+    data = str(tmp_path / "projects")
+    port, token = free_port(), "t"
+    proc = EngineProcess(fake_engine(FAKE_ENGINE_STUBBORN=1), port, token, "c", data, str(tmp_path / "engine.log"))
+    proc.start()
+    try:
+        pid = proc.wait_ready(timeout=30)["pid"]
+        assert post(port, token, "/hang?child=1") == 200
+        child = int(wait_for(lambda: os.path.exists(os.path.join(data, "child.pid"))
+                             and open(os.path.join(data, "child.pid")).read()))
+        wait_for(lambda: fetch_info(port, token, timeout=1) is None)  # it hangs
+        started = time.monotonic()
+        code = proc.stop(timeout=0.5)
+        assert time.monotonic() - started < 5
+    finally:
+        if proc.poll() is None:
+            proc.proc.kill()
+    assert code == -9  # it ignored SIGTERM, so it was killed
+    assert gone(pid) and wait_for(lambda: gone(child), timeout=5)
+
+
+def test_engine_control_needs_its_key(tmp_path):
+    control = EngineControl("the-key")
+    calls = []
+    control.handlers["restart"] = lambda: calls.append("restart") or True
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def send(path, body):
+        req = urllib.request.Request(control.url + path, data=body, method="POST")
+        try:
+            with opener.open(req, timeout=5) as r:
+                return r.status, r.headers, json.loads(r.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.headers, json.loads(exc.read())
+
+    try:
+        assert control.url.startswith("http://127.0.0.1:")
+        assert control.env() == {"CAD_COPILOT_CONTROL": control.url, "CAD_COPILOT_CONTROL_KEY": "the-key"}
+        assert send("/restart", b"wrong")[0] == 403 and send("/restart", b"")[0] == 403 and not calls
+        status, headers, body = send("/restart", b"the-key")
+        assert status == 200 and body == {"ok": True, "result": True} and calls == ["restart"]
+        assert headers["Access-Control-Allow-Origin"] == "*"  # the page is on the engine's address
+        assert send("/quit", b"the-key")[0] == 404  # no handler set
+    finally:
+        control.close()
+
+
 def test_boot_script(tmp_path):
     """What FreeCAD runs: the command line comes from the environment, and the process leaves at once."""
     def boot(args, **extra):
@@ -455,6 +521,47 @@ def test_app_gives_up_on_an_engine_that_keeps_crashing(app, capsys, monkeypatch)
     post(port, token, "/crash")
     assert app.finish() == 1
     assert "The CAD engine keeps stopping" in capsys.readouterr().err
+    assert not os.path.exists(app.folder.instance)
+
+
+def control_post(info, action, timeout=30):
+    req = urllib.request.Request("%s/%s" % (info["control"]["url"], action), method="POST",
+                                 data=info["control"]["key"].encode())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as r:
+        return r.status
+
+
+@posix_only
+def test_stop_ends_a_hung_engine_and_quit_does_too(app, capsys, monkeypatch):
+    """The page's Stop does not end when FreeCAD hangs: the page then asks the app, which ends the
+    engine and starts a fresh one. Quit ends a hung engine too, and answers once it is gone."""
+    monkeypatch.setattr(engine_module, "TERMINATE_GRACE", 0.5)
+    monkeypatch.setattr(launcher, "ANSWER_TIMEOUT", 1.0)
+    monkeypatch.setattr(launcher, "MAX_RESTARTS", 0)  # an ended engine is not a crash
+    app.engines = [fake_engine(FAKE_ENGINE_STUBBORN=1)]
+    inst = app.start("--window", "none")
+    port, token = inst["port"], inst["token"]
+    info = fetch_info(port, token)
+    assert info["control"]["url"].startswith("http://127.0.0.1:") and len(info["control"]["key"]) >= 32
+
+    first = info["pid"]
+    assert post(port, token, "/hang") == 200
+    wait_for(lambda: fetch_info(port, token, timeout=1) is None)
+    started = time.monotonic()
+    assert control_post(info, "restart") == 200
+    assert time.monotonic() - started < 5 and gone(first)
+    second = wait_for(lambda: (fetch_info(port, token) or {}).get("pid") not in (None, first)
+                      and fetch_info(port, token)["pid"])
+    assert "did not stop when asked and was ended; starting it again" in capsys.readouterr().out
+
+    assert post(port, token, "/hang?child=1") == 200
+    child = int(wait_for(lambda: os.path.exists(os.path.join(app.data, "child.pid"))
+                         and open(os.path.join(app.data, "child.pid")).read()))
+    started = time.monotonic()
+    assert control_post(info, "quit") == 200  # answered once the engine is gone
+    assert time.monotonic() - started < 6 and gone(second) and wait_for(lambda: gone(child), timeout=5)
+    assert app.finish() == 0
     assert not os.path.exists(app.folder.instance)
 
 
