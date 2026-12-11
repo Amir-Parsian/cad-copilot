@@ -342,6 +342,19 @@ is the same page the web app serves, so there is one UI to maintain.
   reconnects (or reloads) replays from where it stopped (`Last-Event-ID`). The saved conversation uses
   the session format from `agent/session.py`, and `transcript_entries` turns it back into the page's
   rows.
+- **The conversation around the messages** (`web/conversation.py`). Images in the conversation
+  (`capture_view` screenshots) are saved as files in `<data>/<id>/images/`, named by a hash of their
+  content, and `conversation.json` refers to them (`{"type": "image", "file": ...}`); the store puts the
+  data back when the agent loads it, and the transcript gets the names only (`GET .../images/<name>`).
+  Errors and "Stopped." are not messages, so they are saved in the conversation's meta data with the
+  position they were shown at (`notices`, `at = [message, block]`). **Retry** and **Edit**
+  (`rerun_turn`) find the request's start (`user_turns`: its context block, possibly inside a user
+  message the agent merged after a failed step), undo the last turn's transactions if the request needs
+  it (`_rewind_plan`, `_rewind_model`: only the last turn's changes can be undone, so an earlier request
+  is allowed only when the later ones changed nothing, or after the user confirms), keep the old
+  conversation in `branches/`, cut the log there (`truncate`; the compaction checkpoint is dropped if
+  it summarized past the cut) and start a new turn with the request's text and selection. Per-turn
+  model versions would replace `_rewind_plan` and `_rewind_model` and lift the last-turn limit.
 - **Downloads** export the visible top-level shapes to a temporary file (`saveCopy` for FCStd).
   Assemblies, App::Part containers and links count as one object each; STEP keeps their structure
   (`Import.export`), and a container that was moved as a whole is wrapped in a temporary App::Part in

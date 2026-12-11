@@ -29,15 +29,18 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .. import __version__
 from ..agent.agent import Agent, AgentEvent
+from ..agent.compaction import Checkpoint
 from ..agent.context import document_context, freecad_version
 from ..agent.prompts import build_system_prompt
-from ..agent.session import agent_to_json, load_agent, messages_from_json
+from ..agent.session import agent_to_json, load_agent, read_session
 from ..config import Settings, load_settings
 from ..llm.http import CancelToken
 from ..llm.types import Message, TextBlock, ToolCall, ToolResult
 from ..tools import standards
 from ..tools.materials import MATERIALS
 from ..tools.registry import ToolError, ToolOutput, truncate
+from .conversation import (changed_model, clean_notices, image_ref, make_notice, notices_before,
+                           truncate as truncate_messages, user_turns)
 from .features import features_public
 from .settings import apply_update, profile_from_json, public_settings
 from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
@@ -391,18 +394,30 @@ def event_json(ev: AgentEvent) -> Optional[Dict[str, Any]]:
     return None
 
 
-def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
-    """A saved conversation as the entries the web page shows (user, assistant and tool rows)."""
+def transcript_entries(messages: List[Message], notices: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """A saved conversation as the entries the web page shows (user, assistant and tool rows, and the
+    errors and notices of ``notices``, see web/conversation.py). User rows carry their turn's number
+    (``turn``), tool rows the file names of their images (``images``)."""
     out: List[Dict[str, Any]] = []
     tools: Dict[str, Dict[str, Any]] = {}
-    for m in messages:
+    pending = sorted(notices or [], key=lambda n: tuple(n["at"]))
+    turn = 0
+
+    def show_notices(upto: Tuple[int, int]) -> None:
+        while pending and tuple(pending[0]["at"]) <= upto:
+            n = pending.pop(0)
+            out.append({"kind": n["kind"], "text": n["text"]})
+
+    for mi, m in enumerate(messages):
         if m.role == "user":
             selection: List[Dict[str, Any]] = []
-            for b in m.content:
+            for bi, b in enumerate(m.content):
+                show_notices((mi, bi))
                 if isinstance(b, TextBlock) and b.text.startswith("<freecad_context>"):
                     selection = parse_selection_line(b.text)
                 elif isinstance(b, TextBlock):
-                    entry = {"kind": "user", "text": b.text}
+                    entry = {"kind": "user", "text": b.text, "turn": turn}
+                    turn += 1
                     if selection:
                         entry["selection"] = selection
                         selection = []
@@ -413,6 +428,8 @@ def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
                         entry["result"] = truncate(b.text, 8000)
                         declined = b.is_error and b.text.startswith("The user did not approve")
                         entry["state"] = "declined" if declined else ("error" if b.is_error else "ok")
+                        if b.images:
+                            entry["images"] = [image_ref(img) for img in b.images]
         else:
             if m.text:
                 out.append({"kind": "assistant", "text": m.text})
@@ -420,6 +437,8 @@ def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
                 entry = {"kind": "tool", "id": c.id, "name": c.name, "args": c.arguments, "state": "ok", "result": ""}
                 tools[c.id] = entry
                 out.append(entry)
+        show_notices((mi, len(m.content)))
+    show_notices((len(messages), 0))
     return out
 
 
@@ -460,6 +479,12 @@ class _Runtime:
         self.commands: List[str] = []
         # the note in 'commands' of the toolbar command "Undo turn" now reverts (instead of a turn)
         self.undo_note: Optional[str] = None
+        # errors and notices shown in the conversation, saved with it (web/conversation.py)
+        self.notices: List[Dict[str, Any]] = []
+        # what "Undo turn" can do for the last turn, for retry and edit (see rerun_turn): "turn" (undo its
+        # changes), "none" (it changed nothing), "undone", "command" (a toolbar command came after it),
+        # "" (not known: nothing ran since the project was opened)
+        self.undo_state = ""
 
     @property
     def busy(self) -> bool:
@@ -879,6 +904,7 @@ class ProjectService:
                     del rt.commands[:-MAX_COMMAND_LOG]
                     if t.mutates:
                         rt.undo_note = note
+                        rt.undo_state = "command"
                 return result
 
             try:
@@ -899,11 +925,12 @@ class ProjectService:
     # chat
     # ------------------------------------------------------------------
     def transcript(self, pid: str) -> List[Dict[str, Any]]:
-        text = self.store.load_conversation(pid)
+        text = self.store.load_conversation(pid, image_refs=True)
         if not text:
             return []
         try:
-            return transcript_entries(messages_from_json(text))
+            session = read_session(text)
+            return transcript_entries(session.messages, clean_notices(session.meta.get("notices")))
         except (ValueError, KeyError, TypeError):
             return [{"kind": "error", "text": "The saved conversation could not be read."}]
 
@@ -911,11 +938,7 @@ class ProjectService:
         """Start a chat turn. ``selection`` is what the user picked in the viewer
         (``[{"object": "Pad", "elements": ["Edge3"]}]``) and ``camera`` the viewer's camera
         (``{"direction", "up", "center", "height"}``); both are optional."""
-        text = str(text or "").strip()
-        if not text:
-            raise StoreError("the message is empty")
-        if len(text) > MAX_MESSAGE_CHARS:
-            raise StoreError("the message is too long (%d characters; the limit is %d)" % (len(text), MAX_MESSAGE_CHARS))
+        text = clean_message(text)
         items = clean_selection(selection)
         view = clean_camera(camera)
         rt = self._rt(pid)
@@ -965,7 +988,7 @@ class ProjectService:
             if turn.cancel.cancelled:
                 status = "cancelled"
             elif changed:
-                self.store.save_conversation(rt.pid, agent_to_json(agent, meta={"project": rt.pid}))
+                self.store.save_conversation(rt.pid, self._conversation_json(rt, agent))
         except Exception as exc:
             status = "error"
             turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
@@ -995,7 +1018,7 @@ class ProjectService:
             saved = self.store.load_conversation(rt.pid)
             if saved:
                 try:
-                    load_agent(agent, saved)
+                    rt.notices = clean_notices(load_agent(agent, saved).meta.get("notices"))
                 except (ValueError, KeyError, TypeError):
                     pass  # unreadable history: start afresh rather than fail every turn
             rt.agent = agent
@@ -1058,17 +1081,22 @@ class ProjectService:
         def forward(ev: AgentEvent) -> None:
             data = event_json(ev)
             if data is not None:
+                self._keep(rt, agent, ev, data)
                 turn.emit(data)
 
-        user: Dict[str, Any] = {"kind": "user", "text": turn.text}
+        user: Dict[str, Any] = {"kind": "user", "text": turn.text, "turn": len(user_turns(agent.messages))}
         if turn.selection:
             user["selection"] = turn.selection
         turn.emit(user)
         try:
             status = agent.run(turn.text, on_event=forward, cancel=turn.cancel).status
         except Exception as exc:  # never let a turn die silently
-            turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
+            message = "%s: %s" % (type(exc).__name__, exc)
+            rt.notices.append(make_notice(agent.messages, "error", message))
+            turn.emit({"kind": "error", "message": message})
             turn.emit({"kind": "turn_end", "status": "error", "error": str(exc)})
+        transactions = getattr(rt.ctx, "turn_transactions", None)
+        rt.undo_state = "" if transactions is None else ("turn" if transactions else "none")
         try:
             self._persist(rt)
         except Exception as exc:
@@ -1083,8 +1111,28 @@ class ProjectService:
     def _persist(self, rt: _Runtime) -> None:
         self.in_project(rt, self.backend.save)
         if rt.agent is not None:
-            self.store.save_conversation(rt.pid, agent_to_json(rt.agent, meta={"project": rt.pid}))
+            self.store.save_conversation(rt.pid, self._conversation_json(rt, rt.agent))
         self.store.update(rt.pid, lambda p: None)  # bumps 'updated'
+
+    def _conversation_json(self, rt: _Runtime, agent: Agent) -> str:
+        return agent_to_json(agent, meta={"project": rt.pid, "notices": rt.notices})
+
+    def _keep(self, rt: _Runtime, agent: Agent, ev: AgentEvent, data: Dict[str, Any]) -> None:
+        """What the transcript keeps of an event besides the messages: a tool's images as files
+        (``data["images"]``: their names, see image_path), errors and "Stopped." as notices."""
+        if ev.kind == "tool_end":
+            names = []
+            for img in ev.data["result"].images:
+                try:
+                    names.append(self.store.save_image(rt.pid, img.data, img.media_type))
+                except (ValueError, OSError):
+                    continue
+            if names:
+                data["images"] = names
+        elif ev.kind == "error":
+            rt.notices.append(make_notice(agent.messages, "error", data.get("message") or "error"))
+        elif ev.kind == "turn_end" and data.get("status") == "cancelled":
+            rt.notices.append(make_notice(agent.messages, "notice", "Stopped."))
 
     def turn(self, pid: str, turn_id: str) -> Turn:
         rt = self._rt(pid)
@@ -1123,6 +1171,8 @@ class ProjectService:
                 self.in_project(rt, self.backend.save)
                 if rt.undo_note in rt.commands:  # undone before the copilot heard of it
                     del rt.commands[len(rt.commands) - 1 - rt.commands[::-1].index(rt.undo_note)]
+                if rt.undo_note is None and rt.undo_state in ("turn", ""):
+                    rt.undo_state = "undone"
             rt.undo_note = None
             return count
 
@@ -1135,7 +1185,100 @@ class ProjectService:
                 rt.agent.reset()
             rt.auto_approve = False
             rt.turn = None
+            rt.notices, rt.undo_state = [], ""
             self.store.save_conversation(pid, None)
+
+    # ------------------------------------------------------------------
+    # screenshots, retry and edit
+    # ------------------------------------------------------------------
+    def image_path(self, pid: str, name: str) -> str:
+        """An image of the conversation (a tool's screenshot), by the name its transcript entry gives."""
+        return self.store.image_path(pid, name)
+
+    def rerun_turn(self, pid: str, index: Any = None, text: Any = None, force: bool = False) -> Dict[str, Any]:
+        """Run a request again: request ``index`` (default: the last) with its own text (retry) or with
+        ``text`` (an edited message). The model goes back to how it was before that request, the
+        conversation is cut there (the replaced one is kept in the project's branches/ folder), and the
+        request runs as a new turn, with the selection it had.
+
+        Going back needs the request's model changes to be undone. Only the last turn's changes can be
+        (as "Undo turn" does), so an earlier request can run again only if no request after it changed
+        the model. When the changes cannot be undone, nothing happens and the answer is
+        ``{"confirm": reason, "index": n}``; with ``force`` the request runs on the model as it is.
+        This check and the undo are in ``_rewind_plan`` and ``_rewind_model``: per-turn versions of the
+        model would replace them.
+
+        Returns ``{"turn": id, "index": n, "discarded": later requests dropped, "reverted": undo steps}``."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            agent = self._prepare_agent(rt, self.store.get(pid))
+            turns = user_turns(agent.messages)
+            if not turns:
+                raise StoreError("there is no request to run again", 404)
+            last = len(turns) - 1
+            k = last if index is None else index
+            if isinstance(k, bool) or not isinstance(k, int) or not 0 <= k <= last:
+                raise StoreError("there is no request %r in this conversation" % (index,), 404)
+            new_text = turns[k].text if text is None else clean_message(text)
+            undo, blocked = self._rewind_plan(rt, agent, turns, k)
+            if blocked and not force:
+                return {"confirm": blocked, "index": k}
+            self.store.archive_conversation(pid, self._conversation_json(rt, agent))
+            reverted = self._rewind_model(rt) if undo else 0
+            pos = turns[k].pos
+            messages = truncate_messages(agent.messages, pos)
+            checkpoint = agent.checkpoint if agent.checkpoint.upto <= pos[0] else Checkpoint()
+            agent.restore(messages, Checkpoint.from_dict(checkpoint.to_dict(), messages))
+            rt.notices = notices_before(rt.notices, pos)
+            # toolbar commands the dropped requests told the copilot about still shaped the model
+            told = [note for t in turns[k:] for line in t.context.splitlines() if line.startswith(COMMANDS_PREFIX)
+                    for note in line[len(COMMANDS_PREFIX):].split("; ") if note]
+            rt.commands = (told + rt.commands)[-MAX_COMMAND_LOG:]
+            self.store.save_conversation(pid, self._conversation_json(rt, agent))
+            items = [{"object": s["object"], "elements": s["elements"]} for s in parse_selection_line(turns[k].context)]
+            try:
+                turn_id = self.start_turn(pid, new_text, items)
+            except StoreError as exc:  # the picked faces are gone: run it without them
+                if exc.status != 409 or not items:
+                    raise
+                turn_id = self.start_turn(pid, new_text)
+        return {"turn": turn_id, "index": k, "discarded": last - k, "reverted": reverted}
+
+    def _rewind_plan(self, rt: _Runtime, agent: Agent, turns: List[Any], k: int) -> Tuple[bool, str]:
+        """Whether going back to before request ``k`` undoes the last turn, and why it cannot ("" if it can)."""
+
+        def mutates(name: str) -> bool:
+            tool = agent.registry.get(name)
+            return bool(tool is not None and tool.mutates)
+
+        last = len(turns) - 1
+        end = turns[k + 1].pos if k < last else None
+        if k < last and changed_model(agent.messages, end, None, mutates):
+            return False, ("Later requests changed the model, and only the last request's changes can be undone. "
+                           "Run this request again on the model as it is now?")
+        own = changed_model(agent.messages, turns[k].pos, end, mutates)
+        if k == last and rt.undo_state == "turn":
+            return True, ""
+        if (k == last and rt.undo_state in ("none", "undone")) or not own:
+            return False, ""
+        if k < last:
+            why = "only the last request's changes can be undone"
+        elif rt.undo_state == "command":
+            why = "you changed the model with the toolbar since"
+        else:
+            why = "CAD Copilot was restarted since"
+        return False, ("This request's changes to the model cannot be undone (%s). "
+                       "Run it again on the model as it is now?" % why)
+
+    def _rewind_model(self, rt: _Runtime) -> int:
+        """Undo the last turn's model changes (see _rewind_plan)."""
+        count = self.in_project(rt, rt.ctx.undo_turn)
+        if count:
+            self.in_project(rt, self.backend.save)
+        rt.undo_note, rt.undo_state = None, "undone"
+        return count
 
 
 # ----------------------------------------------------------------------
@@ -1162,6 +1305,15 @@ def _slug(name: str) -> str:
     s = re.sub(r"[^\w\- ]+", "", name, flags=re.UNICODE).strip()
     s = re.sub(r"\s+", "-", s)
     return s[:80] or "model"
+
+
+def clean_message(text: Any) -> str:
+    text = str(text or "").strip()
+    if not text:
+        raise StoreError("the message is empty")
+    if len(text) > MAX_MESSAGE_CHARS:
+        raise StoreError("the message is too long (%d characters; the limit is %d)" % (len(text), MAX_MESSAGE_CHARS))
+    return text
 
 
 def _one_line(text: Any) -> str:

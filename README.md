@@ -34,7 +34,8 @@ installing anything else.
   Extrude and Pocket. Material, colour, mass, measure, delete and view commands are always there, and
   **Ask copilot** suggests requests about the selection.
 - **Streaming chat.** Replies stream in. Each tool call shows as a line you can click to expand, and
-  Stop cancels mid-reply.
+  Stop cancels mid-reply. The copilot's screenshots show under their step (click to enlarge), every
+  message and code block has a copy button, and **Retry** and **Edit** run a request again.
 - **50 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check, mass properties (mass, centre of mass, inertia)
@@ -333,7 +334,14 @@ How it behaves:
 - With a vision model, the copilot checks its work with `capture_view`: FreeCAD runs without its 3D
   view, so the picture is rendered from the model's triangles (shaded faces and edges, like
   FreeCAD). The "current" view is the camera of your 3D view when you sent the message. `set_view`
-  turns your 3D view, and colours from `set_appearance` show in it.
+  turns your 3D view, and colours from `set_appearance` show in it. The pictures show in the chat
+  under their step; click one to see it full size. They are kept as files in the project's `images/`
+  folder, so they are still there when you come back.
+- **Retry** (under the last reply, or on an error) undoes the model changes of the last request and
+  asks again; **Edit** (on your message) sends it again changed. Only the last request's model changes
+  can be undone, so editing an earlier message works when the requests after it left the model alone;
+  otherwise the page asks whether to go on with the model as it is. The replaced conversation is kept
+  in the project's `branches/` folder. Errors and **Stop** stay in the conversation after a reload.
 - Very large models (over 2 million triangles at normal quality) are shown with a coarser
   tessellation; the view says so. Colours saved by FreeCAD itself come along when you upload an
   FCStd file; STEP colours are not read, so those parts get colours from a palette.

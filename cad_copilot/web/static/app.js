@@ -187,66 +187,9 @@
     return text.length <= 90 ? text : `${text.slice(0, 87)}...`;
   }
 
-  // Markdown subset: code blocks, headings, lists, tables, bold, italics, inline code, links.
-  function inlineMd(text) {
-    const codes = [];
-    let s = escapeHtml(text).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
-    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-    s = s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
-    s = s.replace(/(^|[^*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])/g, "$1<i>$2</i>");
-    return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
-  }
-
+  // Markdown: static/markdown.js (escapes all text first)
   function markdown(md) {
-    const out = [];
-    const lines = md.replace(/\r\n/g, "\n").split("\n");
-    let para = [];
-    let list = null;
-    const flush = () => { if (para.length) { out.push(`<p>${para.map(inlineMd).join("<br>")}</p>`); para = []; } };
-    const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
-    const isRow = (l) => /^\s*\|.*\|\s*$/.test(l);
-    const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => inlineMd(c.trim()));
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (line.trim().startsWith("```")) {
-        flush(); closeList();
-        const code = [];
-        for (i++; i < lines.length && !lines[i].trim().startsWith("```"); i++) code.push(lines[i]);
-        out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
-        continue;
-      }
-      if (!line.trim()) { flush(); closeList(); continue; }
-      if (isRow(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
-        flush(); closeList();
-        const head = cells(line);
-        const rows = [];
-        for (i += 2; i < lines.length && isRow(lines[i]); i++) rows.push(cells(lines[i]));
-        i--;
-        out.push(`<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${
-          rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
-        continue;
-      }
-      const m = line.match(/^(#{1,4})\s+(.*)$/);
-      if (m) {
-        flush(); closeList();
-        const lv = Math.min(m[1].length + 2, 6);
-        out.push(`<h${lv}>${inlineMd(m[2])}</h${lv}>`);
-        continue;
-      }
-      const mb = line.match(/^\s*[-*+]\s+(.*)$/);
-      const mn = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
-      if (mb || mn) {
-        flush();
-        const kind = mb ? "ul" : "ol";
-        if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
-        out.push(`<li>${inlineMd(mb ? mb[1] : mn[2])}</li>`);
-        continue;
-      }
-      closeList();
-      para.push(line);
-    }
-    flush(); closeList();
-    return out.join("\n");
+    return window.CopilotMarkdown ? window.CopilotMarkdown.render(md) : escapeHtml(md).replace(/\n/g, "<br>");
   }
 
   // ------------------------------------------------------------------
@@ -329,11 +272,14 @@
     const node = e.el;
     if (!node.isConnected) return;
     if (e.kind === "user") {
-      node.className = "msg-user";
-      node.textContent = e.text;
+      node.className = `msg-user${e.editing ? " editing" : ""}`;
+      node.textContent = e.editing ? "" : e.text;
+      if (e.editing) node.append(editMessageForm(e));
       if (e.selection && e.selection.length) {
         node.append(h("span", { class: "msg-selection", text: `Selected: ${describeSelection(e.selection)}` }));
       }
+      const bar = e.editing ? null : messageActions(e);
+      if (bar) node.prepend(bar);  // floats in the bubble's corner
     } else if (e.kind === "assistant") {
       node.className = "msg-assistant";
       node.textContent = "";
@@ -341,7 +287,9 @@
       if (e.text) {
         const body = h("div");
         body.innerHTML = markdown(e.text); // markdown() escapes all text first
+        if (window.CopilotTranscript) window.CopilotTranscript.decorateCode(body);
         node.append(body);
+        if (!e.open) node.append(messageActions(e));
       }
     } else if (e.kind === "tool") {
       const open = node.querySelector("details") ? node.querySelector("details").open : false;
@@ -361,6 +309,10 @@
       const details = h("details", { class: `tool ${st}` }, summary, body);
       details.open = open;
       node.append(details);
+      if (e.images && e.images.length && state.project && window.CopilotTranscript) {  // screenshots, also when folded
+        const urls = e.images.map((name) => projectUrl(state.project.id, `/images/${encodeURIComponent(name)}`));
+        node.append(window.CopilotTranscript.images(urls, e.name === "capture_view" ? "Screenshot" : `Image from ${e.name}`));
+      }
     } else if (e.kind === "approval") {
       node.className = `approval${e.state === "pending" ? "" : " done"}`;
       node.textContent = "";
@@ -379,6 +331,70 @@
     } else if (e.kind === "notice") {
       node.className = `notice${e.error ? " error" : ""}`;
       node.textContent = e.error ? `Error: ${e.text}` : e.text;
+      if (e.error || e.text === "Stopped.") node.append(messageActions(e));
+    }
+  }
+
+  // Copy, edit and retry under a message. Retry shows on the transcript's last row only and the
+  // buttons that start a turn hide while the copilot works (app.css: .transcript.busy).
+  function messageActions(e) {
+    const T = window.CopilotTranscript;
+    if (!T) return null;
+    const retry = { kind: "retry", label: "Retry", cls: "act-retry act-idle",
+      title: "Run this request again: undo the copilot's changes to the model from it, then ask again",
+      onclick: () => rerun() };
+    if (e.kind === "user") {
+      return T.actions([{ kind: "copy", text: () => e.text, title: "Copy your message" },
+        { kind: "edit", label: "Edit", cls: "act-idle", onclick: () => startEdit(e),
+          title: "Edit this message and send it again. The model goes back to how it was before it, and the replies after it are replaced." }]);
+    }
+    if (e.kind === "assistant") return T.actions([{ kind: "copy", text: () => e.text }, retry]);
+    return T.actions([retry], "notice-actions");
+  }
+
+  function startEdit(e) {
+    if (state.busy) return;
+    for (const x of state.entries) if (x.editing && x !== e) { x.editing = false; markDirty(x); }
+    e.editing = true;
+    markDirty(e);
+  }
+
+  function editMessageForm(e) {
+    const later = state.entries.filter((x) => x.kind === "user" && x.turn > e.turn).length;
+    return window.CopilotTranscript.editForm(e.text, {
+      note: later ? `Sending drops the ${later} later request${later > 1 ? "s" : ""} and the replies to them.` : "",
+      onSubmit: (text) => { e.editing = false; markDirty(e); rerun(e.turn, text); },
+      onCancel: () => { e.editing = false; markDirty(e); },
+    });
+  }
+
+  // Retry (``text`` undefined: the last request as it was) or send an edited request ``index`` again.
+  // The server undoes the request's model changes first; when it cannot, it asks to go on anyway.
+  async function rerun(index, text) {
+    if (!state.project || state.busy) return;
+    const pid = state.project.id;
+    const later = state.entries.filter((x) => x.kind === "user" && index !== undefined && x.turn > index).length;
+    if (later && !confirm(`This drops the ${later} later request${later > 1 ? "s" : ""} and the replies to them. Continue?`)) return;
+    const path = text === undefined ? "/retry" : "/edit";
+    const body = text === undefined ? {} : { turn: index, message: text };
+    setBusy(true);
+    try {
+      let res = await api("POST", projectUrl(pid, path), body);
+      if (res.confirm) {
+        if (!confirm(res.confirm)) { setBusy(false); return; }
+        res = await api("POST", projectUrl(pid, path), { ...body, force: true });
+      }
+      if (!state.project || state.project.id !== pid) return;
+      const i = state.entries.findIndex((x) => x.kind === "user" && x.turn === res.index);
+      if (i >= 0) {
+        for (const x of state.entries.slice(i)) x.el.remove();
+        state.entries = state.entries.slice(0, i);
+      }
+      if (res.reverted) refreshModel("undo");
+      listen(pid, res.turn);
+    } catch (err) {
+      setBusy(false);
+      toast(err.message, "error");
     }
   }
 
@@ -406,6 +422,7 @@
   // ------------------------------------------------------------------
   function setBusy(busy) {
     state.busy = busy;
+    els.transcript.classList.toggle("busy", busy);
     els.send.disabled = busy;
     els.stop.disabled = !busy;
     els.undo.disabled = busy;
@@ -445,7 +462,7 @@
   function handleEvent(ev) {
     switch (ev.kind) {
       case "user":
-        addEntry({ kind: "user", text: ev.text, selection: ev.selection });
+        addEntry({ kind: "user", text: ev.text, selection: ev.selection, turn: ev.turn });
         break;
       case "status":
         setStatus(ev.state === "compacting" ? "Compacting the conversation…" : `Thinking… (step ${ev.step})`);
@@ -477,7 +494,7 @@
       case "tool_end": {
         let t = state.entries.find((e) => e.kind === "tool" && e.id === ev.id);
         if (!t) t = addEntry({ kind: "tool", id: ev.id, name: ev.name, args: {} });
-        Object.assign(t, { state: ev.state, result: ev.result, duration: ev.duration });
+        Object.assign(t, { state: ev.state, result: ev.result, duration: ev.duration, images: ev.images });
         markDirty(t);
         if (ev.state === "ok") afterTool(ev.name, t.args || {});
         break;

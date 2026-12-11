@@ -5,7 +5,9 @@ Each project is a folder::
     <data dir>/<project id>/
         project.json        name, description, model profile, file metadata
         model.FCStd         the working FreeCAD document, saved after every change
-        conversation.json   chat history (cad_copilot.agent.session format)
+        conversation.json   chat history (cad_copilot.agent.session format), images as files
+        images/             screenshots and other images of the conversation (web/conversation.py)
+        branches/           conversations replaced by a retry or an edited message
         files/              uploaded files, plus files the copilot exported
 
 Nothing here imports FreeCAD, so the store can be tested with plain Python.
@@ -25,6 +27,7 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any, BinaryIO, Callable, Dict, List, Optional
 
 from ..drawing2d import DRAWING_FORMATS
+from .conversation import BRANCHES_DIR, IMAGE_NAME, IMAGES_DIR, externalize_images, internalize_images, write_image
 from ..tools.io_tools import CAD_FORMATS, MESH_FORMATS
 
 PROJECT_FILE = "project.json"
@@ -278,12 +281,15 @@ class ProjectStore:
     # ------------------------------------------------------------------
     # conversation
     # ------------------------------------------------------------------
-    def load_conversation(self, pid: str) -> Optional[str]:
+    def load_conversation(self, pid: str, image_refs: bool = False) -> Optional[str]:
+        """The saved conversation, with its images' data (``image_refs``: only references to the
+        image files, which is all the transcript needs)."""
         path = self.conversation_path(pid)
         if not os.path.isfile(path):
             return None
         with open(path, "r", encoding="utf-8") as fh:
-            return fh.read()
+            text = fh.read()
+        return internalize_images(text, self.images_dir(pid), refs=image_refs)
 
     def save_conversation(self, pid: str, text: Optional[str]) -> None:
         path = self.conversation_path(pid)
@@ -291,7 +297,30 @@ class ProjectStore:
             if os.path.exists(path):
                 os.remove(path)
             return
-        _write_atomic(path, text)
+        _write_atomic(path, externalize_images(text, self.images_dir(pid)))
+
+    def images_dir(self, pid: str) -> str:
+        return os.path.join(self.project_dir(pid), IMAGES_DIR)
+
+    def save_image(self, pid: str, data: str, media_type: str = "image/png") -> str:
+        """Store a base64 image of the conversation; returns its file name (see image_path)."""
+        return write_image(self.images_dir(pid), data, media_type)
+
+    def image_path(self, pid: str, name: str) -> str:
+        if not IMAGE_NAME.match(name or ""):
+            raise NotFound("no image %r" % name)
+        path = os.path.join(self.images_dir(pid), name)
+        if not os.path.isfile(path):
+            raise NotFound("no image %r" % name)
+        return path
+
+    def archive_conversation(self, pid: str, text: str) -> str:
+        """Keep a conversation that a retry or an edit replaces, in branches/. Returns its file name."""
+        folder = os.path.join(self.project_dir(pid), BRANCHES_DIR)
+        os.makedirs(folder, exist_ok=True)
+        name = "conversation-%s-%s.json" % (time.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:4])
+        _write_atomic(os.path.join(folder, name), externalize_images(text, self.images_dir(pid)))
+        return name
 
 
 def clean_text(text: Any, limit: int) -> str:
