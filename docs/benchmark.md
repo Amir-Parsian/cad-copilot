@@ -26,7 +26,7 @@ and `gemini` work as names. `NAME=MODEL` benchmarks a profile with another model
 
 | Option | |
 |---|---|
-| `--tasks DIR` | tasks folder or one task file (default `bench/tasks`) |
+| `--tasks DIR` | tasks folder or one task file (default `cad_copilot/bench/suite/tasks`) |
 | `--task ID`, `--category C` | only these tasks; wildcards like `--task 'param-*'` work (repeatable) |
 | `--repeat N` | runs per task and profile; models are not deterministic, so use 3 or more for comparisons |
 | `--out DIR` | results folder (default `bench-results`) |
@@ -80,7 +80,7 @@ Cache prices fall back to the input price. Nothing is hard-coded: prices change,
 
 ## Tasks
 
-A task is one JSON file in `bench/tasks/`, named after its id:
+A task is one JSON file in `cad_copilot/bench/suite/tasks/`, named after its id:
 
 ```json
 {
@@ -105,7 +105,7 @@ A task is one JSON file in `bench/tasks/`, named after its id:
 | `id` | lowercase letters, digits, `-` and `_`; the file name without `.json` |
 | `category` | groups tasks in the report |
 | `turns` | the user's messages, sent one after the other (a second turn is a scripted follow-up) |
-| `start` | `null`, or a file in `bench/fixtures/` (STEP, IGES, BREP, STL, FCStd) imported before the first turn |
+| `start` | `null`, or a file in `cad_copilot/bench/suite/fixtures/` (STEP, IGES, BREP, STL, FCStd) imported before the first turn |
 | `checks` | what must hold at the end |
 | `description`, `timeout`, `max_steps` | optional: a note for people, seconds per run, model calls per turn |
 
@@ -133,7 +133,7 @@ therefore two solids. The bounding box is the exact one (not FreeCAD's padded `B
 | `expression_drives` | after setting the alias to `value` and recomputing, the nested `checks` pass (the value is restored afterwards) | `parameter`, `value`, `checks` |
 | `file_exported` | a file at `path` (relative to the run's folder) and/or of `format` was written and can be read; nested `checks` run on its content | `path`, `format`, `checks` |
 | `answer_number` | the final answer contains the number (or one of a list) within `rel` (default 0.01) or `tol` | `value`, `rel`, `tol` |
-| `python` | a function in `bench/checks.py` returns true | `function`, `args` |
+| `python` | a function in `cad_copilot/bench/suite/checks.py` returns true | `function`, `args` |
 
 Every check also takes an optional `label` for the report. Nested `checks` may use `solids`, `valid`,
 `bbox`, `volume`, `area` and `cyl_faces`.
@@ -145,7 +145,7 @@ have `hole: false`.
 
 ### Custom checks
 
-`bench/checks.py` holds functions for anything else. Each is called inside FreeCAD as
+`cad_copilot/bench/suite/checks.py` holds functions for anything else. Each is called inside FreeCAD as
 `function(env, **args)`, where `env` has `App`, `doc`, `objects` (the result objects), `shape` (their
 combined shape), `text` (the final answer), `workdir` (the run's folder) and `description` (what the
 other checks see). Return `True`/`False` or `(ok, "detail")`. The file is parsed (not imported) when tasks
@@ -154,19 +154,21 @@ are loaded, so import FreeCAD modules inside the functions. Available now: `hole
 
 ### Reference solutions
 
-Every task has a reference solution, `bench/solutions/<id>.py`: plain FreeCAD Python run in the same fresh
+Every task has a reference solution, `cad_copilot/bench/suite/solutions/<id>.py`: plain FreeCAD Python run in the same fresh
 document (with the fixture already imported). It can use `App`/`FreeCAD`, `Part`, `Sketcher`, `math`, `doc`
 (the document), `workdir` (where exports go) and `fixture`; for questions it sets `answer` to the final text.
+The suite ships inside the package, where `pyflakes cad_copilot` lints it, so the solutions import what
+they use (`import FreeCAD as App`, `doc = App.ActiveDocument`, `workdir = globals()["workdir"]`).
 `cad-copilot bench --solutions` runs them, and a test runs all of them on every CI build, so a model is never
 failed by a broken check.
 
 ### Adding a task
 
-1. Write `bench/tasks/<id>.json`. Make the request unambiguous where the checks are strict (state axes
+1. Write `cad_copilot/bench/suite/tasks/<id>.json`. Make the request unambiguous where the checks are strict (state axes
    and positions), or loosen the check (`any_orientation`, wider `tol`).
-2. If it edits or measures an existing part, add the fixture to `bench/fixtures/` (the STEP fixtures are
-   made by `bench/fixtures/make_fixtures.py`).
-3. Write `bench/solutions/<id>.py` and check it: `cad-copilot bench --solutions --task <id>`.
+2. If it edits or measures an existing part, add the fixture to `cad_copilot/bench/suite/fixtures/` (the STEP fixtures are
+   made by `cad_copilot/bench/suite/fixtures/make_fixtures.py`).
+3. Write `cad_copilot/bench/suite/solutions/<id>.py` and check it: `cad-copilot bench --solutions --task <id>`.
 4. Run it against a model or two and read the transcripts of the failures: is the model wrong, or the
    task?
 5. `python -m pytest tests` checks the task file; `python -m pytest tests/freecad` runs every solution.

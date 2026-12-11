@@ -491,7 +491,7 @@ def build_parser() -> argparse.ArgumentParser:
     bench = sub.add_parser("bench", help="benchmark model profiles on CAD tasks with geometric checks (needs FreeCAD)")
     bench.add_argument("--profile", action="append", metavar="NAME[=MODEL]",
                        help="profile to benchmark, optionally with another model (repeatable; default: the active one)")
-    bench.add_argument("--tasks", help="tasks folder or task file (default: bench/tasks)")
+    bench.add_argument("--tasks", help="tasks folder or task file (default: the built-in suite)")
     bench.add_argument("--task", action="append", metavar="ID", help="only these tasks; wildcards allowed (repeatable)")
     bench.add_argument("--category", action="append", help="only tasks in this category (repeatable)")
     bench.add_argument("--repeat", type=int, default=1, help="runs per task and profile (default: 1)")
@@ -537,6 +537,10 @@ def build_parser() -> argparse.ArgumentParser:
     models = sub.add_parser("models", help="list models available to a profile")
     models.add_argument("--profile")
     models.set_defaults(func=cmd_models, model=None)
+    # Global options also work after the command ("cad-copilot bench --config x.json"). SUPPRESS keeps a
+    # command that doesn't repeat them from overwriting the value given before it.
+    for p in sub.choices.values():
+        p.add_argument("--config", default=argparse.SUPPRESS, help="settings file (default: per-user config.json)")
     return ap
 
 

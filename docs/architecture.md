@@ -526,7 +526,7 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
 - **Cassettes** wrap the provider's `HttpClient` (`post_json`, `stream_sse`, `get_json`), so every adapter
   is recorded and replayed the same way. Replay is sequential and checks only the URL and the number of
   messages per request, because tool results may differ slightly between FreeCAD versions.
-- **Reference solutions** (`bench/solutions/<id>.py`) run through the same pipeline (`--solutions`) and must
+- **Reference solutions** (`cad_copilot/bench/suite/solutions/<id>.py`) run through the same pipeline (`--solutions`) and must
   pass their task's checks; a FreeCAD test enforces it.
 
 ## MCP server

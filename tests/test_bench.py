@@ -20,7 +20,7 @@ from cad_copilot.bench.cassette import (
 )
 from cad_copilot.bench.report import finish_results, render_html, render_markdown, run_cost, write_reports
 from cad_copilot.bench.runner import BenchOptions, ProfileRef, run_bench
-from cad_copilot.bench.tasks import TaskError, load_suite, validate_task
+from cad_copilot.bench.tasks import TaskError, default_tasks_dir, load_suite, validate_task
 from cad_copilot.llm.http import CancelledError, HTTPStatusError
 from cad_copilot.tools import ToolContext
 
@@ -32,7 +32,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # ----------------------------------------------------------------------
 
 def test_bench_tasks_load_and_have_solutions():
-    suite = load_suite(os.path.join(ROOT, "bench", "tasks"))
+    suite = load_suite()
     assert len(suite.tasks) >= 25
     categories = {t.category for t in suite.tasks}
     for cat in ("primitives", "sketch", "holes", "patterns", "fillets", "shell", "revolve-loft-sweep", "parametric",
@@ -47,6 +47,44 @@ def test_bench_tasks_load_and_have_solutions():
     assert any(len(t.turns) > 1 for t in suite.tasks)
     assert suite.select(["plate-*"])[0].id == "plate-4-holes"
     assert {t.category for t in suite.select(categories=["holes"])} == {"holes"}
+
+
+def test_builtin_suite_ships_inside_the_package(tmp_path, monkeypatch):
+    """The default suite is found next to the installed package, not in the repository or the current folder."""
+    import cad_copilot
+
+    package = os.path.dirname(os.path.abspath(cad_copilot.__file__))
+    tasks_dir = default_tasks_dir()
+    assert os.path.isdir(tasks_dir)
+    assert os.path.commonpath([tasks_dir, package]) == package
+    monkeypatch.chdir(tmp_path)  # outside the repository: nothing to find relative to the current folder
+    suite = load_suite()
+    assert suite.tasks_dir == tasks_dir and len(suite.tasks) >= 25
+    assert os.path.isfile(suite.checks_file)
+    for t in suite.tasks:
+        assert os.path.isfile(suite.solution_path(t))
+        if t.start:
+            assert os.path.isfile(suite.fixture_path(t))
+
+
+def test_builtin_suite_is_declared_as_package_data():
+    """Every file of the built-in suite matches a package-data pattern, so wheels include it."""
+    import fnmatch
+    import posixpath
+    import re
+
+    with open(os.path.join(ROOT, "pyproject.toml"), "r", encoding="utf-8") as fh:
+        text = fh.read()
+    block = re.search(r"\[tool\.setuptools\.package-data\]\s*cad_copilot\s*=\s*\[(.*?)\]", text, re.S).group(1)
+    patterns = re.findall(r'"([^"]+)"', block)
+    package = os.path.join(ROOT, "cad_copilot")
+    suite = os.path.join(package, "bench", "suite")
+    files = [os.path.join(d, f) for d, _, names in os.walk(suite) for f in names if "__pycache__" not in d]
+    assert len(files) > 60
+    for path in files:
+        rel = os.path.relpath(path, package).replace(os.sep, "/")
+        assert any(posixpath.dirname(rel) == posixpath.dirname(p)
+                   and fnmatch.fnmatchcase(posixpath.basename(rel), posixpath.basename(p)) for p in patterns), rel
 
 
 def _task(**over):
@@ -724,3 +762,30 @@ def test_cli_bench(capsys, tmp_path, monkeypatch):
                                                  "preset": "anthropic", "api_key_env": "NO_KEY_ENV_FOR_TEST"}]}))
     assert cli.main(["--config", str(keyless), "bench"]) == 2
     assert "has no API key (set NO_KEY_ENV_FOR_TEST)" in capsys.readouterr().err
+    # --config also works after the command
+    assert cli.main(["bench", "--config", str(keyless)]) == 2
+    assert "has no API key (set NO_KEY_ENV_FOR_TEST)" in capsys.readouterr().err
+    assert cli.main(["bench", "--config", config, "--profile", "Nope"]) == 2
+    assert "unknown profile 'Nope'" in capsys.readouterr().err
+
+
+def test_cli_config_before_or_after_the_command():
+    from cad_copilot import cli
+
+    parse = cli.build_parser().parse_args
+    for command in (["bench"], ["serve"], ["chat"], ["mcp"], ["profiles"], ["config-path"], ["models"], ["app"]):
+        assert parse(command).config is None
+        assert parse(["--config", "a.json"] + command).config == "a.json"
+        assert parse(command + ["--config", "b.json"]).config == "b.json"
+        assert parse(["--config", "a.json"] + command + ["--config", "b.json"]).config == "b.json"
+    args = parse(["serve", "--config", "x.json", "--data", "d"])
+    assert (args.config, args.data) == ("x.json", "d")
+    assert cli._default_to_app(["--config", "x.json"]) == ["--config", "x.json", "app"]
+
+
+def test_cli_config_path_after_the_command(capsys, tmp_path):
+    from cad_copilot import cli
+
+    path = str(tmp_path / "x.json")
+    assert cli.main(["config-path", "--config", path]) == 0
+    assert capsys.readouterr().out.strip() == path

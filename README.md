@@ -592,14 +592,14 @@ per category, steps, tool calls and errors, `run_python` use, tokens, time, and 
 final `.FCStd`, the exported files and what the checks measured. `--python deny` or `--python off` tests
 the models without `run_python`.
 
-The 33 tasks in `bench/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets and
+The 33 tasks in `cad_copilot/bench/suite/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets and
 chamfers on specific edges, shells, revolve, loft and sweep, spreadsheet parameters, edits to an imported
 STEP file, measurement questions, export and a follow-up turn. To add one:
 
-1. Write `bench/tasks/<id>.json`: the request in `turns`, and `checks` such as
+1. Write `cad_copilot/bench/suite/tasks/<id>.json`: the request in `turns`, and `checks` such as
    `{"type": "volume", "value": 23528.76}` or `{"type": "cyl_faces", "radius": 2.5, "count": 4, "through": true}`.
-   For edits, put the start model in `bench/fixtures/` and name it in `start`.
-2. Write the reference solution `bench/solutions/<id>.py` in plain FreeCAD Python and check that it passes:
+   For edits, put the start model in `cad_copilot/bench/suite/fixtures/` and name it in `start`.
+2. Write the reference solution `cad_copilot/bench/suite/solutions/<id>.py` in plain FreeCAD Python and check that it passes:
    `python -m cad_copilot bench --solutions --task <id>`. CI runs every solution, so a broken check can't
    fail a model.
 
@@ -623,11 +623,12 @@ cad_copilot/
   scene/      the model as triangles (tessellation with face/edge names), colours, software renderer + PNG
   web/        the app's interface and server: project store, FreeCAD worker + chat turns, HTTP/SSE server,
               settings, browser UI + WebGL viewer
-  bench/      benchmark: tasks, checks, FreeCAD measuring, runner, cassettes, reports
+  bench/      benchmark: tasks, checks, FreeCAD measuring, runner, cassettes, reports; suite/ holds the
+              built-in tasks, fixtures, reference solutions and custom checks (shipped with the package)
   mcp/        MCP server: protocol, stdio transport, Streamable HTTP for the GUI, --connect relay
   cli.py      `app` (the default), headless runner, `serve`, `bench` and `mcp`
 InitGui.py    FreeCAD add-on entry point
-bench/        benchmark tasks, fixtures, reference solutions, custom checks, cassettes
+bench/        benchmark cassettes (recorded provider exchanges that CI replays)
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the design (the desktop app's two processes,

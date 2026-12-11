@@ -25,7 +25,16 @@ cad-copilot-app = "cad_copilot.desktop.launcher:main"  # the desktop app, withou
 include = ["cad_copilot*"]
 
 [tool.setuptools.package-data]
-cad_copilot = ["resources/icons/*.svg", "web/static/*"]
+cad_copilot = [
+    "resources/icons/*.svg",
+    "web/static/*",
+    # the built-in benchmark suite (cad-copilot bench): tasks, fixtures, reference solutions, custom checks
+    "bench/suite/*.md",
+    "bench/suite/*.py",
+    "bench/suite/tasks/*.json",
+    "bench/suite/fixtures/*",
+    "bench/suite/solutions/*.py",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
