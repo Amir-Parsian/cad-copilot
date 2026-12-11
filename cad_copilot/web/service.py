@@ -48,7 +48,7 @@ WEB_DISABLED_TOOLS = ("manage_document",)
 # Tools the page's command ribbon runs directly for the selection, without the copilot (run_command).
 # Nothing here writes files or runs code.
 COMMAND_TOOLS = ("fillet", "chamfer", "shell", "hole", "extrude", "pocket", "measure", "mass_properties",
-                 "set_material", "set_appearance", "delete_objects")
+                 "set_material", "set_appearance", "delete_objects", "mesh_to_solid", "repair_mesh")
 # toolbar commands that change the model outside an undo step (a colour is kept on the object)
 NO_UNDO_COMMANDS = ("set_appearance",)
 COMMANDS_PREFIX = "Changes the user made with the toolbar since your last turn: "
@@ -286,8 +286,9 @@ class FreeCADBackend:
                                                    if o.TypeId.startswith("Mesh::")]
         if not objs:
             if meshes:
-                raise ToolError("the model is a mesh, which can only be downloaded as STL, OBJ, 3MF or PLY. "
-                                "Ask the copilot to convert it to a solid for STEP, IGES or BREP.")
+                raise ToolError("the model is a mesh, which can only be downloaded as STL, OBJ, 3MF or PLY. For "
+                                "STEP, IGES or BREP, convert it to a solid first: select it and use Convert to "
+                                "solid, or ask the copilot.")
             if any(_is_2d(o) for o in self.App.ActiveDocument.Objects):
                 raise ToolError("the model has only 2D geometry (sketches or wires). Ask the copilot to extrude it "
                                 "into a solid, or to export it as DXF or SVG with export_2d.")
@@ -586,6 +587,7 @@ class ProjectService:
             "formats": [{"id": f, "label": label, "ext": ext} for f, label, ext in DOWNLOAD_FORMATS],
             # for the command ribbon's forms
             "commands": {"tools": list(COMMAND_TOOLS), "hole_sizes": list(standards.SIZES),
+                         "hole_sizes_inch": list(standards.INCH_SIZES),
                          "materials": [m.name for m in MATERIALS]},
         }
 

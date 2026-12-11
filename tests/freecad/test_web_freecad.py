@@ -569,3 +569,35 @@ def test_toolbar_commands(web, plate_step):
     assert "set_material" not in first  # undone before the copilot heard of it
     assert 'set_appearance(objects=["%s"], color=[0.9, 0.2, 0.2])' % cut in first
     assert COMMANDS_PREFIX not in second  # (the word "toolbar" is in the test's folder name, in the context)
+
+
+def test_mesh_ribbon_commands_measure_repair_and_convert(web, tmp_path, App):
+    """An uploaded STL: the ribbon measures it, repairs it and converts it to a solid that STEP can hold."""
+    import Mesh
+    import Part
+
+    svc, worker, provider, _ = web
+    stl = str(tmp_path / "block.stl")
+    Mesh.Mesh(Part.makeBox(40, 30, 10).tessellate(0.1)).write(stl)
+    pid = svc.create_project("Mesh commands")["id"]
+    name = upload(svc, pid, stl)["imported"]["objects"][0]
+    assert "hole_sizes_inch" in svc.info()["commands"] and "1/4-20 UNC" in svc.info()["commands"]["hole_sizes_inch"]
+    res = svc.run_command(pid, "measure", {"a": name})
+    assert res["changed"] is False and res["result"]["kind"] == "mesh" and res["result"]["watertight"]
+    with pytest.raises(StoreError) as exc:
+        svc.export_model(pid, "step")
+    assert "Convert to solid" in str(exc.value)
+    res = svc.run_command(pid, "repair_mesh", {"object": name, "steps": ["remove_duplicates", "fix_normals"]})
+    assert res["changed"] is True and res["result"]["ok"]
+    res = svc.run_command(pid, "mesh_to_solid", {"object": name, "refine": True})
+    assert res["changed"] is True and res["result"]["faces"] == 6
+    path, _name, omitted = svc.export_model(pid, "step")
+    assert omitted == [] and abs(volume_of(path) - BOX_VOLUME) < 1e-6
+    # an inch hole from the ribbon's form (lengths in inches)
+    solid = res["result"]["created"]["name"]
+    shape = App.getDocument(svc._runtimes[pid].doc_name).getObject(solid).Shape
+    top = next("Face%d" % (i + 1) for i, f in enumerate(shape.Faces) if abs(f.CenterOfMass.z - 10) < 1e-6)
+    res = svc.run_command(pid, "hole", {"object": solid, "face": top, "positions": [[20, 15, 10]],
+                                        "size": "#10-32 UNF", "kind": "tapped", "through_all": False, "depth": 0.25,
+                                        "thread_depth": 0.2, "units": "in"})
+    assert res["result"]["callout"] == "Ø.159 ↧.25, #10-32 UNF-2B ↧.20"

@@ -20,7 +20,8 @@ def test_registered_as_modifying_tool():
     assert tool.mutates and not tool.risky and tool.category == "modify"
     props = tool.parameters["properties"]
     assert tool.parameters["required"] == ["object", "face", "positions"]
-    assert props["size"]["enum"][0] == "M1.6" and props["size"]["enum"][-1] == "custom"
+    assert props["size"]["type"] == "string" and "1/4-20 UNC" in props["size"]["description"]
+    assert props["units"]["enum"] == ["mm", "in"]
     assert props["positions"]["items"]["minItems"] == 3
 
 
@@ -28,11 +29,13 @@ def test_schema_coerces_and_validates():
     schema = build_registry().get("hole").parameters
     args = validate(schema, {"object": "Body", "face": "Face6", "positions": "[[1, 2, 3]]", "size": "m3",
                              "head": "Counterbore", "through_all": "true"}, "")
-    assert args["size"] == "M3" and args["head"] == "counterbore" and args["fit"] == "normal"
-    assert args["positions"] == [[1, 2, 3]] and args["through_all"] is True
-    with pytest.raises(SchemaError) as exc:
-        validate(schema, {"object": "B", "face": "Face1", "positions": [[1, 2, 3]], "size": "M7"}, "")
-    assert "must be one of" in str(exc.value)
+    assert args["size"] == "m3" and args["head"] == "counterbore" and args["fit"] == "normal"
+    assert args["positions"] == [[1, 2, 3]] and args["through_all"] is True and args["units"] == "mm"
+    assert resolve_spec(args).size == "M3"
+    with pytest.raises(ToolError) as exc:
+        resolve_spec(validate(schema, {"object": "B", "face": "Face1", "positions": [[1, 2, 3]], "size": "M7",
+                                       "through_all": True}, ""))
+    assert "unknown size 'M7'" in str(exc.value)
     with pytest.raises(SchemaError):
         validate(schema, {"object": "B", "face": "Face1", "positions": [[1, 2]]}, "")
 
@@ -84,8 +87,8 @@ def test_counterbore_and_countersink():
     (dict(size="M8x1", depth=5), "only coarse threads"),
     (dict(depth=5), "give 'diameter'"),
     (dict(size="custom", depth=5), "give 'diameter'"),
-    (dict(kind="tapped", diameter=4, depth=5), "need a metric size"),
-    (dict(size="custom", kind="tapped", diameter=4, depth=5), "need a metric size"),
+    (dict(kind="tapped", diameter=4, depth=5), "need a standard size"),
+    (dict(size="custom", kind="tapped", diameter=4, depth=5), "need a standard size"),
     (dict(size="M3", depth=5, diameter=3.0), "Use fit (close 3.2 / normal 3.4 / loose 3.6 mm)"),
     (dict(size="M5", kind="tapped", depth=5, diameter=5), "drilled at 4.2 mm"),
     (dict(size="M3", fit="snug", depth=5), "unknown fit"),
@@ -126,3 +129,69 @@ def test_analytic_volume():
     s = spec(size="M4", head="countersink", through_all=True)
     R, r, h = 4.6, 2.25, 2.35
     assert analytic_volume(s, 8) == pytest.approx(PI * h / 3 * (R * R + R * r + r * r) + PI * r * r * (8 - h))
+
+
+# ----------------------------------------------------------------------
+# inch sizes
+# ----------------------------------------------------------------------
+
+IN = 25.4
+
+
+def test_inch_tapped_hole_with_thread_depth():
+    s = spec(size="1/4-20", kind="tapped", depth=0.5, thread_depth=0.375, units="in")
+    assert s.size == "1/4-20 UNC" and s.inch and s.drill == pytest.approx(0.201 * IN)
+    assert s.depth == pytest.approx(12.7) and s.thread_depth == pytest.approx(9.525)
+    out = s.summary()
+    assert out["drill"] == "#7" and out["drill_standard"] == "75% thread tap drill"
+    assert out["thread"] == {"designation": "1/4-20 UNC-2B", "pitch": 1.27, "modeled": False, "tpi": 20}
+    assert out["inch"] == {"drill_diameter": 0.201, "depth": 0.5, "thread_depth": 0.375}
+    assert out["callout"] == "Ø.201 ↧.50, 1/4-20 UNC-2B ↧.375"
+
+
+def test_inch_values_with_units_in_strings():
+    schema = build_registry().get("hole").parameters
+    args = validate(schema, {"object": "B", "face": "Face1", "positions": [[0, 0, 0]], "size": "#10-32",
+                             "kind": "tapped", "depth": "1/2 in", "thread_depth": "0.375 in"}, "")
+    s = resolve_spec(args)
+    assert s.size == "#10-32 UNF" and s.depth == pytest.approx(12.7) and s.thread_depth == pytest.approx(9.525)
+    # a value with its own unit is not converted again with units='in'
+    args = validate(schema, {"object": "B", "face": "Face1", "positions": [[0, 0, 0]], "size": "#10-32",
+                             "kind": "tapped", "depth": "12.7 mm", "thread_depth": 0.375, "units": "in"}, "")
+    s = resolve_spec(args)
+    assert s.depth == pytest.approx(12.7) and s.thread_depth == pytest.approx(9.525)
+
+
+def test_inch_clearance_counterbore_and_countersink():
+    s = spec(size="#10-32", head="counterbore", through_all=True)
+    assert (s.fit, s.drill_standard) == ("normal", "ASME B18.2.8 normal")
+    assert s.drill == pytest.approx(0.221 * IN) and s.head_diameter == pytest.approx(0.375 * IN)
+    assert s.head_depth == pytest.approx(0.200 * IN) and s.head_standard == "ASME B18.3 socket head cap screw"
+    assert s.summary()["callout"] == "Ø.221 THRU ⌴ Ø.375 ↧.20"
+    s = spec(size="3/8-16 UNC", fit="close", head="countersink", through_all=True)
+    assert s.drill == pytest.approx(0.391 * IN) and s.countersink_angle == 82
+    assert s.head_diameter == pytest.approx(0.791 * IN) and s.head_standard == "ASME B18.3 flat head socket cap screw"
+    assert s.head_depth == pytest.approx((0.791 - 0.391) * IN / 2 / math.tan(math.radians(41)))
+    # a plain hole in inches
+    s = spec(diameter=0.25, depth=1, units="in")
+    assert s.drill == pytest.approx(6.35) and s.inch and s.summary()["callout"] == "Ø.250 ↧1.00"
+    # metric holes keep their metric callout
+    assert spec(size="M3", head="counterbore", through_all=True).summary()["callout"] == "Ø3.4 THRU ⌴ Ø6.5 ↧3.3"
+    assert spec(size="M5", kind="tapped", depth=10).summary()["callout"] == "M5 ↧10"
+
+
+@pytest.mark.parametrize("args,msg", [
+    (dict(size="1/4-24", depth=5), "1/4 comes with 20 (UNC), 28 (UNF), 32 (UNEF)"),
+    (dict(size="#12-24", through_all=True), "ASME B18.2.8 has no clearance hole for #12-24 UNC"),
+    (dict(size="1/4-20", depth=0.5, units="in", diameter=0.2), "close .266 / normal .281 / loose .297 in"),
+    (dict(size="1/4-20", kind="tapped", depth=0.5, units="in", diameter=0.2), "drilled at .201 in"),
+    (dict(size="1/4-20", kind="tapped", depth=0.5, thread_depth=0.6, units="in"), "cannot be more than the hole"),
+    (dict(size="1/4-20", kind="tapped", through_all=True, thread_depth=0.3), "only applies to blind tapped holes"),
+    (dict(size="1/4-20", depth=12, thread_depth=5), "thread_depth only applies to kind='tapped'"),
+    (dict(size="1/4-20", depth=12, units="ft"), "unknown units"),
+    (dict(size="#12-24", depth=12, head="counterbore", kind="plain", diameter=6), "no standard counterbore for #12"),
+])
+def test_inch_argument_errors(args, msg):
+    with pytest.raises(ToolError) as exc:
+        resolve_spec(args)
+    assert msg in str(exc.value)

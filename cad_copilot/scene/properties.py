@@ -366,6 +366,9 @@ def sketch_rows(sketch: Any) -> List[Dict[str, str]]:
     return rows
 
 
+MESH_CHECK_FACETS = 200000  # the self-intersection test takes about a second at this size
+
+
 def mesh_rows(obj: Any) -> List[Dict[str, str]]:
     m = obj.Mesh
     rows = [_row("Points", str(m.CountPoints)), _row("Facets", str(m.CountFacets))]
@@ -379,6 +382,12 @@ def mesh_rows(obj: Any) -> List[Dict[str, str]]:
         _try(rows, lambda: _row("Volume", volume(abs(m.Volume))))
     if solid is not None:
         rows.append(_row("Closed", _yes(solid)))
+    # defects that matter for printing and for converting the mesh to a solid (methods of FreeCAD's mesh)
+    _try(rows, lambda: _row("Manifold", _yes(not m.hasNonManifolds())))
+    _try(rows, lambda: _row("Normals", "Consistent" if not m.countNonUniformOrientedFacets()
+                            else "%d flipped" % m.countNonUniformOrientedFacets()))
+    if int(m.CountFacets) <= MESH_CHECK_FACETS:
+        _try(rows, lambda: _row("Self-intersections", _yes(m.hasSelfIntersections())))
     return rows
 
 
