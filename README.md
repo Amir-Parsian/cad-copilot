@@ -1,5 +1,22 @@
 # CAD Copilot
 
+[![CI](https://github.com/Amir-Parsian/cad-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Amir-Parsian/cad-copilot/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
+<!-- After the first PyPI release:
+[![PyPI](https://img.shields.io/pypi/v/cad-copilot.svg)](https://pypi.org/project/cad-copilot/)
+-->
+
+**Say what the part should be; the copilot builds it in FreeCAD as real, editable CAD, one undo step at a
+time, with the model of your choice.**
+
+![The CAD Copilot desktop app: the chat that built a mounting plate and its drawing, two edges picked in
+the 3D view with the Fillet and Chamfer commands above them, and their properties in the sidebar](docs/images/hero.png)
+
+<sub>The desktop app with FreeCAD as its engine. The model's side of this conversation is a scripted replay
+([tools/screenshots](tools/screenshots/make_screenshots.py)); the geometry, the drawing and the window are
+real.</sub>
+
 An AI CAD copilot with its own interface and [FreeCAD](https://www.freecad.org) as the engine in the
 background. Describe a part in plain language, and the copilot builds or changes it through FreeCAD
 tools. It sketches, extrudes, pockets, fillets, applies booleans, assigns materials, measures mass and
@@ -201,7 +218,12 @@ Enabled tools**, you can disable tools you don't need.
 
 ## Use it
 
-Create a project, add CAD files if you have some, type a request and press **Enter**. Some examples:
+Create a project, add CAD files if you have some, type a request and press **Enter**:
+
+![A request typed into the chat; the copilot's tool calls stream in and the plate appears in the 3D
+view](docs/images/demo.webp)
+
+Some examples:
 
 - *"Make a 60 × 40 × 20 mm enclosure with 2 mm walls, open at the top, and 3 mm fillets on the outside
   vertical edges."*
@@ -380,6 +402,14 @@ How you work in the app:
    list for download too, including DXF and SVG cutting files ("export the top face as DXF") and
    engineering drawings (PDF, SVG, DXF). SVG files have a preview button.
 
+![Two edges picked in the 3D view and the ribbon's Fillet form for them](docs/images/ribbon.png)
+
+![The Properties panel for a picked face: a cylinder of 40 mm diameter, then the part's size, volume,
+material and mass](docs/images/properties.png)
+
+![The drawing the copilot made and exported in the conversation above: front, top, right and iso views
+with dimensions and hole callouts on an A3 sheet](docs/images/drawing.png)
+
 **Search** with **Ctrl+K** (**⌘K** on a Mac) or the search field at the top of the sidebar. One box
 finds:
 
@@ -397,6 +427,8 @@ Matching ignores case and accents, and finds words by their start, initials (`np
 labels (`pocket sk`: PocketSketch) and typos (`filet`, `chamfre`). Before you type, the list starts with
 what you used recently. If nothing fits, the last entry puts your words in the message box as a request
 to the copilot. ↑ and ↓ choose, Enter runs, Esc closes.
+
+![Search: "countersunk" finds the hole feature](docs/images/search.png)
 
 How it behaves:
 
@@ -479,6 +511,8 @@ proxy in front of it and list the public name with `--allow-host`.
 
 If you would rather work in FreeCAD's own window, CAD Copilot is also a FreeCAD add-on: a chat panel
 docked beside FreeCAD's 3D view that works on your open document and your selection there.
+
+![The CAD Copilot chat panel docked in FreeCAD after building the mounting plate](docs/images/freecad-addon.png)
 
 ### Install, option 1: Addon Manager (custom repository)
 
