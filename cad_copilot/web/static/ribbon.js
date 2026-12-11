@@ -4,7 +4,7 @@
  * chamfer for edges, hole and shell for faces, extrude and pocket for sketches, material, colour, mass
  * and delete for the parts they belong to, measuring, and view commands. Commands that change or
  * measure the model run directly through POST /api/projects/<id>/command (no model or API key needed;
- * each change is one step that Undo turn reverts); "Ask the copilot" puts a request about the
+ * each change is one step that Undo reverts); "Ask the copilot" puts a request about the
  * selection into the message box instead.
  *
  * app.js calls CopilotRibbon.init(host) once and render(items) whenever the selection, the busy state
@@ -470,7 +470,7 @@
 
   async function remove(objs) {
     const list = names(objs.map((o) => o.label));
-    if (!confirm(`Delete ${list} from the model? Undo turn brings ${objs.length === 1 ? "it" : "them"} back.`)) return;
+    if (!confirm(`Delete ${list} from the model? Undo brings ${objs.length === 1 ? "it" : "them"} back.`)) return;
     const args = { objects: objs.map((o) => o.name) };
     st.running = "delete";
     render();

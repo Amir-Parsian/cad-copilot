@@ -291,13 +291,16 @@ def cmd_chat(args) -> int:
                 if cmd in ("/quit", "/exit"):
                     break
                 elif cmd == "/help":
-                    print("/new  /undo  /compact  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
+                    print("/new  /undo  /redo  /compact  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
                 elif cmd == "/new":
                     agent.reset()
                     print("(new conversation)")
                 elif cmd == "/undo":
                     n = agent.ctx.undo_turn()
                     print("(undid %d step(s) of the last turn)" % n)
+                elif cmd == "/redo":
+                    n = agent.ctx.redo_turn()
+                    print("(redid %d step(s))" % n if n else "(nothing to redo)")
                 elif cmd == "/compact":
                     cancel = CancelToken()
                     try:

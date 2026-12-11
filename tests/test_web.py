@@ -619,7 +619,8 @@ def test_undo_reset_and_restart(web):
     pid = new_project(c)
     web.provider.script = [[ToolCall("t1", "add_object", {"name": "rib"})], "done"]
     c.chat(pid, "add a rib")
-    assert c.json("POST", "/api/projects/%s/undo" % pid) == (200, {"undone": 1})
+    status, res = c.json("POST", "/api/projects/%s/undo" % pid)
+    assert status == 200 and res["undone"] == 1
     with open(web.store.model_path(pid)) as fh:
         assert json.load(fh) == []  # saved after the undo
 
@@ -888,7 +889,7 @@ def test_toolbar_commands(web):
     assert status == 200 and res["changed"] is True and res["result"]["created"]["name"] == "Fillet"
     assert model() == ["block.step", "tool:fillet"]
     assert web.backend.threads == {"cad-copilot-freecad"}
-    assert c.json("POST", "/api/projects/%s/undo" % pid) == (200, {"undone": 1})
+    assert c.json("POST", "/api/projects/%s/undo" % pid)[1]["undone"] == 1
     assert model() == ["block.step"] and web.service._runtimes[pid].commands == []
 
     # a failing command reports the tool's message and leaves the model alone
@@ -896,15 +897,17 @@ def test_toolbar_commands(web):
     assert status == 422 and res["error"] == "the radius is too large for these edges"
     assert model() == ["block.step"]
 
-    # a colour has no undo step of its own, but it is saved and the copilot hears of it; "Undo turn" still
-    # reverts the fillet before it
+    # a colour has no FreeCAD undo step of its own, but it is a version like any change: Undo reverts it (the
+    # copilot, which had not heard of it yet, never will) and Redo brings it back (and the copilot hears of it)
     c.json("POST", url, {"tool": "fillet", "args": {"object": "block.step", "radius": 1}})
     status, res = c.json("POST", url, {"tool": "set_appearance", "args": {"objects": ["block.step"], "color": [1, 0, 0]}})
     assert status == 200 and res["changed"] is True
     assert model() == ["block.step (red)", "tool:fillet"]
-    assert c.json("POST", "/api/projects/%s/undo" % pid) == (200, {"undone": 1})
-    assert model() == ["block.step (red)"]
-    assert web.service._runtimes[pid].commands == ['set_appearance(objects=["block.step"], color=[1, 0, 0])']
+    assert c.json("POST", "/api/projects/%s/undo" % pid)[1]["undone"] == 1
+    assert model() == ["block.step", "tool:fillet"]
+    assert web.service._runtimes[pid].commands == ["fillet(object=block.step, radius=1) -> created Fillet"]
+    assert c.json("POST", "/api/projects/%s/redo" % pid)[1]["redone"] == 1
+    assert model() == ["block.step (red)", "tool:fillet"]
 
     # only the ribbon's commands, with valid arguments
     for body in ({"tool": "danger", "args": {"code": "1"}}, {"tool": "run_python", "args": {}}, {"tool": None},
@@ -919,8 +922,10 @@ def test_toolbar_commands(web):
     web.provider.script = ["I see the fillet.", "ok"]
     c.chat(pid, "what changed?")
     context = web.provider.requests[0][0].content[0].text
-    assert ('Changes the user made with the toolbar since your last turn: set_appearance(objects=["block.step"], '
-            'color=[1, 0, 0]); fillet(object=block.step, edges=["Edge1", "Edge3"], radius=2) -> created Fillet') in context
+    assert ('Changes the user made with the toolbar since your last turn: fillet(object=block.step, radius=1) -> '
+            'created Fillet; set_appearance(objects=["block.step"], color=[1, 0, 0]); '
+            'fillet(object=block.step, edges=["Edge1", "Edge3"], radius=2) -> created Fillet') in context
+    assert "version history" not in context  # nothing it has not heard of was undone
     c.chat(pid, "and now?")
     assert COMMANDS_PREFIX not in web.provider.requests[1][-1].content[0].text
 

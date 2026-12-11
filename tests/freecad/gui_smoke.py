@@ -142,6 +142,12 @@ def verify(panel, doc):
         n = panel.agent.ctx.undo_turn()
         doc.recompute()
         check("undo_turn", n == 1 and not doc.getObjectsByLabel("Shaft"), n)
+        n = panel.agent.ctx.redo_turn()
+        doc.recompute()
+        check("redo_turn", n == 1 and bool(doc.getObjectsByLabel("Shaft")), n)
+        n = panel.agent.ctx.undo_turn()
+        doc.recompute()
+        check("undo_turn_again", n == 1 and not doc.getObjectsByLabel("Shaft"), n)
         assembly(panel.agent.ctx, doc)
         drawing_turn(panel, doc)
     except Exception:

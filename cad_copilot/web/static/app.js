@@ -418,6 +418,7 @@
     els.send.disabled = busy;
     els.stop.disabled = !busy;
     els.undo.disabled = busy;
+    if (window.CopilotHistory) window.CopilotHistory.busy(busy);
     renderRibbon();
     if (state.project) {
       const p = state.projects.find((x) => x.id === state.project.id);
@@ -582,6 +583,7 @@
 
   async function undoTurn() {
     if (!state.project || state.busy) return;
+    if (window.CopilotHistory) { window.CopilotHistory.undo(); return; }  // one version back (history.js)
     try {
       const { undone } = await api("POST", projectUrl(state.project.id, "/undo"));
       addEntry({ kind: "notice", text: undone ? `Undid ${undone} change(s).` : "Nothing to undo." });
@@ -885,6 +887,7 @@
     closeStream();
     resetViewer();
     state.project = null;
+    if (window.CopilotHistory) window.CopilotHistory.project(null);
     resetTree();
     els.project.hidden = true;
     els.empty.hidden = false;
@@ -907,6 +910,7 @@
     }
     const switched = !state.project || state.project.id !== pid;
     state.project = p;
+    if (window.CopilotHistory) window.CopilotHistory.project(p);
     if (switched) { resetViewer(true); resetTree(); }
     if (location.hash !== `#/p/${pid}`) history.replaceState(null, "", `#/p/${pid}`);
     els.empty.hidden = true;
@@ -995,7 +999,8 @@
         toast(err.message, "error");
       }
     } else if (action === "reset") {
-      if (!confirm("Start a new conversation? The model and its files stay as they are.")) return;
+      if (!confirm("Start a new conversation? This one is kept: reopen it from ⋯ → Conversations. " +
+        "The model and its files stay as they are.")) return;
       try {
         await api("POST", projectUrl(p.id, "/reset"));
         clearTranscript();
@@ -1003,6 +1008,10 @@
         setStatus("");
         refreshModel("reset");
       } catch (err) { toast(err.message, "error"); }
+    } else if (action === "history" || action === "conversations") {
+      if (!window.CopilotHistory) return;
+      if (action === "history") window.CopilotHistory.openHistory();
+      else window.CopilotHistory.openConversations();
     } else if (action === "delete") {
       if (!confirm(`Delete the project "${p.name}" with its model, files and conversation? This cannot be undone.`)) return;
       try {
@@ -1236,6 +1245,7 @@
   function refreshModel(reason) {
     refreshTree();
     refreshMesh(reason);
+    if (window.CopilotHistory) window.CopilotHistory.changed();  // Undo/Redo and the version history
   }
 
   // ------------------------------------------------------------------
@@ -1746,14 +1756,28 @@
     }
     projectCmd("message", "Write to the copilot", () => els.input.focus(), {
       detail: "Go to the message box", keywords: ["chat", "ask", "message", "prompt", "type", "input", "composer"] });
-    projectCmd("undo", "Undo the copilot’s last turn", undoTurn, {
-      detail: "Every change from its last reply, in one step", keywords: ["undo", "revert", "back", "rollback"],
+    projectCmd("undo", "Undo", undoTurn, {
+      detail: "The last change to the model: the copilot’s last reply, a toolbar command or an added file",
+      keywords: ["undo", "revert", "back", "rollback", "turn"], kbd: MAC ? "⌘Z" : "Ctrl Z",
       disabled: needProject || (state.busy ? "The copilot is working" : "") });
+    if (window.CopilotHistory) {
+      const hist = window.CopilotHistory;
+      projectCmd("redo", "Redo", () => hist.redo(), {
+        detail: "The change Undo took back", keywords: ["redo", "again", "forward"], kbd: MAC ? "⇧⌘Z" : "Ctrl Y",
+        disabled: needProject || (state.busy ? "The copilot is working" : (hist.canRedo() ? "" : "Nothing to redo")) });
+      projectCmd("history", "Version history…", () => hist.openHistory(), {
+        detail: "Every version of the model: restore or download one",
+        keywords: ["history", "versions", "restore", "revert", "snapshot", "earlier", "previous", "backup"] });
+      projectCmd("conversations", "Conversations…", () => hist.openConversations(), {
+        detail: "Reopen, rename or delete earlier conversations of this project",
+        keywords: ["chats", "conversations", "archive", "old", "previous", "reopen", "history"] });
+    }
     projectCmd("stop", "Stop the copilot", stop, {
       detail: "Cancel its reply", keywords: ["cancel", "halt", "abort", "interrupt"],
       disabled: needProject || (state.busy ? "" : "The copilot is not working") });
     projectCmd("reset", "New conversation", () => projectAction("reset"), {
-      detail: "Start the chat over; the model and its files stay", keywords: ["reset", "clear", "chat", "start over", "fresh"] });
+      detail: "Start the chat over (this one is kept); the model and its files stay",
+      keywords: ["reset", "clear", "chat", "start over", "fresh"] });
     projectCmd("compact", "Compact the conversation", () => projectAction("compact"), {
       detail: "Summarize older turns for the model; the conversation here stays complete",
       keywords: ["summarize", "context", "tokens", "shorten", "long"],
@@ -2034,7 +2058,20 @@
     });
   }
 
+  /** Undo, redo, the version history and the conversations (history.js). */
+  function wireHistory() {
+    if (!window.CopilotHistory) return;
+    window.CopilotHistory.init({
+      api, h, toast, undoButton: els.undo,
+      notice: (text) => { addEntry({ kind: "notice", text }); els.transcript.scrollTop = els.transcript.scrollHeight; },
+      modelChanged: () => refreshModel("undo"),
+      reload: () => (state.project ? openProject(state.project.id) : Promise.resolve()),
+      newConversation: () => projectAction("reset"),
+    });
+  }
+
   async function init() {
+    wireHistory();
     wire();
     wireViewer();
     wireTree();

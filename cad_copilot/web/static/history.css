@@ -1,0 +1,44 @@
+/* The version history and conversations panels (history.js). Uses the variables of app.css. */
+dialog.hist-dialog { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: hidden; }
+dialog.hist-dialog[open] { display: flex; flex-direction: column; }
+.hist-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 8px; flex-wrap: wrap; }
+.hist-head h2 { margin-right: 4px; }
+.hist-note { margin: 0; padding: 0 16px 10px; border-bottom: 1px solid var(--border); }
+.hist-list { list-style: none; margin: 0; padding: 6px 8px 10px; overflow: auto; min-height: 120px; }
+.hist-empty { padding: 16px 8px; }
+.hist-item, .conv-item {
+  display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: 8px; border: 1px solid transparent;
+}
+.hist-item + .hist-item, .conv-item + .conv-item { margin-top: 2px; }
+.hist-item:hover, .conv-item:hover { background: var(--sunken); }
+.hist-item.current, .conv-item.current { border-color: var(--accent); background: var(--accent-soft); }
+.hist-item.off-line:not(.current) .hist-thumb { opacity: 0.55; }
+.hist-thumb {
+  flex: none; width: 96px; height: 72px; border-radius: 6px; border: 1px solid var(--border); background: var(--sunken);
+  object-fit: cover;
+}
+.hist-nothumb { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 22px; }
+.hist-text { flex: 1; min-width: 0; }
+.hist-title, .conv-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+.hist-actions a.btn { color: inherit; }
+.hist-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.hist-badges { display: inline-flex; gap: 4px; }
+.hist-badge {
+  display: inline-block; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px;
+  background: var(--sunken); color: var(--muted); white-space: nowrap;
+}
+.hist-badge.current { background: var(--accent); color: var(--accent-text); }
+.hist-badge.undone { background: rgba(183, 121, 31, 0.16); color: var(--warn); }
+.hist-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+.btn.hist-small { padding: 3px 10px; font-size: 12px; }
+.conv-rename {
+  width: 100%; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--accent); background: var(--bg); font-weight: 600;
+}
+@media (max-width: 560px) {
+  .hist-item, .conv-item { flex-wrap: wrap; }
+  .hist-actions { width: 100%; justify-content: flex-end; }
+}
+/* Undo and Redo next to the message box: arrows, so the row keeps room for Stop and Send */
+.btn.hist-arrow { min-width: 36px; padding: 4px 8px; font-size: 17px; line-height: 1.2; }
+.composer-row { flex-wrap: wrap; }

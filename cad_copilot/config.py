@@ -144,6 +144,10 @@ class Settings:
     mcp_on_start: bool = False
     mcp_port: int = 8766
     mcp_allow_python: bool = False
+    # Version history of each web/desktop project's model (undo, redo, restore): the oldest versions are
+    # pruned past this many versions or this total size of the saved models (identical models are stored once).
+    history_max_versions: int = 100
+    history_max_mb: int = 1024
 
     # ------------------------------------------------------------------
     def active(self) -> Optional[Profile]:
