@@ -47,11 +47,15 @@ too (against DNS rebinding) when the server listens on a loopback address.
 With a session token (``serve`` always makes one, the desktop app too), every
 request must carry the token in a cookie. ``GET /login?token=...`` sets the
 cookie; the app opens that address through a private file, so the token never
-shows in a process list.
+shows in a process list. Browsers that cannot read that file (the snap and
+Flatpak browsers of Linux distributions cannot read hidden folders) are given
+``GET /login?ticket=...`` instead: a code made from the token that works once
+and only for a few minutes (:func:`login_ticket`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import html
 import json
@@ -128,6 +132,21 @@ _CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self'; scrip
         "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 
 
+TICKET_SECONDS = 180
+
+
+def _ticket_mac(token: str, body: str) -> str:
+    return hmac.new(token.encode(), ("cad-copilot login ticket " + body).encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def login_ticket(token: str, now: Optional[float] = None) -> str:
+    """A sign-in code for ``/login?ticket=``: it works once, for TICKET_SECONDS, and only for the
+    engine with this session token. Unlike the token it can go on a command line (a browser's), where
+    other users of the computer may see it: by then it has been used, or soon expires."""
+    body = "%d.%s" % (int((time.time() if now is None else now) + TICKET_SECONDS), secrets.token_urlsafe(12))
+    return body + "." + _ticket_mac(token, body)
+
+
 class HttpError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
@@ -153,6 +172,7 @@ class WebApp:
         self._bye_at: Optional[float] = None
         self._last_closed = 0.0
         self._pages_lock = threading.Lock()
+        self._used_tickets: Dict[str, int] = {}  # login tickets already used -> when they expire
 
     def page_opened(self) -> None:
         with self._pages_lock:
@@ -185,6 +205,29 @@ class WebApp:
             if name == self.cookie_name and hmac.compare_digest(value.encode(), self.token.encode()):
                 return True
         return False
+
+    def redeem_ticket(self, ticket: str, now: Optional[float] = None) -> bool:
+        """True, once, for a fresh :func:`login_ticket` made with this app's token."""
+        if self.token is None:
+            return False
+        parts = (ticket or "").split(".")
+        if len(parts) != 3 or not parts[0].isdigit():
+            return False
+        body = parts[0] + "." + parts[1]
+        if not hmac.compare_digest(parts[2].encode(), _ticket_mac(self.token, body).encode()):
+            return False
+        now = time.time() if now is None else now
+        expires = int(parts[0])
+        if not now <= expires <= now + TICKET_SECONDS + 1:
+            return False
+        with self._pages_lock:
+            used = self._used_tickets
+            for old in [k for k, v in used.items() if v < now]:
+                del used[old]
+            if parts[1] in used:
+                return False
+            used[parts[1]] = expires
+        return True
 
     def host_allowed(self, host_header: Optional[str]) -> bool:
         if self.allowed_hosts is None:
@@ -375,8 +418,15 @@ class Handler(BaseHTTPRequestHandler):
         if app.token is None:
             self._headers(303, _CONTENT_TYPES[".html"], 0, {"Location": "/", "Cache-Control": "no-store"})
             return
-        given = self.query.get("token") or ""
-        if not hmac.compare_digest(given.encode(), app.token.encode()):
+        if "ticket" in self.query:
+            valid = app.redeem_ticket(self.query["ticket"])
+        else:
+            valid = hmac.compare_digest((self.query.get("token") or "").encode(), app.token.encode())
+        if not valid and app.signed_in(self.headers.get("Cookie")):
+            # e.g. the sign-in page reloaded after its ticket was used: this browser is signed in already
+            self._headers(303, _CONTENT_TYPES[".html"], 0, {"Location": "/", "Cache-Control": "no-store"})
+            return
+        if not valid:
             return self._page(403, "This link has expired", "It belongs to an earlier CAD Copilot session. "
                               "Start CAD Copilot again to open the app.")
         # SameSite=Strict: the cookie is not sent on the navigation that brought the browser here (from a

@@ -487,10 +487,12 @@ def test_tool_paths_stay_in_project_folder(tmp_path):
     for bad in ("../x.step", "/etc/passwd", "~/x.step", "sub/../../x.step", ".", ""):
         with pytest.raises(ToolError):
             resolve_path(ctx, bad)
-    if hasattr(os, "symlink"):
+    try:
         os.symlink(str(tmp_path), str(root / "escape"))
-        with pytest.raises(ToolError):
-            resolve_path(ctx, "escape/x.step")
+    except (AttributeError, NotImplementedError, OSError):  # Windows without the right to make links
+        return
+    with pytest.raises(ToolError):
+        resolve_path(ctx, "escape/x.step")
 
 
 # ----------------------------------------------------------------------

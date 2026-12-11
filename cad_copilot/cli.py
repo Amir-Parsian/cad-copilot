@@ -26,6 +26,10 @@ So does the MCP server, which MCP clients (Claude Desktop, Claude Code, ...) sta
     CAD_COPILOT_ARGS='mcp --root ~/cad' freecadcmd -c "import cad_copilot.cli as c; c.main()"
     FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot mcp --root ~/cad
 
+``CAD_COPILOT_ARGS`` is split like a command line of the system it runs on (see
+:func:`split_command_line`): shell quoting on Linux and macOS, Windows rules on Windows,
+where backslashes in paths stay as they are (``mcp --root "C:\\Users\\me\\My CAD"``).
+
 Commands that do not touch FreeCAD (profiles, tools, models, config-path)
 work in any Python 3.8+.
 """
@@ -544,10 +548,78 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def split_command_line(text: str, windows: Optional[bool] = None) -> List[str]:
+    """Split ``text`` (e.g. ``$CAD_COPILOT_ARGS``) into arguments the way this system's programs do.
+
+    On Linux and macOS that is shell quoting (:func:`shlex.split`). On Windows it is the rule of
+    the C runtime and ``CommandLineToArgvW``, the inverse of :func:`subprocess.list2cmdline`:
+    backslashes are literal unless they come before a double quote, so ``C:\\Users\\me\\cad``
+    stays intact; arguments with spaces go in double quotes; single quotes are ordinary characters.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows:
+        return shlex.split(text)
+    args: List[str] = []
+    buf: List[str] = []
+    in_arg = in_quotes = False
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            j = i
+            while j < n and text[j] == "\\":
+                j += 1
+            count = j - i
+            if j < n and text[j] == '"':
+                # 2n backslashes and a quote: n backslashes, and the quote opens or closes;
+                # 2n+1 backslashes and a quote: n backslashes and a literal quote
+                buf.append("\\" * (count // 2))
+                if count % 2:
+                    buf.append('"')
+                    j += 1
+            else:
+                buf.append("\\" * count)
+            in_arg = True
+            i = j
+        elif c == '"':
+            in_arg = True
+            if in_quotes and text[i + 1:i + 2] == '"':  # "" inside quotes: a literal quote
+                buf.append('"')
+                i += 2
+                continue
+            in_quotes = not in_quotes
+            i += 1
+        elif c in " \t\r\n" and not in_quotes:
+            if in_arg:
+                args.append("".join(buf))
+                buf, in_arg = [], False
+            i += 1
+        else:
+            buf.append(c)
+            in_arg = True
+            i += 1
+    if in_arg:
+        args.append("".join(buf))
+    return args
+
+
+def join_command_line(args: List[str], windows: Optional[bool] = None) -> str:
+    """The inverse of :func:`split_command_line`: one string that splits back into ``args``.
+    :func:`shlex.quote` on Linux and macOS, :func:`subprocess.list2cmdline` on Windows."""
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        import subprocess
+
+        return subprocess.list2cmdline([str(a) for a in args])
+    return " ".join(shlex.quote(str(a)) for a in args)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     if argv is None:
         env = os.environ.get("CAD_COPILOT_ARGS")
-        argv = shlex.split(env) if env else sys.argv[1:]
+        argv = split_command_line(env) if env else sys.argv[1:]
     parser = build_parser()
     args = parser.parse_args(_default_to_app(list(argv)))
     return int(args.func(args) or 0)

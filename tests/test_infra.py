@@ -312,7 +312,7 @@ def test_format_tool_text():
 
 
 def test_cli_lists(capsys, tmp_path, monkeypatch):
-    from cad_copilot.cli import main
+    from cad_copilot.cli import join_command_line, main
 
     cfg = str(tmp_path / "c.json")
     assert main(["--config", cfg, "profiles"]) == 0
@@ -320,7 +320,7 @@ def test_cli_lists(capsys, tmp_path, monkeypatch):
     assert "Anthropic" in out and "claude-opus-5-5" in out
     assert main(["tools"]) == 0
     assert "create_sketch" in capsys.readouterr().out
-    monkeypatch.setenv("CAD_COPILOT_ARGS", "--config %s config-path" % cfg)
+    monkeypatch.setenv("CAD_COPILOT_ARGS", join_command_line(["--config", cfg, "config-path"]))
     assert main() == 0
     assert capsys.readouterr().out.strip() == cfg
 
