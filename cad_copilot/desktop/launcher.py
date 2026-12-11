@@ -5,11 +5,14 @@ Everything a running app needs besides the projects lives in ``<projects folder>
     instance.json     the running app (process id, port, session token), so a second start opens a
                       window on it instead of a second engine on the same projects
     open.html         the page a browser is sent to first; it signs the browser in and moves on
-    freecad.json      the FreeCAD that worked last time, tried first next time
     engine.log        what the engine printed
     window/           the app window's browser profile
 
 The folder is private to the user (mode 0700): ``instance.json`` and ``open.html`` hold the session token.
+
+The FreeCAD that worked last time, tried first next time, is remembered in the user's own cache folder
+(:func:`engine_memory`), never in the projects folder: a projects folder can be shared or downloaded, and
+must not be able to choose the program the app runs.
 """
 
 from __future__ import annotations
@@ -65,7 +68,6 @@ class AppFolder:
             pass
         self.instance = os.path.join(self.root, "instance.json")
         self.page = os.path.join(self.root, "open.html")
-        self.remembered = os.path.join(self.root, "freecad.json")
         self.log = os.path.join(self.root, "engine.log")
         self.profile = os.path.join(self.root, "window")
         self.problem = os.path.join(self.root, "problem.html")
@@ -99,6 +101,21 @@ class AppFolder:
                     fh.write(tail)
         except OSError:
             pass
+
+
+def engine_memory() -> str:
+    """The file that remembers the FreeCAD that worked last time: ``$CAD_COPILOT_CACHE/freecad.json``, else
+    in the user's cache folder (``$XDG_CACHE_HOME`` or ``~/.cache``; ``%LOCALAPPDATA%`` on Windows)."""
+    base = os.environ.get("CAD_COPILOT_CACHE")
+    if not base:
+        home = os.path.expanduser("~")
+        if os.name == "nt":
+            base = os.path.join(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or home,
+                                "cad-copilot", "cache")
+        else:
+            xdg = os.environ.get("XDG_CACHE_HOME") or ""
+            base = os.path.join(xdg if os.path.isabs(xdg) else os.path.join(home, ".cache"), "cad-copilot")
+    return os.path.join(os.path.abspath(os.path.expanduser(base)), "freecad.json")
 
 
 def login_url(port: int, token: str) -> str:
@@ -208,7 +225,11 @@ def run(args: argparse.Namespace) -> int:
         say("CAD Copilot is already running on these projects; opening a window on it.")
         return _open_only(args.window, folder, running["port"], running["token"])
 
-    engines = freecad.candidates(args.freecad, Engine.from_json(folder.read_json(folder.remembered)))
+    memory = engine_memory()
+    if freecad._inside(memory, data):  # the projects folder must not choose the program that runs
+        memory = ""
+    remembered = Engine.from_json(folder.read_json(memory)) if memory else None
+    engines = freecad.candidates(args.freecad, remembered, exclude=[data])
     if not engines:
         problem(folder, "FreeCAD was not found", freecad.not_found_message(args.freecad), show_pages)
         return 2
@@ -233,7 +254,12 @@ def run(args: argparse.Namespace) -> int:
                 show_pages)
         return 2
 
-    folder.write(folder.remembered, json.dumps(proc.engine.to_json()))
+    if memory:
+        try:
+            os.makedirs(os.path.dirname(memory), mode=0o700, exist_ok=True)
+            folder.write(memory, json.dumps(proc.engine.to_json()))
+        except OSError:
+            pass
     folder.write(folder.instance, json.dumps({"pid": os.getpid(), "port": port, "token": token}))
     folder.write(folder.page, open_page(login_url(port, token)))
     say("Engine: %s" % describe(proc.engine, proc.info))

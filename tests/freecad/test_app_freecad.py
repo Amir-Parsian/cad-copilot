@@ -16,7 +16,7 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def launcher(tmp_path, *more):
-    env = dict(os.environ, PYTHONPATH=ROOT, PYTHONUNBUFFERED="1")
+    env = dict(os.environ, PYTHONPATH=ROOT, PYTHONUNBUFFERED="1", CAD_COPILOT_CACHE=str(tmp_path / "cache"))
     for name in ("CAD_COPILOT_ARGS", "CAD_COPILOT_CONFIG", "CAD_COPILOT_DATA"):
         env.pop(name, None)
     argv = [sys.executable, "-m", "cad_copilot", "--config", str(tmp_path / "config.json"),
@@ -92,5 +92,6 @@ def test_app_runs_freecad_in_the_background(tmp_path, App):
             proc.wait()
     folder = tmp_path / "projects" / ".app"
     assert not (folder / "instance.json").exists() and not (folder / "open.html").exists()
-    assert (folder / "freecad.json").exists()  # the FreeCAD that worked is tried first next time
+    assert (tmp_path / "cache" / "freecad.json").exists()  # the FreeCAD that worked is tried first next time
+    assert not (folder / "freecad.json").exists()  # remembered in the user's cache, not in the projects folder
     assert (tmp_path / "projects" / project["id"]).is_dir()

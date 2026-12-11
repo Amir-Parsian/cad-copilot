@@ -275,7 +275,11 @@ is the same page the web app serves, so there is one UI to maintain.
   the engine that worked last time, programs on `PATH`, an importable FreeCAD or `$FREECAD_LIB`, and
   the usual installation places per platform. `--freecad` or `$CAD_COPILOT_FREECAD` narrow the search
   to one path. The launcher starts the candidates in turn and keeps the first whose server answers;
-  that one is remembered in `<projects>/.app/freecad.json`.
+  that one is remembered in the user's cache folder (`~/.cache/cad-copilot/freecad.json`,
+  `%LOCALAPPDATA%\cad-copilot\cache` on Windows, or `$CAD_COPILOT_CACHE`), never in the projects folder:
+  a shared or downloaded projects folder must not choose the program that runs. Only absolute paths to
+  existing programs are run; the `PATH` search skips relative entries and the projects folder, and the
+  engine runs with its own program folder, not the projects folder, as its current folder.
 - **Starting it** (`desktop/engine.py`). FreeCAD runs `engine_boot.py`, which gets everything through
   the environment (`CAD_COPILOT_ROOT`, `CAD_COPILOT_ENGINE_ARGS`, `CAD_COPILOT_TOKEN`), calls
   `cli.main` and then leaves with `os._exit`, because `freecadcmd` would otherwise drop to its
