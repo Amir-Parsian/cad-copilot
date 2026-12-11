@@ -48,7 +48,7 @@ WEB_DISABLED_TOOLS = ("manage_document",)
 # Tools the page's command ribbon runs directly for the selection, without the copilot (run_command).
 # Nothing here writes files or runs code.
 COMMAND_TOOLS = ("fillet", "chamfer", "shell", "hole", "extrude", "pocket", "measure", "mass_properties",
-                 "set_material", "set_appearance", "delete_objects")
+                 "set_material", "set_appearance", "delete_objects", "check_printability", "check_manufacturability")
 # toolbar commands that change the model outside an undo step (a colour is kept on the object)
 NO_UNDO_COMMANDS = ("set_appearance",)
 COMMANDS_PREFIX = "Changes the user made with the toolbar since your last turn: "

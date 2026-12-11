@@ -237,3 +237,39 @@ def countersink(size: str) -> Optional[Tuple[float, float]]:
 def thread_designation(size: str) -> str:
     """ISO designation of an internal coarse thread, e.g. 'M5-6H' (the coarse pitch is not written)."""
     return "%s-%s" % (normalize_size(size), INTERNAL_THREAD_CLASS)
+
+
+# Stock twist drills (the metric jobber series of DIN 338 / ISO 235 as commonly stocked): 0.1 mm steps
+# from 0.5 to 13 mm, 0.5 mm steps to 20 mm. Larger holes are usually bored or helically milled, so no
+# size is "non-standard" above MAX_DRILL.
+MAX_DRILL = 20.0
+STOCK_DRILLS: List[float] = [round(0.5 + 0.1 * i, 1) for i in range(126)] + [13.5 + 0.5 * i for i in range(14)]
+
+
+def standard_hole(diameter: float, tol: float = 0.005) -> Optional[str]:
+    """What a hole diameter is in the tables: 'M5 tap drill', 'M5 clearance (normal)', 'M5 counterbore',
+    '5.5 mm drill', or None if it matches nothing (within ``tol`` mm)."""
+    d = float(diameter)
+    for size in SIZES:
+        if abs(TAP_DRILL[size] - d) <= tol:
+            return "%s tap drill" % size
+    for size in SIZES:
+        for fit, value in zip(FITS, CLEARANCE[size]):
+            if abs(value - d) <= tol:
+                return "%s clearance (%s)" % (size, fit)
+    for size, (cb, _depth) in COUNTERBORE.items():
+        if abs(cb - d) <= tol:
+            return "%s counterbore" % size
+    for x in STOCK_DRILLS:
+        if abs(x - d) <= tol:
+            return "%s mm drill" % _format_number(x)
+    return None
+
+
+def nearest_drills(diameter: float) -> List[float]:
+    """The standard sizes just below and just above ``diameter`` (stock drills and tap drills)."""
+    d = float(diameter)
+    sizes = sorted(set(STOCK_DRILLS) | set(TAP_DRILL.values()))
+    below = [x for x in sizes if x < d]
+    above = [x for x in sizes if x > d]
+    return ([below[-1]] if below else []) + ([above[0]] if above else [])

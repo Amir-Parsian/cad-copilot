@@ -28,6 +28,7 @@
     hover: [0.96, 0.85, 0.18], // FreeCAD's pre-selection yellow
     selected: [0.16, 0.72, 0.24], // and its selection green
     changed: [0.18, 0.44, 0.87],
+    marked: [0.95, 0.33, 0.15], // faces and edges a manufacturability check points at (setMarks)
     light: { top: [0.87, 0.9, 0.94], bottom: [0.97, 0.98, 0.99] },
     dark: { top: [0.1, 0.11, 0.14], bottom: [0.2, 0.22, 0.27] },
   };
@@ -153,6 +154,7 @@
       this.picks = []; // [object name, element or null] in the order they were picked (see current())
       this.hover = 0;
       this.hoverName = null; // an object highlighted from outside the view (the design tree)
+      this.marks = new Map(); // object name -> Set of faces / edges shown in COLORS.marked (none: the whole object)
       this.flash = new Map(); // object name -> start time
       this.camera = null;
       this.anim = null;
@@ -381,6 +383,7 @@
       this.picks = [];
       this.hidden.clear();
       this.flash.clear();
+      this.marks.clear();
       this.hoverName = null;
       this.note.hidden = true;
       this.label.hidden = true;
@@ -455,12 +458,13 @@
       return cam;
     }
 
-    /** Zoom to the selected objects, faces and edges that are shown. False when none of them is. */
-    fitSelection() {
+    /** Zoom to the selected objects, faces and edges that are shown (or to ``items``, a Map like
+     *  ``selected``, seen from ``direction``). False when none of them is. */
+    fitSelection(items, direction) {
       if (!this.camera) return false;
       const byName = new Map(this.objects.map((o) => [o.name, o]));
       const parts = [];
-      for (const [name, s] of this.selected) {
+      for (const [name, s] of items || this.selected) {
         const o = byName.get(name);
         if (!o || this.hidden.has(name)) continue;
         if (!s.elements.size) { parts.push([o.positions, 0, o.positions.length / 3], [o.edgePositions, 0, o.edgePositions.length / 3]); continue; }
@@ -473,7 +477,7 @@
           }
         }
       }
-      const cam = this.fitted(this.camera.direction, basis(this.camera)[1], null, (fn) => {
+      const cam = this.fitted(direction || this.camera.direction, basis(this.camera)[1], null, (fn) => {
         for (const [pts, from, to] of parts) for (let v = from; v < to; v++) fn(pts, v * 3);
       });
       if (!cam) return false;
@@ -666,6 +670,14 @@
               if (f >= 0 && f < o.faces) this.drawSurface(o, o.faceTris[f], o.faceTris[f + 1], COLORS.selected, 0.6);
             }
           }
+          const mark = this.marks.get(o.name);
+          if (mark) {
+            if (!mark.size) this.drawSurface(o, 0, o.triCount, COLORS.marked, 0.5);
+            for (const el of mark) {
+              const f = el.startsWith("Face") ? Number(el.slice(4)) - 1 : -1;
+              if (f >= 0 && f < o.faces) this.drawSurface(o, o.faceTris[f], o.faceTris[f + 1], COLORS.marked, 0.7);
+            }
+          }
           if (hit && hit.obj === o && hit.kind !== "edge") {
             if (hit.kind === "face") this.drawSurface(o, o.faceTris[hit.index], o.faceTris[hit.index + 1], COLORS.hover, 0.45);
             else this.drawSurface(o, 0, o.triCount, COLORS.hover, 0.35);
@@ -678,7 +690,7 @@
       gl.disable(gl.POLYGON_OFFSET_FILL);
 
       // edges
-      if (this.showEdges || this.selected.size || (hit && hit.kind === "edge")) {
+      if (this.showEdges || this.selected.size || this.marks.size || (hit && hit.kind === "edge")) {
         gl.useProgram(P.line.p);
         gl.uniformMatrix4fv(P.line.u.u_mvp, false, m.mvp);
         gl.uniform1f(P.line.u.u_opacity, 1);
@@ -704,6 +716,12 @@
             if (!el.startsWith("Edge")) continue;
             const e = Number(el.slice(4)) - 1;
             if (e >= 0 && e < o.edges) thick(o, e, COLORS.selected);
+          }
+        }
+        for (const o of visible) {
+          for (const el of this.marks.get(o.name) || []) {
+            const e = el.startsWith("Edge") ? Number(el.slice(4)) - 1 : -1;
+            if (e >= 0 && e < o.edges) thick(o, e, COLORS.marked);
           }
         }
         if (hit && hit.kind === "edge" && !this.hidden.has(hit.obj.name)) thick(hit.obj, hit.index, COLORS.hover);
@@ -983,6 +1001,34 @@
       if (this.isSelected(name, null)) this.picked(name, null);
       this.emitSelection();
       this.render();
+    }
+
+    /** Show faces and edges in a warning colour without selecting them, e.g. the faces of a
+     *  manufacturability issue: {object name: ["Face3", "Edge7"]} ([]: the whole object); null clears. */
+    setMarks(marks) {
+      this.marks = new Map(Object.entries(marks || {}).map(([name, els]) => [name, new Set(els)]));
+      this.render();
+    }
+
+    /** Zoom to the marked faces and edges (see setMarks), turning the view towards faces that look away. */
+    fitMarks() {
+      let direction = null;
+      if (this.camera) {
+        let n = [0, 0, 0];
+        for (const [name, els] of this.marks) {
+          for (const el of els) {
+            const f = el.startsWith("Face") ? this.faceInfo(name, el) : null;
+            if (f) n = add(n, scale(f.normal, f.area));
+          }
+        }
+        const d = this.camera.direction;
+        if (len(n) > 1e-9 && dot(norm(n), d) < 0.3) {
+          n = norm(n);
+          const side = sub(d, scale(n, dot(d, n)));
+          direction = norm(add(scale(n, 1.5), len(side) > 1e-6 ? norm(side) : [0.7, -0.7, 0]));
+        }
+      }
+      return this.fitSelection(new Map([...this.marks].map(([name, els]) => [name, { elements: els }])), direction);
     }
 
     /** Highlight an object as if the pointer were over it (null: none). */

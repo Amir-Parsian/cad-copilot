@@ -33,6 +33,8 @@
     showall: '<path d="M1.5 8S3.9 3.6 8 3.6 14.5 8 14.5 8 12.1 12.4 8 12.4 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>',
     ask: '<path d="M2 3.6c0-.9.7-1.6 1.6-1.6h8.8c.9 0 1.6.7 1.6 1.6v5.8c0 .9-.7 1.6-1.6 1.6H7.2L4.2 14v-3h-.6c-.9 0-1.6-.7-1.6-1.6z"/><path d="M5.4 6.5h5.2"/>',
     selection: '<path d="M3 2.2l9.6 5.2-4.1 1.1 2.6 4.6-1.6.9-2.6-4.6L3.6 12.4z"/>',
+    print: '<path d="M2.5 14h11M3.5 11.5h9M5 9h6"/><path d="M6.3 1.8h3.4v2.8L8 6.4 6.3 4.6z"/>',
+    mill: '<path d="M5.8 1.6h4.4v3.6H5.8z"/><path d="M6.4 5.2v6.6L8 14.4l1.6-2.6V5.2"/><path d="M6.4 7.4l3.2 1.6M6.4 10l3.2 1.6"/>',
   };
   const COLOURS = [
     ["Red", [0.84, 0.24, 0.22]], ["Orange", [0.93, 0.55, 0.18]], ["Yellow", [0.95, 0.8, 0.25]],
@@ -278,6 +280,7 @@
         title: a.refs.length === 2 ? "Distance and angle between the two selected things"
           : "Size, length, area or volume of the selection",
         result: () => (a.refs.length === 2 ? { a: a.refs[0], b: a.refs[1] } : { a: a.refs[0] }) },
+      ...checkCommands(a),
     ] });
 
     const v = host.viewer();
@@ -308,6 +311,55 @@
         title: "Ask the copilot to do something with the selection (it is sent with your message)" },
     ] });
     return out;
+  }
+
+  /** Design-for-manufacturing checks of the selected part; the results open in dfm.js's panel. */
+  function checkCommands(a) {
+    const part = a.one ? a.objects[0] : null;
+    const one = !part ? "Select one part to check" : null;
+    const label = part ? part.label : "";
+    const show = (res) => {
+      if (window.CopilotDFM) {
+        window.CopilotDFM.show(res.result, { viewer: host.viewer, h, ask: host.ask, toast: host.toast,
+          projectId: host.projectId });
+      }
+      else host.toast(res.result.summary, res.result.verdict === "pass" ? "ok" : "info", 9000);
+    };
+    const pr = st.remembered.printability || {};
+    const mc = st.remembered.machinability || {};
+    const axes = ["-Z", "+X", "-X", "+Y", "-Y"];
+    return [
+      { id: "printability", tool: "check_printability", label: "Printability", icon: "print",
+        why: one || (part.solid || part.mesh ? null : "Only solids and meshes can be printed"),
+        title: `Check ${label || "the part"} for 3D printing: overhangs, thin walls, small holes, build volume, orientation`,
+        form: { title: "Check printability", subtitle: label, submit: "Check", fields: [
+          { name: "process", label: "Process", type: "select", value: pr.process || "FDM",
+            options: [["FDM", "FDM (filament)"], ["SLA", "SLA (resin)"]] },
+          { name: "direction", label: "Up", type: "select", value: pr.direction || "+Z",
+            options: [["+Z", "+Z, as modelled"], ["auto", "Best orientation found"], ...axes] },
+          { name: "nozzle", label: "Nozzle", type: "number", unit: "mm", value: pr.nozzle ?? 0.4, positive: true,
+            when: (v) => v.process === "FDM" }],
+        note: "Heuristic checks; your slicer has the final word.",
+        args: (v) => Object.assign({ object: a.one.object, process: v.process, build_direction: v.direction },
+          v.process === "FDM" ? { nozzle_diameter: v.nozzle } : {}),
+        done: show } },
+      { id: "machinability", tool: "check_manufacturability", label: "Machinability", icon: "mill",
+        why: one || (part.solid ? null : "Only solids can be checked for machining"),
+        title: `Check ${label || "the part"} for CNC milling, sheet metal or injection moulding`,
+        form: { title: "Check machinability", subtitle: label, submit: "Check", fields: [
+          { name: "process", label: "Process", type: "select", value: mc.process || "cnc_milling",
+            options: [["cnc_milling", "CNC milling, 3-axis"], ["sheet_metal", "Sheet metal"],
+              ["injection_molding", "Injection moulding"]] },
+          { name: "tool", label: "Tool ⌀", type: "number", unit: "mm", value: mc.tool ?? 6, positive: true,
+            when: (v) => v.process === "cnc_milling" },
+          { name: "pull", label: "Pull", type: "select", value: mc.pull || "+Z", options: ["+Z", ...axes],
+            when: (v) => v.process === "injection_molding" }],
+        note: "Heuristic checks on the geometry, not a CAM simulation.",
+        args: (v) => Object.assign({ object: a.one.object, process: v.process },
+          v.process === "cnc_milling" ? { tool_diameter: v.tool } : {},
+          v.process === "injection_molding" ? { pull_direction: v.pull } : {}),
+        done: show } },
+    ];
   }
 
   /** Requests about the selection, for the "Ask copilot" menu; they fill the message box. */
@@ -502,7 +554,7 @@
     // the command for the selection as it is now: picking more edges while the form is open counts
     const current = () => (st.open && st.open.el === el ? st.open.cmd : cmd);
     const error = h("p", { class: "error small rp-error", role: "alert", hidden: true });
-    const apply = h("button", { type: "submit", class: "btn primary", text: "Apply" });
+    const apply = h("button", { type: "submit", class: "btn primary", text: form.submit || "Apply" });
     const body = h("form", { class: "rp-form", novalidate: true });
     const showWhen = () => {
       const v = readValues(cmd, el);
@@ -549,7 +601,7 @@
       } finally {
         st.running = null;
         apply.disabled = false;
-        apply.textContent = "Apply";
+        apply.textContent = form.submit || "Apply";
         render();
       }
     };
@@ -677,6 +729,7 @@
   // ------------------------------------------------------------------ drawing
   function render(items) {
     if (!host) return;
+    if (window.CopilotDFM) window.CopilotDFM.refresh(); // its results may be about a part that changed
     if (items) st.items = items;
     const key = JSON.stringify(st.items.map((it) => [it.object, it.elements]));
     const changed = key !== st.key;
