@@ -1,8 +1,8 @@
 """Benchmark tasks: one JSON file per task.
 
-A suite is a folder laid out like ``bench/``::
+A suite is a folder laid out like the built-in one, ``cad_copilot/bench/suite/``::
 
-    bench/
+    suite/
       tasks/<id>.json        the tasks
       fixtures/              start models for edit tasks (STEP, IGES, BREP, STL, FCStd)
       solutions/<id>.py      reference solution per task (plain FreeCAD Python)
@@ -103,11 +103,12 @@ class Suite:
         return out
 
 
+SUITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "suite")
+
+
 def default_tasks_dir() -> str:
-    """``bench/tasks`` next to the package (a git checkout), else in the current folder."""
-    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    candidate = os.path.join(here, "bench", "tasks")
-    return candidate if os.path.isdir(candidate) else os.path.join("bench", "tasks")
+    """The built-in tasks, shipped inside the package (``cad_copilot/bench/suite/tasks``)."""
+    return os.path.join(SUITE_DIR, "tasks")
 
 
 def python_check_names(path: str) -> Optional[List[str]]:

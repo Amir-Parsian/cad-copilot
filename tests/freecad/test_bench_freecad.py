@@ -8,10 +8,10 @@ import pytest
 
 from cad_copilot.bench.checks import evaluate
 from cad_copilot.bench.runner import BenchOptions, FreeCADBackend, ProfileRef, run_bench
-from cad_copilot.bench.tasks import load_suite
+from cad_copilot.bench.tasks import default_tasks_dir, load_suite
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-TASKS = os.path.join(ROOT, "bench", "tasks")
+TASKS = default_tasks_dir()
 CASSETTES = os.path.join(ROOT, "bench", "cassettes")
 
 
