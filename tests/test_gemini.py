@@ -1,3 +1,5 @@
+import pytest
+
 from cad_copilot.llm import ChatRequest, Message, ProviderConfig, ToolSpec, create_provider
 from cad_copilot.llm.gemini import to_gemini_schema
 from cad_copilot.llm.types import ImageBlock, TextBlock, ToolResult
@@ -141,3 +143,68 @@ def test_compacted_conversation_requests_are_well_formed(scripted_http, long_con
     assert fake.summaries >= 2 and not agent.checkpoint.empty
     assert max(r["tokens"] for r in http.requests) <= 24000
     assert len(agent.messages) == 120
+
+
+# -- refusals, empty replies and interrupted streams ---------------------------------------------
+
+
+def plain_agent(p):
+    from cad_copilot.agent import Agent, AgentSettings
+    from cad_copilot.tools import ToolContext, ToolRegistry
+
+    return Agent(p, ToolRegistry(), ToolContext(), "sys", AgentSettings(provider_retries=0))
+
+
+def check_alternation(body):
+    contents = body["contents"]
+    assert [c["role"] for c in contents] == ["user", "model"] * (len(contents) // 2) + ["user"]
+    for c in contents:
+        assert c["parts"] and all(p for p in c["parts"]), c
+        assert c["role"] != "model" or any((p.get("text") or "").strip() or p.get("functionCall") for p in c["parts"])
+
+
+BLANK_REPLIES = {
+    "safety": [cand([], finish="SAFETY")],
+    "recitation": [cand([{"text": ""}], finish="RECITATION")],
+    "blocked_prompt": [{"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}, "modelVersion": "gemini-test"}],
+    "empty": [cand([], finish="STOP")],
+}
+
+
+@pytest.mark.parametrize("case", sorted(BLANK_REPLIES))
+def test_blank_reply_is_not_stored_and_the_next_request_is_valid(scripted_http, case):
+    replies = [BLANK_REPLIES[case], [cand([{"text": "Sure."}], finish="STOP")]]
+    http = scripted_http(lambda body, tokens: replies.pop(0))
+    agent = plain_agent(provider(http))
+    res = agent.run("first")
+    assert res.status == ("error" if case == "empty" else "refusal") and res.error
+    assert agent.messages[1].text.strip() and agent.messages[1].raw is None
+    assert agent.run("second").status == "done"
+    check_alternation(http.requests[1]["body"])
+
+
+def test_blank_raw_turn_from_an_old_log_is_replaced_when_sent(fake_http):
+    blank = Message("assistant", [], raw={"provider": "gemini", "content": []})
+    out = provider(fake_http()).convert_messages([Message.user("a"), blank, Message.user("b")])
+    assert out[1] == {"role": "model", "parts": [{"text": "(no output)"}]}
+
+
+def test_truncated_stream_is_an_incomplete_reply(fake_http):
+    from cad_copilot.llm.base import IncompleteReplyError
+
+    events = [cand([{"text": "Half "}]), cand([{"text": "a sent"}])]  # no finishReason: the stream was cut
+    with pytest.raises(IncompleteReplyError) as exc:
+        provider(fake_http(events=events)).generate(ChatRequest("", [Message.user("x")]))
+    assert exc.value.retryable
+
+
+def test_agent_reports_incomplete_and_truncated_replies(scripted_http):
+    replies = [[cand([{"text": "Half"}])], [cand([{"text": "The answer is"}], finish="MAX_TOKENS")]]
+    http = scripted_http(lambda body, tokens: replies.pop(0))
+    agent = plain_agent(provider(http))
+    res = agent.run("first")
+    assert res.status == "error" and "incomplete" in res.error
+    assert [m.role for m in agent.messages] == ["user"]
+    res = agent.run("second")
+    assert res.status == "truncated" and "cut off" in res.error
+    check_alternation(http.requests[1]["body"])

@@ -99,6 +99,28 @@ def test_stream_cancelled_mid_way():
         next(gen)
 
 
+def test_stream_cut_mid_chunk_is_a_connection_error():
+    import http.client
+
+    class CutResp(FakeResp):
+        def __iter__(self):
+            yield b"data: 1\n"
+            yield b"\n"
+            raise http.client.IncompleteRead(b"da")
+
+    gen = HttpClient(opener=lambda req, timeout: CutResp([])).stream_sse("https://x", {}, {})
+    assert next(gen) == (None, "1")
+    with pytest.raises(ConnectionError, match="IncompleteRead"):
+        next(gen)
+
+
+def test_blank_assistant_turns_are_repaired_on_load():
+    blank = Message("assistant", [TextBlock("")], raw={"provider": "anthropic", "content": []})
+    loaded = messages_from_json(messages_to_json([Message.user("hi"), blank, Message.user("again")]))
+    assert [m.role for m in loaded] == ["user", "assistant", "user"]
+    assert loaded[1].text.strip() and loaded[1].raw is None and not loaded[1].is_blank
+
+
 def test_settings_roundtrip(tmp_path):
     path = str(tmp_path / "sub" / "config.json")
     s = Settings.default()

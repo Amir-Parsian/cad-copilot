@@ -106,7 +106,7 @@ class OpenAICompatProvider(Provider):
         for msg in messages:
             if msg.role == "assistant":
                 raw = msg.raw_for(self.kind)
-                if raw is not None:
+                if raw is not None and not msg.is_blank:  # a blank turn is sent as "(no output)" below
                     out.append(dict(raw))
                     continue
                 text = msg.text
@@ -253,10 +253,12 @@ class OpenAICompatProvider(Provider):
         finish: Optional[str] = None
         usage = Usage()
         model: Optional[str] = None
+        done = False
 
-        for _event, data in self.http.stream_sse(url, self._headers(), body, cancel):
+        for _event, data in self._stream_events(url, self._headers(), body, cancel):
             if not data or data.strip() == "[DONE]":
                 if data and data.strip() == "[DONE]":
+                    done = True
                     break
                 continue
             try:
@@ -297,6 +299,8 @@ class OpenAICompatProvider(Provider):
                         emit(StreamEvent("tool_call_delta", args, tool_name=entry["name"], tool_call_id=entry["id"]))
                 if choice.get("finish_reason"):
                     finish = choice["finish_reason"]
+        if not done and finish is None:
+            raise self._incomplete("finish_reason or [DONE]")
 
         text = "".join(text_parts)
         blocks: List[Any] = []

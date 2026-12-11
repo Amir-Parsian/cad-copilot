@@ -76,9 +76,20 @@ def read_session(text: str) -> Session:
     data = json.loads(text)
     if not isinstance(data, dict) or data.get("format") not in READABLE_FORMATS:
         raise ValueError("unsupported conversation format %r" % (data.get("format") if isinstance(data, dict) else None))
-    messages = [Message(m["role"], [block_from_dict(b) for b in m["content"]], m.get("raw")) for m in data["messages"]]
+    messages = [_repair(Message(m["role"], [block_from_dict(b) for b in m["content"]], m.get("raw")))
+                for m in data["messages"]]
     meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
     return Session(messages, Checkpoint.from_dict(meta.get("checkpoint"), messages), meta)
+
+
+def _repair(message: Message) -> Message:
+    """A blank assistant turn saved by an older version (after a refusal or an empty reply) as the note the
+    agent stores now: providers reject empty assistant turns, so the conversation could not continue."""
+    if message.is_blank:
+        from .agent import EMPTY_REPLY
+
+        return Message.assistant(EMPTY_REPLY)
+    return message
 
 
 def messages_from_json(text: str) -> List[Message]:

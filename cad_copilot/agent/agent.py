@@ -46,6 +46,10 @@ from .compaction import Checkpoint, build_view, estimate_message, estimate_messa
 # conversation can grow for a while before the next compaction (each one restarts prompt caches).
 COMPACT_TARGET_SHARE = 0.75
 SUMMARY_MAX_TOKENS = 16000
+# Stored (and replayed) in place of a reply that had no text and no tool calls.
+REFUSED_REPLY = "[No reply: the model declined this request.]"
+EMPTY_REPLY = "[No reply: the model returned nothing.]"
+TRUNCATED_REPLY = "[No reply: the output token limit was reached before any text.]"
 
 
 class DirectExecutor:
@@ -85,7 +89,7 @@ class AgentEvent:
 
 @dataclass
 class TurnResult:
-    status: str  # done | cancelled | max_steps | refusal | error
+    status: str  # done | cancelled | max_steps | refusal | truncated | error
     text: str = ""
     error: Optional[str] = None
     steps: int = 0
@@ -223,7 +227,10 @@ class Agent:
                 emit(AgentEvent("error", {"message": str(exc)}))
                 return
 
-            self.messages.append(resp.message)
+            # A blank reply (refusal, empty or cut-off output) is stored as a short note instead: an empty
+            # assistant turn is rejected by providers on every later request, and the turns must alternate.
+            blank = resp.message.is_blank
+            self.messages.append(_blank_reply(resp.stop_reason) if blank else resp.message)
             self.last_usage = resp.usage
             self.usage.add(resp.usage)
             emit(AgentEvent("usage", {"turn": resp.usage, "total": self.usage, "model": resp.model}))
@@ -240,7 +247,15 @@ class Agent:
             calls = resp.message.tool_calls
             if not calls:
                 if resp.stop_reason == STOP_MAX_TOKENS:
-                    emit(AgentEvent("error", {"message": "The reply was cut off at the output token limit."}))
+                    result.status = "truncated"
+                    result.error = ("The reply was cut off at the output token limit" +
+                                    (" before any text." if blank else "; it is incomplete."))
+                    emit(AgentEvent("error", {"message": result.error}))
+                elif blank:
+                    result.status = "error"
+                    result.error = "The model returned an empty reply (stop reason: %s)." % (
+                        resp.raw_stop_reason or resp.stop_reason)
+                    emit(AgentEvent("error", {"message": result.error}))
                 return
 
             results: List[ToolResult] = []
@@ -528,6 +543,15 @@ class Agent:
         if self.messages and self.messages[-1].role == "user":
             text = (partial.strip() + "\n\n" if partial.strip() else "") + "[interrupted by the user]"
             self.messages.append(Message("assistant", [TextBlock(text)]))
+
+
+def _blank_reply(stop_reason: str) -> Message:
+    """What is stored for a reply without text or tool calls (see ``Message.is_blank``)."""
+    if stop_reason == STOP_REFUSAL:
+        return Message.assistant(REFUSED_REPLY)
+    if stop_reason == STOP_MAX_TOKENS:
+        return Message.assistant(TRUNCATED_REPLY)
+    return Message.assistant(EMPTY_REPLY)
 
 
 def _error_result(call: ToolCall, text: str) -> ToolResult:
