@@ -7,7 +7,7 @@ import os
 from typing import Any, Dict, List, Optional, Sequence
 
 from ..drawing2d import DRAWING_FORMATS
-from .fc import FreeCADContext, global_placement, in_container
+from .fc import FreeCADContext, global_placement, in_container, replacement_chain
 from .registry import ToolError, ToolRegistry, array, boolean, enum, num, string, vec3
 
 MESH_FORMATS = {".stl", ".obj", ".ply", ".off", ".amf", ".3mf", ".smf"}
@@ -86,7 +86,23 @@ def exportable_objects(ctx: FreeCADContext, mesh_format: bool = False) -> List[A
         objs = [o for o in top if shape(o) is not None and shape(o).Faces]
     if mesh_format:
         objs += [o for o in top if o.TypeId.startswith("Mesh::") and getattr(o, "Mesh", None) is not None]
-    return objs
+    return without_replaced(objs)[0]
+
+
+def without_replaced(objs: List[Any]):
+    """(``objs`` without those that a later object in the list replaced, {dropped name: replacement}).
+
+    A Part fillet or cut keeps its base as a hidden object; exporting both would write the base's solid
+    a second time, overlapping the result."""
+    names = {o.Name for o in objs}
+    kept, dropped = [], {}
+    for o in objs:
+        later = [c.Name for c in replacement_chain(o) if c.Name in names]
+        if later:
+            dropped[o.Name] = later[-1]
+        else:
+            kept.append(o)
+    return kept, dropped
 
 
 def export_objects(ctx: FreeCADContext, objs: List[Any], path: str, linear_deflection: float = 0.05,
@@ -317,14 +333,18 @@ def register(reg: ToolRegistry) -> None:
             raise ToolError("unsupported extension %r; use one of %s" % (ext, ", ".join(sorted(MESH_FORMATS | CAD_FORMATS))))
         if os.path.exists(path) and not a["overwrite"]:
             raise ToolError("%s already exists; set overwrite=true to replace it" % path)
+        skipped: Dict[str, str] = {}
         if a.get("objects"):
-            objs = [ctx.get_shape_obj(n) for n in a["objects"]]
+            objs, skipped = without_replaced([ctx.get_shape_obj(n) for n in a["objects"]])
         else:
             objs = exportable_objects(ctx, mesh_format=ext in MESH_FORMATS)
             if not objs:
                 raise ToolError("nothing to export: no visible solids; pass 'objects'")
         size = export_objects(ctx, objs, path, a["linear_deflection"], a["angular_deflection"])
-        return {"exported": path, "objects": [o.Name for o in objs], "bytes": size}
+        out: Dict[str, Any] = {"exported": path, "objects": [o.Name for o in objs], "bytes": size}
+        if skipped:
+            out["skipped"] = {k: "replaced by %s, which is exported" % v for k, v in skipped.items()}
+        return out
 
     @reg.tool(
         "import_file",

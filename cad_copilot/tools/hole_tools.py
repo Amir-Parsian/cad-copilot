@@ -372,6 +372,7 @@ def register(reg: ToolRegistry) -> None:
             if spec.model_thread:
                 raise ToolError("modeled threads need a PartDesign Body; %s is a Part solid. Leave model_thread "
                                 "false (the thread is recorded as cosmetic) or drill into a Body" % obj.Name)
+            ctx.check_not_replaced(obj)
             out = _part_hole(ctx, a, spec, obj, points, axis, warnings)
 
         intent = spec.summary()
