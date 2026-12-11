@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       profiles:
-        description: "Profiles, space-separated: NAME or NAME=MODEL (e.g. anthropic openai=gpt-5-mini)"
+        description: "Profiles, space-separated: NAME or NAME=MODEL (e.g. anthropic openai=gpt-6-luna)"
         default: "anthropic openai"
         required: true
       tasks:

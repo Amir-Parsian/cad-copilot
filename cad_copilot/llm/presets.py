@@ -43,9 +43,11 @@ PRESETS: List[Preset] = [
         "OpenAI",
         "openai",
         "https://api.openai.com/v1",
-        "gpt-5",
+        "gpt-6-sol",
         "OPENAI_API_KEY",
-        options={"max_tokens_param": "max_completion_tokens"},
+        # GPT-6.1+ only take tools on the Responses API; GPT-6 Sol takes them on Chat Completions
+        # with reasoning off.
+        options={"max_tokens_param": "max_completion_tokens", "reasoning_effort": "none"},
         max_tokens=32000,
     ),
     Preset(
@@ -53,7 +55,7 @@ PRESETS: List[Preset] = [
         "Google Gemini",
         "gemini",
         "https://generativelanguage.googleapis.com/v1beta",
-        "gemini-2.5-pro",
+        "gemini-4-carbon",
         "GEMINI_API_KEY",
         max_tokens=32000,
     ),
@@ -65,7 +67,7 @@ PRESETS: List[Preset] = [
         "anthropic/claude-opus-5-5",
         "OPENROUTER_API_KEY",
     ),
-    Preset("ollama", "Ollama (local)", "openai", "http://localhost:11434/v1", "qwen3:14b", needs_key=False,
+    Preset("ollama", "Ollama (local)", "openai", "http://localhost:11434/v1", "qwen3.8:27b", needs_key=False,
            options={"stream_usage": False}, context_window=32768,
            note="Pick a model with tool-calling support, and set the context window to the server's context "
                 "length (Ollama's num_ctx)."),
@@ -73,10 +75,10 @@ PRESETS: List[Preset] = [
            options={"stream_usage": False}, context_window=32768),
     Preset("groq", "Groq", "openai", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "GROQ_API_KEY",
            options={"vision": False}),
-    Preset("deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1", "deepseek-chat", "DEEPSEEK_API_KEY",
+    Preset("deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1", "deepseek-v4-pro", "DEEPSEEK_API_KEY",
            options={"vision": False}),
     Preset("mistral", "Mistral", "openai", "https://api.mistral.ai/v1", "mistral-large-latest", "MISTRAL_API_KEY"),
-    Preset("xai", "xAI (Grok)", "openai", "https://api.x.ai/v1", "grok-4", "XAI_API_KEY"),
+    Preset("xai", "xAI (Grok)", "openai", "https://api.x.ai/v1", "grok-4.7", "XAI_API_KEY"),
     Preset("azure", "Azure OpenAI (v1 API)", "openai", "https://YOUR-RESOURCE.openai.azure.com/openai/v1",
            "your-deployment", "AZURE_OPENAI_API_KEY", options={"auth": "api-key", "max_tokens_param": "max_completion_tokens"}),
     Preset("custom", "Custom OpenAI-compatible", "openai", "http://localhost:8000/v1", "model", needs_key=False),
@@ -110,12 +112,16 @@ _MODEL_WINDOWS: Dict[str, int] = {
     "o3": 200000,
     "o4-mini": 200000,
     "gpt-oss": 131072,
+    "gpt-6": 922000,
     # Google
     "gemini-": 1048576,
     # others
     "deepseek-": 128000,
+    "deepseek-v4": 1000000,
+    "deepseek-flash": 1000000,
     "grok-3": 131072,
     "grok-4": 256000,
+    "grok-4.7": 500000,
     "mistral-": 128000,
 }
 
