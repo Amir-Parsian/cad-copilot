@@ -5,6 +5,7 @@ Each project is a folder::
     <data dir>/<project id>/
         project.json        name, description, model profile, file metadata
         model.FCStd         the working FreeCAD document, saved after every change
+        model.*.FCBak       FreeCAD's backups of it (made on every save, by its preferences)
         conversation.json   chat history (cad_copilot.agent.session format)
         files/              uploaded files, plus files the copilot exported
 
@@ -21,6 +22,7 @@ import threading
 import time
 import unicodedata
 import uuid
+import zipfile
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, BinaryIO, Callable, Dict, List, Optional
 
@@ -42,6 +44,8 @@ MODEL_KINDS = ("freecad", "cad", "mesh")
 SHEET_FORMATS = {".pdf"}
 
 _ID = re.compile(r"^[0-9a-f]{12}$")
+# FreeCAD's backups of model.FCStd: model.<time>.FCBak, model.FCBak, model1.FCBak or model.FCStd1, by its preferences
+_MODEL_BACKUP = re.compile(r"^model(\.[^.]+|\d*)\.fcbak$|^model\.fcstd\d+$", re.IGNORECASE)
 _BAD_CHARS = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]')
 _CHUNK = 1024 * 1024
 
@@ -276,6 +280,42 @@ class ProjectStore:
         self.update(pid, forget)
 
     # ------------------------------------------------------------------
+    # the model's backups (a damaged model.FCStd is replaced by the newest good one)
+    # ------------------------------------------------------------------
+    def model_backups(self, pid: str) -> List[str]:
+        """FreeCAD's backups of the project's model, newest first."""
+        folder = self.project_dir(pid)
+        found = [os.path.join(folder, n) for n in os.listdir(folder) if _MODEL_BACKUP.match(n)]
+        found = [p for p in found if os.path.isfile(p)]
+        found.sort(key=lambda p: (os.path.getmtime(p), p), reverse=True)
+        return found
+
+    def set_model_aside(self, pid: str, path: str) -> str:
+        """Rename a model file that cannot be opened (the model or a backup) so that nothing reuses or
+        deletes it: model.FCStd becomes model.damaged-<time>.FCStd, a backup <name>.damaged."""
+        folder = self.project_dir(pid)
+        if os.path.abspath(path) == os.path.abspath(self.model_path(pid)):
+            stem, ext = os.path.splitext(MODEL_FILE)
+            name = "%s.damaged-%s%s" % (stem, time.strftime("%Y%m%d-%H%M%S"), ext)
+        else:
+            name = os.path.basename(path) + ".damaged"
+        name = _unique_name(folder, name)
+        target = os.path.join(folder, name)
+        os.rename(path, target)
+        return target
+
+    def restore_model(self, pid: str, backup: str) -> None:
+        """Copy a backup to model.FCStd (which must have been set aside), keeping the backup."""
+        path = self.model_path(pid)
+        tmp = "%s.%s.tmp" % (path, uuid.uuid4().hex[:6])
+        try:
+            shutil.copyfile(backup, tmp)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    # ------------------------------------------------------------------
     # conversation
     # ------------------------------------------------------------------
     def load_conversation(self, pid: str) -> Optional[str]:
@@ -292,6 +332,27 @@ class ProjectStore:
                 os.remove(path)
             return
         _write_atomic(path, text)
+
+
+def check_fcstd(path: str) -> int:
+    """How many objects a FreeCAD file says it holds; ValueError (saying why) if it is not a sound
+    FCStd archive, e.g. truncated. (FreeCAD opens a truncated file as a model with shapes missing.)"""
+    name = os.path.basename(path)
+    try:
+        with zipfile.ZipFile(path) as zf:
+            bad = zf.testzip()
+            if bad is not None:
+                raise ValueError("%s is damaged (its %s is corrupt)" % (name, bad))
+            try:
+                xml = zf.read("Document.xml")
+            except KeyError:
+                raise ValueError("%s is damaged (it has no Document.xml)" % name)
+    except (ValueError, FileNotFoundError, PermissionError, IsADirectoryError):
+        raise
+    except Exception as exc:  # BadZipFile, zlib.error, EOFError, ... from a damaged archive
+        raise ValueError("%s is damaged or not a FreeCAD file (%s)" % (name, exc or type(exc).__name__))
+    m = re.search(rb'<Objects\s+Count="(\d+)"', xml)
+    return int(m.group(1)) if m else 0
 
 
 def clean_text(text: Any, limit: int) -> str:

@@ -8,6 +8,11 @@ Stored as JSON in ``$XDG_CONFIG_HOME/cad-copilot/config.json`` (``~/.config/...`
 API keys can be stored in the file (it is written with owner-only
 permissions) or, preferably, read from an environment variable named in the
 profile (``api_key_env``).
+
+Saves are atomic and also write ``config.json.bak``. A file that cannot be read
+is never overwritten: it is renamed ``config.json.damaged-<time>``, the backup is
+used (and put back) if it is good, and the user is warned (stderr and
+:func:`config_warning`, which the web app's pages show).
 """
 
 from __future__ import annotations
@@ -15,8 +20,12 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
+import tempfile
+import threading
+import time
 import uuid
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import MISSING, asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -267,33 +276,210 @@ def import_addon_settings(path: str) -> Optional[str]:
     return source
 
 
+# A damaged settings file is never overwritten: it is set aside as ``config.json.damaged-<time>`` and
+# the last good version (``config.json.bak``, written by every save) is used instead, or the defaults.
+BACKUP_SUFFIX = ".bak"
+_io_lock = threading.RLock()
+_warnings: Dict[str, str] = {}
+
+
+def _expected_type(f: Any) -> Any:
+    if f.default is not MISSING:
+        return type(f.default)
+    if f.default_factory is not MISSING:  # type: ignore[misc]
+        return type(f.default_factory())  # type: ignore[misc]
+    return str  # Profile's required fields (id, name, kind, model)
+
+
+def _check_fields(cls: Any, data: Any, where: str) -> Dict[str, Any]:
+    """``data`` without nulls; ValueError if it is not an object or a known field has the wrong type."""
+    if not isinstance(data, dict):
+        raise ValueError("%s is %s, not an object" % (where, type(data).__name__))
+    out = {}
+    for f in fields(cls):
+        if f.name not in data or f.name == "profiles":
+            continue
+        value = data[f.name]
+        if value is None:  # treated as "not set"
+            continue
+        expected = _expected_type(f)
+        if expected is bool:
+            ok = isinstance(value, bool)
+        elif expected in (int, float):
+            ok = isinstance(value, int if expected is int else (int, float)) and not isinstance(value, bool)
+        else:
+            ok = isinstance(value, expected)
+        if not ok:
+            raise ValueError("%s: %r should be %s, not %s" % (where, f.name, expected.__name__, type(value).__name__))
+        out[f.name] = value
+    for k, v in data.items():
+        out.setdefault(k, v)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def settings_from_json(data: Any) -> Settings:
+    """Settings from a parsed settings file; ValueError if the file's structure or types are wrong."""
+    clean = _check_fields(Settings, data, "the settings")
+    profiles = data.get("profiles", [])
+    if profiles is None:
+        profiles = []
+    if not isinstance(profiles, list):
+        raise ValueError("'profiles' should be a list, not %s" % type(profiles).__name__)
+    clean["profiles"] = []
+    for i, p in enumerate(profiles):
+        p = _check_fields(Profile, p, "profile %d" % (i + 1))
+        missing = [f.name for f in fields(Profile) if f.name not in p and f.default is MISSING
+                   and f.default_factory is MISSING]  # type: ignore[misc]
+        if missing:
+            raise ValueError("profile %d has no %s" % (i + 1, ", ".join(missing)))
+        clean["profiles"].append(p)
+    return Settings.from_dict(clean)
+
+
+def _read_settings(path: str) -> Settings:
+    """The settings in ``path``; OSError or ValueError (with the reason) if it cannot be read."""
+    with open(path, "r", encoding="utf-8") as fh:
+        text = fh.read()
+    if not text.strip():
+        raise ValueError("the file is empty")
+    return settings_from_json(json.loads(text))
+
+
+def _write_atomic(path: str, data: bytes) -> None:
+    """Write ``path`` (owner-only) through a temporary file in the same folder, so a crash or a full
+    disk leaves either the old file or the new one, never half of one."""
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:  # pragma: no cover - e.g. Windows
+            pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    if os.name != "nt":
+        try:  # make the rename itself durable
+            dfd = os.open(folder, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:  # pragma: no cover - file systems without directory fsync
+            pass
+
+
+def _set_aside(path: str) -> str:
+    """Rename a damaged settings file to ``<path>.damaged-<time>`` (never overwriting); returns the new path."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = "%s.damaged-%s" % (path, stamp)
+    n = 2
+    while os.path.exists(target):
+        target = "%s.damaged-%s-%d" % (path, stamp, n)
+        n += 1
+    os.rename(path, target)
+    return target
+
+
+def _warn(path: str, message: str) -> None:
+    key = os.path.abspath(path)
+    if _warnings.get(key) == message:  # e.g. a file that cannot be set aside, read again
+        return
+    _warnings[key] = message
+    try:
+        print("CAD Copilot: WARNING: %s" % message, file=sys.stderr)
+    except Exception:  # pragma: no cover - no usable stderr (e.g. pythonw)
+        pass
+
+
+def config_warning(path: Optional[str] = None) -> str:
+    """What went wrong reading the settings file in this process ("" if nothing), for the user to see."""
+    return _warnings.get(os.path.abspath(path or config_path()), "")
+
+
+def _recover(path: str, error: Exception) -> Settings:
+    """``path`` could not be read: set it aside and use the backup (restored in its place) or the defaults."""
+    reason = str(error) or type(error).__name__
+    try:
+        kept: Optional[str] = _set_aside(path)
+    except OSError as exc:
+        kept = None
+        reason += "; it could not be set aside either (%s)" % exc
+    backup = path + BACKUP_SUFFIX
+    settings: Optional[Settings] = None
+    if os.path.isfile(backup):
+        try:
+            settings = _read_settings(backup)
+        except (OSError, ValueError, TypeError) as exc:
+            reason += "; the backup %s could not be used either (%s)" % (backup, exc)
+    if settings is not None and kept is not None:
+        try:  # put the good version back in place, so the next start reads it
+            with open(backup, "rb") as fh:
+                _write_atomic(path, fh.read())
+        except OSError:
+            pass
+    message = "The settings file %s could not be read (%s)." % (path, reason)
+    if kept is not None:
+        message += " It was kept as %s, so nothing in it is lost." % kept
+    else:
+        message += " It will not be overwritten until it can be read or set aside."
+    if settings is not None:
+        message += " The last good settings were restored from %s." % backup
+    else:
+        message += " Default settings are used: your model profiles and API keys may need to be restored from it."
+    _warn(path, message)
+    if settings is None or not settings.profiles:
+        settings = Settings.default()
+    return settings
+
+
 def load_settings(path: Optional[str] = None) -> Settings:
     path = path or config_path()
-    if not os.path.exists(path):
-        return Settings.default()
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return Settings.default()
-    s = Settings.from_dict(data)
+    with _io_lock:
+        if not os.path.exists(path):
+            return Settings.default()
+        try:
+            s = _read_settings(path)
+        except (OSError, ValueError, TypeError) as exc:
+            return _recover(path, exc)
     if not s.profiles:
         s = Settings.default()
     return s
 
 
 def save_settings(settings: Settings, path: Optional[str] = None) -> str:
+    """Write the settings atomically, and a copy as ``<path>.bak`` (used if the file gets damaged). A file
+    that cannot be read is set aside as ``<path>.damaged-<time>`` first: it is never silently overwritten."""
     path = path or config_path()
     folder = os.path.dirname(path)
     if folder:
         os.makedirs(folder, exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(settings.to_dict(), fh, indent=2)
-    os.replace(tmp, path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:  # pragma: no cover - e.g. Windows
-        pass
+    data = json.dumps(settings.to_dict(), indent=2).encode("utf-8")
+    with _io_lock:
+        warning = ""
+        if os.path.exists(path):
+            try:
+                _read_settings(path)
+            except (OSError, ValueError, TypeError) as exc:
+                try:
+                    kept = _set_aside(path)
+                except OSError as err:
+                    raise OSError("The settings file %s cannot be read (%s) and could not be set aside (%s); "
+                                  "not overwriting it." % (path, exc, err))
+                warning = ("The settings file %s could not be read (%s). It was kept as %s before saving "
+                           "the new settings." % (path, exc, kept))
+        _write_atomic(path, data)
+        _write_atomic(path + BACKUP_SUFFIX, data)
+        if warning:
+            _warn(path, warning)
+        else:  # saved by the user after the warning (if any): it has served its purpose
+            _warnings.pop(os.path.abspath(path), None)
     return path

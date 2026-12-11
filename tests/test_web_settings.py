@@ -157,6 +157,25 @@ def test_save_keeps_replaces_and_removes_keys(web):
     assert [p["name"] for p in profiles["profiles"]] == ["Local"] and profiles["default"] == new_id
 
 
+def test_damaged_settings_file_warns_in_the_page_and_keeps_keys(web):
+    """A damaged settings file is set aside, the last good version is used and the page says so; saving
+    from the page afterwards keeps the saved API key."""
+    c = web.client
+    assert c.json("GET", "/api/settings")[1]["warning"] == ""
+    with open(web.path, "w", encoding="utf-8") as fh:
+        fh.write('{"profiles": [')  # e.g. a crash or a sync tool cut it short
+    status, profiles = c.json("GET", "/api/profiles")
+    assert status == 200 and len(profiles["profiles"]) == 2 and profiles["profiles"][1]["ready"]
+    assert "could not be read" in profiles["settings_warning"]
+    kept = [n for n in os.listdir(os.path.dirname(web.path)) if n.startswith("config.json.damaged-")]
+    assert len(kept) == 1 and kept[0] in profiles["settings_warning"]
+    s = c.json("GET", "/api/settings")[1]
+    assert s["warning"] == profiles["settings_warning"] and s["profiles"][1]["has_saved_key"]
+    status, saved = c.json("PUT", "/api/settings", {"max_steps": 7})
+    assert status == 200 and saved["warning"] == ""
+    assert load_settings(web.path).profiles[1].api_key == SECRET and load_settings(web.path).max_steps == 7
+
+
 @pytest.mark.parametrize("change, message", [
     ({"profiles": []}, "at least one"),
     ({"profiles": [{"id": "zz"}]}, "profile id"),

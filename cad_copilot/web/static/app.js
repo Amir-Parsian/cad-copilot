@@ -40,6 +40,7 @@
     // the Properties panel: what was picked last (``key``), its properties, and which sections are folded
     props: { key: "", seq: 0, data: null, error: "", loading: false, collapsed: false, closed: new Set() },
     features: [],  // what the copilot can do, for the search (/api/features)
+    notices: new Set(),
   };
 
   const els = {
@@ -310,6 +311,16 @@
       renderEntry(entry);
     });
     return entry;
+  }
+
+  // What the server had to do to open the model (e.g. it was damaged and restored from a backup),
+  // shown once in the open project's chat. ``state.notices``: the ones shown there.
+  function showNotices(notices) {
+    for (const text of notices || []) {
+      if (state.notices.has(text)) continue;
+      state.notices.add(text);
+      addEntry({ kind: "notice", error: true, text });
+    }
   }
 
   function removeEntry(entry) {
@@ -938,6 +949,8 @@
       addEntry(e.kind === "error" ? { kind: "notice", error: true, text: e.text } : { ...e });
     }
     if (!p.transcript.length) showHints();
+    state.notices = new Set();
+    showNotices(p.notices);
     els.transcript.scrollTop = els.transcript.scrollHeight;
     setStatus("");
     setBusy(false);
@@ -1325,6 +1338,7 @@
       if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
       if (!state.project || state.project.id !== pid) return;
       Object.assign(t, { pid, etag: res.headers.get("ETag"), data, error: "" });
+      showNotices(data.notices);
       pruneSelection();
       renderTree();
       renderRibbon();  // objects picked in the tree: their types
@@ -2047,6 +2061,7 @@
       const [info, profiles] = await Promise.all([api("GET", "/api/info"), api("GET", "/api/profiles")]);
       state.info = info;
       state.profiles = profiles;
+      if (profiles.settings_warning) toast(profiles.settings_warning, "error", 30000);
       $("#server-info").textContent = `CAD Copilot ${info.version}${info.freecad ? ` · engine: FreeCAD ${info.freecad}` : ""}`;
       els.fileInput.accept = info.upload_extensions.join(",");
       els.quit.hidden = !info.desktop;
