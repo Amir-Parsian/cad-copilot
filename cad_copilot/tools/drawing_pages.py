@@ -13,6 +13,8 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from . import drawing_annotations as annot
+from . import drawing_features as feat
 from . import drawing_sheet as sheet
 from .drawing_geometry import (
     ISO_AXES, ORTHO, P2, Projector, ViewGeom, add_string_property, apply_metadata, as_float, as_vec, axis_name,
@@ -20,6 +22,7 @@ from .drawing_geometry import (
     hole_metadata, kept_piece, normalized, projected_bounds, pump_events, qtcore, scaled, set_enum, settle,
     source_shape, view_axes, view_origin, view_scale,
 )
+from . import standards
 from .fc import FreeCADContext
 from .materials import object_material
 from .registry import ToolError
@@ -49,7 +52,7 @@ def drawing_summary(page: Any) -> str:
             views += len(getattr(v, "Views", []) or [])
         elif v.TypeId.startswith("TechDraw::DrawViewDimension"):
             dims += 1
-        else:
+        elif v.isDerivedFrom("TechDraw::DrawViewPart"):
             views += 1
     parts = []
     try:
@@ -108,6 +111,8 @@ def projection_group(page: Any):
 def role_of(view: Any) -> str:
     if view.TypeId == "TechDraw::DrawViewSection":
         return "section"
+    if view.TypeId == "TechDraw::DrawViewDetail":
+        return "detail"
     try:
         d = normalized(as_vec(view.Direction))
     except ToolError:
@@ -136,14 +141,51 @@ def load_meta(page: Any) -> Dict[str, Any]:
     meta.setdefault("scale_mode", "fixed")
     meta.setdefault("scale", as_float(page.Scale))
     meta.setdefault("margins", {})
+    meta.setdefault("details", {})
+    meta.setdefault("centerlines", True)
     roles = meta.setdefault("views", {})
     for v in part_views(page):
         roles.setdefault(v.Name, role_of(v))
+        if v.TypeId == "TechDraw::DrawViewDetail":
+            meta["details"].setdefault(v.Name, {"scale": as_float(v.Scale)})
     for name in list(roles):
         if page.Document.getObject(name) is None:
             roles.pop(name)
             meta["margins"].pop(name, None)
+            meta["details"].pop(name, None)
     return meta
+
+
+def blocks(meta: Dict[str, Any]) -> Dict[str, sheet.Rect]:
+    """The areas above the title block that the parts list and the notes take."""
+    rows = (meta.get("parts_list") or {}).get("rows") or []
+    return annot.reserved_blocks(meta["width"], meta["height"], rows, meta.get("notes") or [])
+
+
+def scale_at(meta: Dict[str, Any], name: str, s: float) -> float:
+    """The scale of view ``name`` when the page is at scale ``s`` (detail views have their own)."""
+    details = meta.get("details", {})
+    return feat.detail_scale(details[name], s) if name in details else s
+
+
+def managed_balloons(page: Any) -> List[Any]:
+    return [v for v in page.Views if v.TypeId == "TechDraw::DrawViewBalloon"
+            and str(getattr(v, ROLE_PROP, "")).startswith("balloon:")]
+
+
+def refresh_parts_list(ctx: FreeCADContext, page: Any, meta: Dict[str, Any]) -> None:
+    """Read the parts list again from its assembly (quantities and materials may have changed)."""
+    pl = meta.get("parts_list")
+    if not pl or not pl.get("assembly"):
+        return
+    asm = page.Document.getObject(pl["assembly"])
+    if asm is None:
+        return
+    try:
+        rows = feat.parts_rows(asm)
+    except Exception:
+        return
+    pl["rows"] = [annot.parts_list_cells(r) for r in rows]
 
 
 def save_meta(page: Any, meta: Dict[str, Any]) -> None:
@@ -168,15 +210,17 @@ def find_view(page: Any, ref: str, meta: Optional[Dict[str, Any]] = None):
     raise ToolError("no view %r on %s. Views: %s" % (ref, page.Label, listing or "none"))
 
 
-def template_file(ctx: FreeCADContext, width: float, height: float, projection: str) -> str:
+def template_file(ctx: FreeCADContext, width: float, height: float, projection: str, zones: bool = True,
+                  finish_symbol: bool = False) -> str:
     try:
         base = ctx.App.getUserCachePath()
     except Exception:
         base = ""
     folder = os.path.join(base or tempfile.gettempdir(), "cad_copilot_templates")
     os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, "sheet_%gx%g_%s.svg" % (width, height, projection))
-    text = sheet.template_svg(width, height, projection)
+    path = os.path.join(folder, "sheet_%gx%g_%s%s%s.svg" % (width, height, projection, "_zones" if zones else "",
+                                                             "_finish" if finish_symbol else ""))
+    text = sheet.template_svg(width, height, projection, zones=zones, finish_symbol=finish_symbol)
     try:
         with open(path, "r", encoding="utf-8") as fh:
             current = fh.read()
@@ -201,6 +245,7 @@ def relayout(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], sizes: Option
     ``sizes`` gives the model-mm size of views (by name) that are not projected yet.
     """
     views = part_views(page)
+    refresh_parts_list(ctx, page, meta)
     if not meta.get("layout"):  # a page made by hand: leave its views where the user put them
         s = view_scale(views[0]) if views else 1.0
         return {"scale": s, "fits": True, "positions": {}, "boxes": {}, "needed": (0.0, 0.0), "previous_scale": s}
@@ -232,7 +277,8 @@ def relayout(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], sizes: Option
     current = view_scale(views[0]) if views else 1.0
     scale = meta.get("scale") if fixed else None
     res = sheet.layout_views(meta["width"], meta["height"], group, extras, margins, meta["projection"],
-                             scale=scale, max_scale=meta.get("max_scale"))
+                             scale=scale, max_scale=meta.get("max_scale"), blocked=list(blocks(meta).values()),
+                             view_scales=lambda key, s: scale_at(meta, key, s))
     if not res["fits"] and strict:
         need = res["needed"]
         raise ToolError("the views do not fit on the %s sheet at %s (they need about %d x %d mm). Use scale "
@@ -252,7 +298,7 @@ def relayout(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], sizes: Option
     for v in views:
         if v.Name in pos:
             v.ScaleType = "Custom"
-            v.Scale = s
+            v.Scale = res.get("scales", {}).get(v.Name, s)
             v.X, v.Y = pos[v.Name]
     tpl = page.Template
     if tpl is not None and "scale" in dict(tpl.EditableTexts):
@@ -268,7 +314,7 @@ def relayout(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], sizes: Option
 
 def arrange(ctx: FreeCADContext, page: Any, meta: Dict[str, Any],
             sizes: Optional[Dict[str, P2]] = None) -> Dict[str, Any]:
-    """Reserve room for the managed dimensions, lay the views out again and place the dimensions."""
+    """Reserve room for the managed dimensions and balloons, lay the views out again and place them."""
     settle(ctx, part_views(page))
     geoms = {v.Name: ViewGeom(v) for v in part_views(page)}
     sizes = dict({name: g.size for name, g in geoms.items()}, **(sizes or {}))
@@ -283,10 +329,17 @@ def arrange(ctx: FreeCADContext, page: Any, meta: Dict[str, Any],
         except ToolError:
             continue
         managed.setdefault(view.Name, []).append((d, place, pts))
+    balloons: Dict[str, List[Any]] = {}
+    for b in managed_balloons(page):
+        src = getattr(b, "SourceView", None)
+        if src is not None and src.Name in geoms:
+            balloons.setdefault(src.Name, []).append(b)
 
-    def plan(s: float) -> Dict[str, Dict[str, Any]]:
+    def plan(page_scale: float) -> Dict[str, Dict[str, Any]]:
         out = {}
-        for name, items in managed.items():
+        for name in set(managed) | set(balloons):
+            s = scale_at(meta, name, page_scale)
+            items = managed.get(name, [])
             gx0, gx1, gy0, gy1 = geoms[name].bounds
             bottom = sorted([it for it in items if it[1] == "bottom"], key=lambda it: it[2]["value"])
             left = sorted([it for it in items if it[1] == "left"], key=lambda it: it[2]["value"])
@@ -301,7 +354,7 @@ def arrange(ctx: FreeCADContext, page: Any, meta: Dict[str, Any],
             over_left = over_right = 0.0
             for k, (d, _, pts) in enumerate(top):
                 cx = pts["center"][0] * s
-                tw = sheet.text_width(dim_text(d, pts["value"]))
+                tw = sheet.label_width(dimension_label(d, pts["value"]))
                 right = pts["center"][0] >= (gx0 + gx1) / 2.0
                 x = cx + 4.0 + tw / 2.0 if right else cx - 4.0 - tw / 2.0
                 positions[d.Name] = (x, gy1 * s + TOP_FIRST + k * ROW_STEP)
@@ -317,7 +370,18 @@ def arrange(ctx: FreeCADContext, page: Any, meta: Dict[str, Any],
                 rows(len(top), TOP_FIRST, 3.0),
             ]
             margins[0] = max(margins[0], over_left + 2.0)
-            out[name] = {"positions": positions, "margins": margins}
+            if balloons.get(name):
+                anchors = [(b.Name, (as_float(b.OriginX) * s, as_float(b.OriginY) * s)) for b in balloons[name]]
+                bpos = annot.place_balloons(anchors, (gx0 * s - margins[0] + MIN_MARGIN, gx1 * s + margins[1]
+                                                      - MIN_MARGIN, gy0 * s, gy1 * s))
+                need = annot.BALLOON_RADIUS + 2.0
+                for key, (bx, by) in bpos.items():
+                    positions[key] = (bx, by)
+                    margins[0] = max(margins[0], gx0 * s - bx + need)
+                    margins[1] = max(margins[1], bx - gx1 * s + need)
+                    margins[2] = max(margins[2], gy0 * s - by + need)
+                    margins[3] = max(margins[3], by - gy1 * s + need)
+            out[name] = {"positions": positions, "margins": margins, "scale": s}
         return out
 
     res: Dict[str, Any] = {}
@@ -331,10 +395,15 @@ def arrange(ctx: FreeCADContext, page: Any, meta: Dict[str, Any],
         if abs(res["scale"] - s) < 1e-12:
             break
         s = res["scale"]
-    for name, p in plan(res.get("scale", s)).items():
-        for d in managed[name]:
+    final = plan(res.get("scale", s))
+    for name, p in final.items():
+        for d in managed.get(name, []):
             x, y = p["positions"][d[0].Name]
             d[0].X, d[0].Y = x, y
+        for b in balloons.get(name, []):
+            x, y = p["positions"][b.Name]
+            b.X, b.Y = x / p["scale"], y / p["scale"]
+    sync_sheet_objects(ctx, page, meta)
     res["previous_scale"] = start
     return res
 
@@ -374,7 +443,10 @@ def describe_dimension(d: Any, geoms: Optional[Dict[str, ViewGeom]] = None) -> D
             pass
     if value is not None:
         out["value"] = round(value, 4)
-        out["text"] = dim_text(d, value)
+        out["text"] = str(dimension_label(d, value))
+    tol = annot.describe_tolerance(feat.tolerance_of(d))
+    if tol:
+        out["tolerance"] = tol
     role = getattr(d, ROLE_PROP, "")
     if role:
         out["role"] = role
@@ -538,12 +610,17 @@ def _draw_edge(canvas: sheet.Canvas, e: Any, ox: float, oy: float, s: float, wid
         canvas.polyline(pts, width, dash)
 
 
+MANAGED_SYMBOLS = ("parts_list", "notes")
+
+
 def render_page(ctx: FreeCADContext, page: Any) -> sheet.Canvas:
-    """Draw a TechDraw page (template, views, sections, dimensions) for the built-in SVG / PDF writer."""
+    """Draw a TechDraw page for the built-in SVG / PDF / DXF writers: sheet, views (with centre lines,
+    sections and details), dimensions with tolerances, balloons, parts list and notes."""
     meta = load_meta(page)
+    refresh_parts_list(ctx, page, meta)
     canvas = sheet.Canvas(meta["width"], meta["height"])
     fields = dict(page.Template.EditableTexts) if page.Template is not None else {}
-    sheet.draw_sheet(canvas, fields, meta["projection"])
+    sheet.draw_sheet(canvas, fields, meta["projection"], zones=bool(meta.get("zones", False)))
     views = part_views(page)
     geoms = {v.Name: ViewGeom(v) for v in views}
     for v in views:
@@ -552,26 +629,123 @@ def render_page(ctx: FreeCADContext, page: Any) -> sheet.Canvas:
         g = geoms[v.Name]
         ox, oy = view_origin(v)
         s = view_scale(v)
+        boundary = None
+        if v.TypeId == "TechDraw::DrawViewDetail":
+            boundary = as_float(v.Radius) * 1.01
+        with canvas.on("HIDDEN"):  # hidden edges first: visible ones that coincide are drawn over them
+            for i, e in enumerate(g.edges):
+                if not g.visible(i):
+                    _draw_edge(canvas, e, ox, oy, s, sheet.THIN, sheet.HIDDEN_DASH)
         for i, e in enumerate(g.edges):
-            if g.visible(i):
-                _draw_edge(canvas, e, ox, oy, s, sheet.THICK, None)
+            if not g.visible(i):
+                continue
+            elif boundary is not None and _is_boundary(e, boundary):
+                with canvas.on("ANNOTATION"):
+                    _draw_edge(canvas, e, ox, oy, s, sheet.THIN, None)
             else:
-                _draw_edge(canvas, e, ox, oy, s, sheet.THIN, sheet.HIDDEN_DASH)
-        # centre marks on holes and round edges seen end-on
-        for i, e in enumerate(g.edges[: g.n_visible]):
-            info = edge_info(e)
-            if info["kind"] == "circle":
-                cx, cy, rr = ox + s * info["center"][0], oy + s * info["center"][1], s * info["radius"] + 2.0
-                canvas.line(cx - rr, cy, cx + rr, cy, sheet.THIN, sheet.CHAIN_DASH)
-                canvas.line(cx, cy - rr, cx, cy + rr, sheet.THIN, sheet.CHAIN_DASH)
+                with canvas.on("VISIBLE"):
+                    _draw_edge(canvas, e, ox, oy, s, sheet.THICK, None)
+        if meta.get("centerlines", True):
+            with canvas.on("CENTER"):
+                try:
+                    _draw_centres(ctx, canvas, v, g, geoms, meta["views"])
+                except Exception:
+                    pass  # centre lines are decoration: never fail an export over them
         if v.TypeId == "TechDraw::DrawViewSection":
             _draw_section(ctx, canvas, v, g, geoms)
-    for d in page_dimensions(page):
-        try:
-            _draw_dimension(canvas, d, geoms)
-        except Exception:
-            continue  # a dimension we cannot interpret is left out rather than failing the export
+        elif v.TypeId == "TechDraw::DrawViewDetail":
+            with canvas.on("ANNOTATION"):
+                _draw_detail(canvas, v, g, geoms)
+    with canvas.on("DIMENSIONS"):
+        for d in page_dimensions(page):
+            try:
+                _draw_dimension(canvas, d, geoms)
+            except Exception:
+                continue  # a dimension we cannot interpret is left out rather than failing the export
+    with canvas.on("ANNOTATION"):
+        for b in page.Views:
+            if b.TypeId == "TechDraw::DrawViewBalloon" and getattr(b, "Visibility", True):
+                try:
+                    _draw_balloon(canvas, b)
+                except Exception:
+                    continue
+    rects = blocks(meta)
+    if "parts_list" in rects:
+        with canvas.on("PARTS_LIST"):
+            annot.draw_parts_list(canvas, rects["parts_list"], meta["parts_list"]["rows"])
+    if "notes" in rects:
+        with canvas.on("NOTES"):
+            annot.draw_notes(canvas, rects["notes"], meta.get("notes") or [])
     return canvas
+
+
+def _is_boundary(e: Any, radius: float) -> bool:
+    info = edge_info(e)
+    return info["kind"] in ("circle", "arc") and abs(info["radius"] - radius) < 0.02 * radius and \
+        math.hypot(*info["center"]) < 1e-3
+
+
+def _draw_centres(ctx: FreeCADContext, canvas: sheet.Canvas, v: Any, g: ViewGeom, geoms: Dict[str, ViewGeom],
+                  roles: Dict[str, str]) -> None:
+    cg = feat.centre_geometry(ctx, v, g, geoms, roles)
+    ox, oy = view_origin(v)
+    s = view_scale(v)
+
+    def at(p: P2) -> P2:
+        return (ox + s * p[0], oy + s * p[1])
+
+    for c, r in cg["marks"]:
+        annot.draw_centre_mark(canvas, at(c), s * r)
+    for b in cg["bolt_circles"]:
+        annot.draw_bolt_circle(canvas, at(b["center"]), s * b["radius"], [(at(c), s * r) for c, r in b["holes"]])
+        if not b["hub"]:
+            annot.draw_centre_mark(canvas, at(b["center"]), 0.0)
+    for p1, p2 in cg["lines"]:
+        annot.draw_centre_line(canvas, at(p1), at(p2))
+
+
+def _draw_detail(canvas: sheet.Canvas, v: Any, g: ViewGeom, geoms: Dict[str, ViewGeom]) -> None:
+    """The detail's caption, and its circle and letter on the parent view."""
+    ox, oy = view_origin(v)
+    s = view_scale(v)
+    letter = str(getattr(v, "Reference", "") or "A")
+    gy0 = g.bounds[2]
+    canvas.text(ox, oy + s * gy0 - 8.0, annot.detail_caption(letter, s), 5.0, "middle")
+    base = v.BaseView
+    if base is None or base.Name not in geoms:
+        return
+    bx, by = view_origin(base)
+    bs = view_scale(base)
+    anchor = as_vec(v.AnchorPoint)
+    annot.draw_detail_outline(canvas, (bx + bs * anchor[0], by + bs * anchor[1]), bs * as_float(v.Radius), letter)
+
+
+def _draw_balloon(canvas: sheet.Canvas, b: Any) -> None:
+    src = b.SourceView
+    if src is None:
+        return
+    ox, oy = view_origin(src)
+    s = view_scale(src)
+    tip = (ox + s * as_float(b.OriginX), oy + s * as_float(b.OriginY))
+    centre = (ox + s * as_float(b.X), oy + s * as_float(b.Y))
+    annot.draw_balloon(canvas, tip, centre, str(b.Text))
+
+
+def dimension_label(d: Any, value: float) -> Any:
+    """The text a dimension shows: str, or a drawing_sheet.Label when it has a tolerance."""
+    text = dim_text(d, value)
+    spec = feat.tolerance_of(d)
+    if not spec:
+        return text
+    if spec.get("kind") == "fit":
+        try:
+            upper, lower = standards.fit_deviations(value, spec["fit"])
+            spec = dict(spec, upper=upper, lower=lower)
+        except ValueError:
+            spec = {k: v for k, v in spec.items() if k not in ("upper", "lower")}
+    angular = d.Type in ("Angle", "Angle3Pt")
+    return annot.tolerance_label(text, value, spec, arbitrary=bool(getattr(d, "Arbitrary", False)),
+                                 unit="°" if angular else "")
 
 
 def _draw_dimension(canvas: sheet.Canvas, d: Any, geoms: Dict[str, ViewGeom]) -> None:
@@ -582,19 +756,69 @@ def _draw_dimension(canvas: sheet.Canvas, d: Any, geoms: Dict[str, ViewGeom]) ->
     ox, oy = view_origin(view)
     s = view_scale(view)
     label = (ox + as_float(d.X), oy + as_float(d.Y))
-    text = dim_text(d, pts["value"])
+    text = dimension_label(d, pts["value"])
 
     def page_pt(p: P2) -> P2:
         return (ox + s * p[0], oy + s * p[1])
 
-    if d.Type in ("Radius", "Diameter"):
-        kind = "leader" if getattr(d, "Arbitrary", False) else d.Type.lower()
-        sheet.draw_radial_dimension(canvas, page_pt(pts["center"]), s * pts["radius"], label, text, kind)
-    elif d.Type == "Angle":
-        sheet.draw_angle_dimension(canvas, page_pt(pts["vertex"]), pts["d1"], pts["d2"], label, text)
-    else:
-        kind = {"DistanceX": "x", "DistanceY": "y"}.get(d.Type, "aligned")
-        sheet.draw_linear_dimension(canvas, page_pt(pts["p1"]), page_pt(pts["p2"]), label, text, kind)
+    with canvas.grouped({"type": "dimension", "name": d.Name, "text": str(text)}) as gid:
+        if d.Type in ("Radius", "Diameter"):
+            kind = "leader" if getattr(d, "Arbitrary", False) else d.Type.lower()
+            info = sheet.draw_radial_dimension(canvas, page_pt(pts["center"]), s * pts["radius"], label, text, kind)
+        elif d.Type == "Angle":
+            info = sheet.draw_angle_dimension(canvas, page_pt(pts["vertex"]), pts["d1"], pts["d2"], label, text)
+        else:
+            kind = {"DistanceX": "x", "DistanceY": "y"}.get(d.Type, "aligned")
+            info = sheet.draw_linear_dimension(canvas, page_pt(pts["p1"]), page_pt(pts["p2"]), label, text, kind)
+        canvas.groups[gid].update(info or {})
+
+
+def foreign_objects(page: Any) -> List[str]:
+    """Things on the page the built-in writer cannot draw (made by hand in TechDraw)."""
+    out = []
+    for v in page.Views:
+        t = v.TypeId
+        if t in ("TechDraw::DrawProjGroup", "TechDraw::DrawViewBalloon") or v.isDerivedFrom("TechDraw::DrawViewDimension"):
+            continue
+        if v.isDerivedFrom("TechDraw::DrawViewPart"):
+            if getattr(v, "CosmeticEdges", None) or getattr(v, "CenterLines", None):
+                out.append("%s (cosmetic lines)" % v.Label)
+            continue
+        if t == "TechDraw::DrawViewSymbol" and getattr(v, ROLE_PROP, "") in MANAGED_SYMBOLS:
+            continue
+        out.append("%s (%s)" % (v.Label, t.split("::")[-1]))
+    return out
+
+
+def sync_sheet_objects(ctx: FreeCADContext, page: Any, meta: Dict[str, Any]) -> None:
+    """Keep the parts list and notes as TechDraw symbols on the page, so FreeCAD's own page view
+    shows them where the built-in writer draws them."""
+    rects = blocks(meta)
+    doc = page.Document
+    for role, label in (("parts_list", "Parts list"), ("notes", "Notes")):
+        obj = next((v for v in page.Views if getattr(v, ROLE_PROP, "") == role), None)
+        rect = rects.get(role)
+        if rect is None:
+            if obj is not None:
+                doc.removeObject(obj.Name)
+            continue
+        canvas = sheet.Canvas(rect.w, rect.h)
+        local = sheet.Rect(0.0, 0.0, rect.w, rect.h)
+        if role == "parts_list":
+            annot.draw_parts_list(canvas, local, meta["parts_list"]["rows"])
+        else:
+            annot.draw_notes(canvas, local, meta.get("notes") or [])
+        svg = sheet.to_svg(canvas, background=False)
+        if obj is None:
+            obj = doc.addObject("TechDraw::DrawViewSymbol", label.replace(" ", ""))
+            page.addView(obj)
+            add_string_property(obj, ROLE_PROP, role, "What CAD Copilot keeps in this symbol")
+            obj.Label = label
+        if obj.Symbol != svg:
+            obj.Symbol = svg
+        set_enum(obj, "ScaleType", "Custom")
+        obj.Scale = 1.0
+        obj.X, obj.Y = rect.center
 
 
 def _draw_section(ctx: FreeCADContext, canvas: sheet.Canvas, sec: Any, geom: ViewGeom,
@@ -613,9 +837,18 @@ def _draw_section(ctx: FreeCADContext, canvas: sheet.Canvas, sec: Any, geom: Vie
         for wire in shape.slice(ctx.App.Vector(*normal), dot(normal, origin)):
             pts = [pr(as_vec(p)) for p in wire.discretize(Deflection=0.01)]
             polys.append([(ox + s * x, oy + s * y) for x, y in pts])
-        sheet.hatch(canvas, polys)
+        with canvas.on("HATCH"):
+            sheet.hatch(canvas, polys)
     except Exception:
         pass
+    with canvas.on("ANNOTATION"):
+        _draw_section_marks(ctx, canvas, sec, geom, geoms, symbol, origin, normal)
+
+
+def _draw_section_marks(ctx: FreeCADContext, canvas: sheet.Canvas, sec: Any, geom: ViewGeom,
+                        geoms: Dict[str, ViewGeom], symbol: str, origin: Any, normal: Any) -> None:
+    ox, oy = view_origin(sec)
+    s = view_scale(sec)
     gx0, gx1, gy0, _gy1 = geom.bounds
     canvas.text(ox + s * (gx0 + gx1) / 2.0, oy + s * gy0 - 8.0, "SECTION %s-%s" % (symbol, symbol), 5.0, "middle")
     base = sec.BaseView
@@ -708,7 +941,7 @@ def title_defaults(ctx: FreeCADContext, objs: Sequence[Any]) -> Dict[str, str]:
     doc = ctx.active_doc()
     title = objs[0].Label if len(objs) == 1 else (doc.Label or "Assembly")
     return {"title": title, "author": author, "drawing_number": "", "material": material_of(objs), "revision": "",
-            "date": datetime.date.today().isoformat()}
+            "date": datetime.date.today().isoformat(), "general_tolerance": sheet.DEFAULT_GENERAL_TOLERANCE}
 
 
 def material_of(objs: Sequence[Any]) -> str:
@@ -737,9 +970,17 @@ def describe_view(v: Any, meta: Dict[str, Any], geom: Optional[ViewGeom] = None)
     s = view_scale(v)
     x, y = view_origin(v)
     w, h = geom.size
-    return {"name": v.Name, "label": v.Label, "role": meta["views"].get(v.Name, role_of(v)),
-            "center": [round(x, 1), round(y, 1)], "size_on_sheet": [round(w * s, 1), round(h * s, 1)],
-            "edges": len(geom.edges), "hidden_edges": len(geom.edges) - geom.n_visible}
+    out = {"name": v.Name, "label": v.Label, "role": meta["views"].get(v.Name, role_of(v)),
+           "center": [round(x, 1), round(y, 1)], "size_on_sheet": [round(w * s, 1), round(h * s, 1)],
+           "edges": len(geom.edges), "hidden_edges": len(geom.edges) - geom.n_visible,
+           "zone": sheet.zone_of(meta["width"], meta["height"], x, y)}
+    if v.TypeId == "TechDraw::DrawViewDetail":
+        base = v.BaseView
+        anchor = as_vec(v.AnchorPoint)
+        out.update(detail_of=base.Name if base is not None else None, letter=str(v.Reference),
+                   scale=sheet.format_scale(s), anchor=[round(anchor[0], 3), round(anchor[1], 3)],
+                   radius=round(as_float(v.Radius), 3))
+    return out
 
 
 def layout_problems(page: Any, meta: Dict[str, Any]) -> List[str]:
@@ -754,11 +995,15 @@ def layout_problems(page: Any, meta: Dict[str, Any]) -> List[str]:
     out = []
     frame = sheet.frame_rect(meta["width"], meta["height"])
     tb = sheet.title_block_rect(meta["width"], meta["height"])
+    reserved = blocks(meta)
     for i, (name, r) in enumerate(boxes):
         if not r.inside(frame):
             out.append("%s extends past the frame" % name)
         if r.overlaps(tb):
             out.append("%s overlaps the title block" % name)
+        for what, rect in sorted(reserved.items()):
+            if r.overlaps(rect):
+                out.append("%s overlaps the %s" % (name, what.replace("_", " ")))
         for other, r2 in boxes[i + 1:]:
             if r.overlaps(r2):
                 out.append("%s overlaps %s" % (name, other))
@@ -776,7 +1021,16 @@ def page_summary(ctx: FreeCADContext, page: Any, meta: Dict[str, Any]) -> Dict[s
         "projection": meta["projection"].replace("_", " "),
         "views": [describe_view(v, meta, geoms[v.Name]) for v in views],
         "dimensions": len(page_dimensions(page)),
+        "centerlines": bool(meta.get("centerlines", True)),
     }
+    if meta.get("parts_list"):
+        out["parts_list"] = meta["parts_list"]["rows"]
+    if meta.get("notes"):
+        out["notes"] = list(meta["notes"])
+    balloons = [{"item": str(b.Text), "view": b.SourceView.Name if b.SourceView is not None else None}
+                for b in page.Views if b.TypeId == "TechDraw::DrawViewBalloon"]
+    if balloons:
+        out["balloons"] = balloons
     problems = layout_problems(page, meta)
     out["fits"] = not problems
     if problems:

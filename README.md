@@ -51,9 +51,11 @@ installing anything else.
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
   - 2D: DXF and SVG drawings import as sketches; faces, sections and projections export as DXF or SVG
     for laser, waterjet, plasma and CNC-router cutting (see [2D drawings](docs/dxf-svg.md))
-  - drawings: dimensioned engineering drawings (TechDraw) on ISO sheets with a filled-in title block,
-    views in first- or third-angle projection, overall dimensions, hole callouts and positions,
-    section views; exported as PDF, SVG and DXF, also without the GUI ([guide](docs/drawings.md))
+  - drawings: dimensioned engineering drawings (TechDraw) on ISO sheets with grid zones and a
+    filled-in title block (general tolerance, surface finish), views in first- or third-angle
+    projection, overall dimensions, hole callouts and positions, centre lines, section and detail
+    views, tolerances and ISO 286 fits, notes, and a parts list with balloons for assemblies;
+    exported as PDF, SVG and layered DXF, also without the GUI ([guide](docs/drawings.md))
   - view: screenshots for vision models (rendered on the server when FreeCAD runs without its GUI)
   - escape hatch: `run_python` (asks for your approval) and `inspect_api` for FreeCAD API lookup
 - **Works with both FreeCAD workflows.** Tools detect Part (CSG) versus PartDesign (Body and feature

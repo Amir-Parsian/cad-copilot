@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import math
 import zlib
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
 Point = Tuple[float, float]
 
@@ -37,7 +38,11 @@ FRAME_LEFT = 20.0
 FRAME_OTHER = 10.0
 # ISO 7200: the title block is at most 180 mm wide, in the bottom right corner of the frame.
 TB_WIDTH = 180.0
-TB_HEIGHT = 32.0
+TB_HEIGHT = 41.0
+# ISO 5457 grid reference zones: fields of 50 mm counted from the centring marks, in a 5 mm band
+# outside the frame.
+ZONE_FIELD = 50.0
+ZONE_BAND = 5.0
 
 # ISO 5455 recommended scales, largest first.
 STANDARD_SCALES = [50.0, 20.0, 10.0, 5.0, 2.0, 1.0, 1 / 2, 1 / 5, 1 / 10, 1 / 20, 1 / 50, 1 / 100, 1 / 200,
@@ -45,7 +50,9 @@ STANDARD_SCALES = [50.0, 20.0, 10.0, 5.0, 2.0, 1.0, 1 / 2, 1 / 5, 1 / 10, 1 / 20
 AUTO_MAX_SCALE = 10.0  # "auto" does not enlarge beyond 10:1
 
 # Title-block fields (TechDraw "editable texts" of the template).
-FIELDS = ("title", "drawing_number", "material", "author", "date", "revision", "scale", "sheet_size", "sheet")
+FIELDS = ("title", "drawing_number", "material", "author", "date", "revision", "scale", "sheet_size", "sheet",
+          "general_tolerance", "surface_finish", "approved_by")
+DEFAULT_GENERAL_TOLERANCE = "ISO 2768-m"
 
 # Line widths (ISO 128: 0.35 / 0.18 mm pair) and text heights, in mm.
 THICK = 0.35
@@ -227,18 +234,55 @@ def _bezier_arc(cx: float, cy: float, r: float, a0: float, sweep: float) -> List
 
 
 class Canvas:
-    """A page of vector primitives: stroked or filled paths, text and (for the template) title-block fields."""
+    """A page of vector primitives: stroked or filled paths, text and (for the template) title-block fields.
+
+    Every item records the canvas's current ``layer`` (BORDER, TITLE, VISIBLE, DIMENSIONS ...), which
+    the DXF writer uses, and the current ``group``: the items of one dimension form a group, written
+    to DXF as one DIMENSION entity. SVG and PDF ignore both.
+    """
 
     def __init__(self, width: float, height: float) -> None:
         self.width, self.height = float(width), float(height)
         self.items: List[Dict[str, Any]] = []
+        self.layer = "0"
+        self.group: Optional[int] = None
+        self.groups: List[Dict[str, Any]] = []
+
+    def _add(self, item: Dict[str, Any]) -> None:
+        item["layer"] = self.layer
+        if self.group is not None:
+            item["group"] = self.group
+        self.items.append(item)
+
+    @contextmanager
+    def on(self, layer: str) -> Iterator["Canvas"]:
+        """Draw on ``layer`` inside the ``with`` block."""
+        previous, self.layer = self.layer, layer
+        try:
+            yield self
+        finally:
+            self.layer = previous
+
+    @contextmanager
+    def grouped(self, info: Dict[str, Any]) -> Iterator[int]:
+        """Collect the items drawn inside the ``with`` block into a group described by ``info``."""
+        previous = self.group
+        self.groups.append(dict(info))
+        self.group = len(self.groups) - 1
+        try:
+            yield self.group
+        finally:
+            self.group = previous
 
     # -- paths --------------------------------------------------------------
     def path(self, segs: List[Tuple[Any, ...]], width: float = THIN, dash: Optional[Sequence[float]] = None,
-             fill: bool = False) -> None:
+             fill: bool = False, arc: Optional[Tuple[float, float, float, float, float]] = None) -> None:
+        """``arc`` (cx, cy, r, start angle, sweep in degrees) marks a path that is a circular arc or circle."""
         if segs:
-            self.items.append({"kind": "path", "segs": segs, "width": width, "dash": tuple(dash) if dash else None,
-                               "fill": fill})
+            item = {"kind": "path", "segs": segs, "width": width, "dash": tuple(dash) if dash else None, "fill": fill}
+            if arc is not None:
+                item["arc"] = tuple(float(v) for v in arc)
+            self._add(item)
 
     def line(self, x1: float, y1: float, x2: float, y2: float, width: float = THIN,
              dash: Optional[Sequence[float]] = None) -> None:
@@ -265,14 +309,14 @@ class Canvas:
         t = math.radians(a0)
         segs: List[Tuple[Any, ...]] = [("M", cx + r * math.cos(t), cy + r * math.sin(t))]
         segs += _bezier_arc(cx, cy, r, a0, sweep)
-        self.path(segs, width, dash)
+        self.path(segs, width, dash, arc=(cx, cy, r, a0, sweep))
 
     def circle(self, cx: float, cy: float, r: float, width: float = THIN, dash: Optional[Sequence[float]] = None,
                fill: bool = False) -> None:
         if r <= 0:
             return
         segs: List[Tuple[Any, ...]] = [("M", cx + r, cy)] + _bezier_arc(cx, cy, r, 0.0, 360.0) + [("Z",)]
-        self.path(segs, width, dash, fill)
+        self.path(segs, width, dash, fill, arc=(cx, cy, r, 0.0, 360.0))
 
     def arrow(self, tip: Point, direction: Point, length: float = ARROW_LENGTH, width: float = ARROW_WIDTH) -> None:
         """Filled arrowhead with its tip at ``tip``, pointing along ``direction``."""
@@ -303,12 +347,16 @@ class Canvas:
             return (x + (u + shift) * ca - v * sa, y + (u + shift) * sa + v * ca)
 
         u = 0.0
-        for kind, value in _runs(text):
+        runs = _runs(text)
+        for kind, value in runs:
             if kind == "text":
                 px, py = at(u, 0.0)
                 tw = text_width(value, size)
-                self.items.append({"kind": "text", "x": px, "y": py, "text": value, "size": size, "angle": angle,
-                                   "length": tw})
+                item = {"kind": "text", "x": px, "y": py, "text": value, "size": size, "angle": angle, "length": tw,
+                        "align": "start", "ax": px, "ay": py}
+                if len(runs) == 1:  # one run: keep the anchor, so other fonts stay centred where they belong
+                    item.update(align=anchor, ax=x, ay=y)
+                self._add(item)
                 u += tw
             else:
                 self._symbol(value, at, u, size)
@@ -333,13 +381,122 @@ class Canvas:
 
     def field(self, name: str, x: float, y: float, value: str, size: float, max_width: float) -> None:
         """A title-block field: an editable text in the TechDraw template, plain text everywhere else."""
-        self.items.append({"kind": "field", "name": name, "x": x, "y": y, "text": value, "size": size,
-                           "max_width": max_width})
+        self._add({"kind": "field", "name": name, "x": x, "y": y, "text": value, "size": size, "max_width": max_width})
 
 
 def _unit(v: Point) -> Point:
     n = math.hypot(v[0], v[1])
     return (v[0] / n, v[1] / n) if n > 1e-12 else (1.0, 0.0)
+
+
+# ----------------------------------------------------------------------
+# dimension text with tolerances
+# ----------------------------------------------------------------------
+
+STACK_SCALE = 0.7  # deviations are written smaller than the nominal size (ISO 129-1 allows it)
+
+
+class Label:
+    """Dimension text: ``text`` (e.g. 'Ø10 H7' or '50 ±0.1'), then optional deviations stacked upper
+    over lower (ISO 14405-1 / ISO 129-1: the lower deviation on the text's baseline), optionally in
+    brackets (after a tolerance class); ``framed`` boxes the text (a theoretically exact dimension).
+    ``plain`` is the one-line form for search, DXF dimension text and tool results; ``scale`` is the
+    stacked text's size relative to the main text (limits of size are written larger than deviations).
+    """
+
+    __slots__ = ("text", "upper", "lower", "brackets", "framed", "plain", "scale")
+
+    def __init__(self, text: str, upper: str = "", lower: str = "", brackets: bool = False, framed: bool = False,
+                 plain: str = "", scale: float = STACK_SCALE) -> None:
+        self.text, self.upper, self.lower = str(text), str(upper or ""), str(lower or "")
+        self.brackets, self.framed = bool(brackets), bool(framed)
+        self.scale = float(scale)
+        if not plain:
+            plain = self.text
+            if self.upper or self.lower:
+                stack = "%s/%s" % (self.upper, self.lower)
+                plain += " (%s)" % stack if self.brackets else " " + stack
+        self.plain = plain
+
+    @property
+    def stacked(self) -> bool:
+        return bool(self.upper or self.lower)
+
+    def __str__(self) -> str:
+        return self.plain
+
+    def __repr__(self) -> str:
+        return "Label(%r)" % self.plain
+
+
+TextLike = Union[str, Label]
+
+
+def _parts(label: TextLike, size: float) -> Dict[str, float]:
+    """Widths of a label's pieces at text size ``size``."""
+    if not isinstance(label, Label):
+        return {"main": text_width(label, size), "gap": 0.0, "stack": 0.0, "bracket": 0.0, "pad": 0.0}
+    ss = size * label.scale
+    stack = max(text_width(label.upper, ss), text_width(label.lower, ss)) if label.stacked else 0.0
+    return {"main": text_width(label.text, size), "gap": 0.35 * size if label.stacked and label.text else 0.0, "stack": stack,
+            "bracket": 0.45 * size if label.stacked and label.brackets else 0.0,
+            "pad": 0.6 if label.framed else 0.0}
+
+
+def label_width(label: TextLike, size: float = TEXT) -> float:
+    p = _parts(label, size)
+    return p["main"] + 2 * p["pad"] + p["gap"] + p["stack"] + 2 * p["bracket"]
+
+
+def draw_label(canvas: "Canvas", x: float, y: float, label: TextLike, size: float = TEXT, anchor: str = "start",
+               angle: float = 0.0) -> float:
+    """Draw a dimension text (plain or :class:`Label`) with its baseline at y. Returns its width."""
+    if not isinstance(label, Label) or (not label.stacked and not label.framed):
+        return canvas.text(x, y, str(label.text if isinstance(label, Label) else label), size, anchor, angle)
+    p = _parts(label, size)
+    w = label_width(label, size)
+    shift = {"start": 0.0, "middle": -w / 2.0, "end": -w}[anchor]
+    ca, sa = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+
+    def at(u: float, v: float) -> Point:
+        return (x + (u + shift) * ca - v * sa, y + (u + shift) * sa + v * ca)
+
+    u = p["pad"]
+    base = at(u, 0.0)
+    canvas.text(base[0], base[1], label.text, size, "start", angle)
+    if label.framed:
+        top = 0.72 * size + p["pad"] + 0.3
+        corners = [at(0.0, -p["pad"] - 0.3), at(u + p["main"] + p["pad"], -p["pad"] - 0.3),
+                   at(u + p["main"] + p["pad"], top), at(0.0, top)]
+        canvas.polyline(corners, THIN, closed=True)
+    u += p["main"] + p["pad"] + p["gap"]
+    if label.stacked:
+        ss = size * label.scale
+        v_low, v_up = 0.0, ss * 1.3
+        v_bottom, v_top = -0.2 * size, v_up + 0.75 * ss
+        if p["bracket"]:
+            _bracket(canvas, at, u + p["bracket"] * 0.75, v_bottom, v_top, -1.0)
+            u += p["bracket"]
+        for text, v in ((label.upper, v_up), (label.lower, v_low)):
+            if text:
+                q = at(u, v)
+                canvas.text(q[0], q[1], text, ss, "start", angle)
+        u += p["stack"]
+        if p["bracket"]:
+            _bracket(canvas, at, u + p["bracket"] * 0.25, v_bottom, v_top, 1.0)
+    return w
+
+
+def _bracket(canvas: "Canvas", at: Any, u: float, v0: float, v1: float, side: float) -> None:
+    """A round bracket from v0 to v1 at u, bulging towards ``side`` (-1 left, +1 right)."""
+    n = 8
+    half = (v1 - v0) / 2.0
+    bulge = 0.18 * (v1 - v0)
+    pts = []
+    for i in range(n + 1):
+        t = -1.0 + 2.0 * i / n
+        pts.append(at(u + side * bulge * (1 - t * t), v0 + half * (1 + t)))
+    canvas.polyline(pts, THIN)
 
 
 # ----------------------------------------------------------------------
@@ -359,45 +516,124 @@ _TB_CELLS = (
     ("units", "Units", 55, 80, 0, 9),
     ("projection", "Projection", 80, 130, 0, 9),
     ("sheet", "Sheet", 130, 180, 0, 9),
+    ("general_tolerance", "General tolerances", 0, 65, 32, 41),
+    ("surface_finish", "Surface finish", 65, 120, 32, 41),
+    ("approved_by", "Approved by", 120, 180, 32, 41),
 )
 
 
 def draw_sheet(canvas: Canvas, fields: Dict[str, str], projection: str = "first_angle",
-               editable: bool = False) -> Rect:
-    """Frame, centring marks and title block. Returns the title block's rectangle.
+               editable: bool = False, zones: bool = True, finish_symbol: Optional[bool] = None) -> Rect:
+    """Frame, centring marks, grid reference zones and title block. Returns the title block's rectangle.
 
     ``editable`` emits the field values as TechDraw editable texts (for the template SVG).
+    ``finish_symbol`` draws the surface texture symbol in front of the surface finish (default: when
+    the field has a value).
     """
     w, h = canvas.width, canvas.height
     f = frame_rect(w, h)
-    canvas.rect(f, FRAME_WIDTH)
-    # centring marks (ISO 5457)
-    cx, cy = (f.x0 + f.x1) / 2.0, (f.y0 + f.y1) / 2.0
-    canvas.line(cx, 0.0 + 5.0, cx, f.y0, FRAME_WIDTH)
-    canvas.line(cx, h - 5.0, cx, f.y1, FRAME_WIDTH)
-    canvas.line(5.0, cy, f.x0, cy, FRAME_WIDTH)
-    canvas.line(w - 5.0, cy, f.x1, cy, FRAME_WIDTH)
+    with canvas.on("BORDER"):
+        canvas.rect(f, FRAME_WIDTH)
+        # centring marks (ISO 5457)
+        cx, cy = (f.x0 + f.x1) / 2.0, (f.y0 + f.y1) / 2.0
+        canvas.line(cx, 0.0 + 5.0, cx, f.y0, FRAME_WIDTH)
+        canvas.line(cx, h - 5.0, cx, f.y1, FRAME_WIDTH)
+        canvas.line(5.0, cy, f.x0, cy, FRAME_WIDTH)
+        canvas.line(w - 5.0, cy, f.x1, cy, FRAME_WIDTH)
+        if zones:
+            draw_zones(canvas)
 
     tb = title_block_rect(w, h)
-    canvas.rect(tb, 0.5)
-    for name, label, x0, x1, y0, y1 in _TB_CELLS:
-        cell = Rect(tb.x0 + x0, tb.y0 + y0, tb.x0 + x1, tb.y0 + y1)
-        canvas.rect(cell, THIN)
-        canvas.text(cell.x0 + 1.2, cell.y1 - 2.4, label, SMALL_TEXT)
-        if name == "projection":
-            draw_projection_symbol(canvas, cell.x0 + cell.w / 2.0, cell.y0 + 3.3, projection)
-            continue
-        if name == "units":
-            canvas.text(cell.x0 + 1.5, cell.y0 + 1.8, "mm", TEXT)
-            continue
-        size = 5.0 if name == "title" else TEXT
-        y = cell.y0 + (4.5 if name in ("title", "drawing_number") else 1.8)
-        value = str(fields.get(name, "") or "")
-        if editable:
-            canvas.field(name, cell.x0 + 1.5, y, value, size, cell.w - 3.0)
-        else:
-            canvas.text(cell.x0 + 1.5, y, value, size, max_width=cell.w - 3.0)
+    if finish_symbol is None:
+        finish_symbol = bool(str(fields.get("surface_finish", "") or "").strip())
+    with canvas.on("TITLE"):
+        canvas.rect(tb, 0.5)
+        for name, label, x0, x1, y0, y1 in _TB_CELLS:
+            cell = Rect(tb.x0 + x0, tb.y0 + y0, tb.x0 + x1, tb.y0 + y1)
+            canvas.rect(cell, THIN)
+            canvas.text(cell.x0 + 1.2, cell.y1 - 2.4, label, SMALL_TEXT)
+            if name == "projection":
+                draw_projection_symbol(canvas, cell.x0 + cell.w / 2.0, cell.y0 + 3.3, projection)
+                continue
+            if name == "units":
+                canvas.text(cell.x0 + 1.5, cell.y0 + 1.8, "mm", TEXT)
+                continue
+            size = 5.0 if name == "title" else TEXT
+            y = cell.y0 + (4.5 if name in ("title", "drawing_number") else 1.8)
+            x = cell.x0 + 1.5
+            if name == "surface_finish" and finish_symbol:
+                x += draw_surface_symbol(canvas, x + 0.3, cell.y0 + 1.0, 4.6) + 0.8
+            value = str(fields.get(name, "") or "")
+            if editable:
+                canvas.field(name, x, y, value, size, cell.x1 - 1.5 - x)
+            else:
+                canvas.text(x, y, value, size, max_width=cell.x1 - 1.5 - x)
     return tb
+
+
+def zone_bounds(width: float, height: float) -> Tuple[List[float], List[float]]:
+    """x and y boundaries of the ISO 5457 grid fields: every 50 mm from the centring marks, out to the frame."""
+    f = frame_rect(width, height)
+    out = []
+    for lo, hi in ((f.x0, f.x1), (f.y0, f.y1)):
+        c = (lo + hi) / 2.0
+        n = int(math.ceil((hi - c) / ZONE_FIELD - 1e-9))
+        cuts = sorted({max(lo, min(hi, c + k * ZONE_FIELD)) for k in range(-n, n + 1)})
+        out.append(cuts)
+    return out[0], out[1]
+
+
+ZONE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"  # ISO 5457: capital letters without I and O
+
+
+def draw_zones(canvas: Canvas) -> None:
+    """Grid reference zones (ISO 5457): numbered columns (left to right) and lettered rows (top down)
+    in a band outside the frame, on all four sides."""
+    w, h = canvas.width, canvas.height
+    f = frame_rect(w, h)
+    o = Rect(f.x0 - ZONE_BAND, f.y0 - ZONE_BAND, f.x1 + ZONE_BAND, f.y1 + ZONE_BAND)
+    canvas.rect(o, THIN)
+    xs, ys = zone_bounds(w, h)
+    for x in xs[1:-1]:
+        canvas.line(x, o.y0, x, f.y0, THICK)
+        canvas.line(x, f.y1, x, o.y1, THICK)
+    for y in ys[1:-1]:
+        canvas.line(o.x0, y, f.x0, y, THICK)
+        canvas.line(f.x1, y, o.x1, y, THICK)
+    size = 3.5 if ZONE_BAND >= 5 else 2.5
+    for i in range(len(xs) - 1):
+        mx = (xs[i] + xs[i + 1]) / 2.0
+        for band_y in (o.y0 + ZONE_BAND / 2.0, f.y1 + ZONE_BAND / 2.0):
+            canvas.text(mx, band_y - 0.36 * size, str(i + 1), size, "middle")
+    rows = len(ys) - 1
+    for j in range(rows):
+        my = (ys[j] + ys[j + 1]) / 2.0
+        letter = ZONE_LETTERS[(rows - 1 - j) % len(ZONE_LETTERS)]
+        for band_x in (o.x0 + ZONE_BAND / 2.0, f.x1 + ZONE_BAND / 2.0):
+            canvas.text(band_x, my - 0.36 * size, letter, size, "middle")
+
+
+def zone_of(width: float, height: float, x: float, y: float) -> str:
+    """The grid zone (e.g. 'C4') of a sheet point."""
+    xs, ys = zone_bounds(width, height)
+    col = max(1, min(len(xs) - 1, sum(1 for b in xs[1:-1] if x >= b) + 1))
+    row = max(0, min(len(ys) - 2, sum(1 for b in ys[1:-1] if y >= b)))
+    return "%s%d" % (ZONE_LETTERS[(len(ys) - 2 - row) % len(ZONE_LETTERS)], col)
+
+
+def draw_surface_symbol(canvas: Canvas, x: float, y: float, height: float = 5.2) -> float:
+    """ISO 21920-1 (formerly ISO 1302) surface texture symbol 'material removal required', its tip
+    at (x, y) on the left; the long leg's extension line covers the text written after it. Returns
+    the width up to the long leg's top."""
+    t = math.tan(math.radians(30.0))
+    short, long_ = height * 0.55, height
+    tip = (x + short * t, y)
+    left = (tip[0] - short * t, y + short)
+    top = (tip[0] + long_ * t, y + long_)
+    canvas.polyline([left, tip, top], THIN)
+    canvas.line(left[0], left[1], tip[0] + short * t, y + short, THIN)  # bar: material removal required
+    canvas.line(top[0], top[1], top[0] + 2.5 * height, top[1], THIN)
+    return top[0] - x
 
 
 def draw_projection_symbol(canvas: Canvas, cx: float, cy: float, projection: str) -> None:
@@ -419,10 +655,10 @@ def draw_projection_symbol(canvas: Canvas, cx: float, cy: float, projection: str
 
 
 def template_svg(width: float, height: float, projection: str = "first_angle",
-                 fields: Optional[Dict[str, str]] = None) -> str:
-    """The TechDraw page template: frame and title block with editable fields."""
+                 fields: Optional[Dict[str, str]] = None, zones: bool = True, finish_symbol: bool = False) -> str:
+    """The TechDraw page template: frame, zones and title block with editable fields."""
     canvas = Canvas(width, height)
-    draw_sheet(canvas, fields or {}, projection, editable=True)
+    draw_sheet(canvas, fields or {}, projection, editable=True, zones=zones, finish_symbol=finish_symbol)
     return to_svg(canvas, title="CAD Copilot drawing template", background=False, template=True)
 
 
@@ -436,10 +672,12 @@ TEXT_LIFT = 1.0  # baseline above the dimension line
 LABEL_TO_LINE = TEXT_LIFT + 0.36 * TEXT  # label centre (TechDraw's X/Y) to dimension line
 
 
-def draw_linear_dimension(canvas: Canvas, p1: Point, p2: Point, label: Point, text: str, kind: str = "x") -> None:
+def draw_linear_dimension(canvas: Canvas, p1: Point, p2: Point, label: Point, text: TextLike,
+                          kind: str = "x") -> Dict[str, Any]:
     """Linear dimension between p1 and p2. kind: 'x' (horizontal), 'y' (vertical) or 'aligned'.
 
     ``label`` is the centre of the text, as TechDraw stores it; the dimension line runs just below it.
+    Returns the definition points a DXF DIMENSION entity needs.
     """
     if kind == "x":
         u = (1.0, 0.0)
@@ -468,7 +706,7 @@ def draw_linear_dimension(canvas: Canvas, p1: Point, p2: Point, label: Point, te
             a, b = pt(s, tp + sign * EXT_GAP), pt(s, t_line + sign * EXT_OVER)
             canvas.line(a[0], a[1], b[0], b[1])
     s_text = label[0] * u[0] + label[1] * u[1]
-    tw = text_width(text)
+    tw = label_width(text)
     line_lo, line_hi = min(lo, s_text - tw / 2.0), max(hi, s_text + tw / 2.0)
     inside = hi - lo >= 2 * ARROW_LENGTH + 1.0
     if not inside:  # too narrow: arrows outside, pointing in
@@ -480,17 +718,19 @@ def draw_linear_dimension(canvas: Canvas, p1: Point, p2: Point, label: Point, te
     canvas.arrow(pt(hi, t_line), (u[0] * sign, u[1] * sign))
     angle = math.degrees(math.atan2(u[1], u[0]))
     base = pt(s_text, t_line + TEXT_LIFT)
-    canvas.text(base[0], base[1], text, TEXT, "middle", angle)
+    draw_label(canvas, base[0], base[1], text, TEXT, "middle", angle)
+    return {"dxf_type": 1 if kind == "aligned" else 0, "p1": p1, "p2": p2, "defpoint": pt(s2, t_line),
+            "text_point": pt(s_text, t_line + TEXT_LIFT + 0.36 * TEXT), "angle": {"x": 0.0, "y": 90.0}.get(kind, angle)}
 
 
-def draw_radial_dimension(canvas: Canvas, center: Point, radius: float, label: Point, text: str,
-                          kind: str = "radius") -> None:
+def draw_radial_dimension(canvas: Canvas, center: Point, radius: float, label: Point, text: TextLike,
+                          kind: str = "radius") -> Dict[str, Any]:
     """Radius, diameter or leader (hole callout) to a circle.
 
     ``label`` is the centre of the text, as TechDraw stores it. The text sits on a shoulder line; the
     leader runs from the circle to the shoulder's near end.
     """
-    tw = text_width(text)
+    tw = label_width(text)
     base_y = label[1] - 0.36 * TEXT
     shoulder_y = base_y - TEXT_LIFT
     right = label[0] >= center[0]
@@ -510,10 +750,15 @@ def draw_radial_dimension(canvas: Canvas, center: Point, radius: float, label: P
         canvas.line(on[0], on[1], near[0], near[1])
         canvas.arrow(on, (-u[0], -u[1]))
     canvas.line(near[0], near[1], far_end[0], far_end[1])
-    canvas.text(label[0], base_y, text, TEXT, "middle")
+    draw_label(canvas, label[0], base_y, text, TEXT, "middle")
+    opposite = (center[0] - u[0] * radius, center[1] - u[1] * radius)
+    if kind == "radius":
+        return {"dxf_type": 4, "defpoint": center, "p2": on, "text_point": label}
+    return {"dxf_type": 3, "defpoint": opposite, "p2": on, "text_point": label}
 
 
-def draw_angle_dimension(canvas: Canvas, vertex: Point, d1: Point, d2: Point, label: Point, text: str) -> None:
+def draw_angle_dimension(canvas: Canvas, vertex: Point, d1: Point, d2: Point, label: Point,
+                         text: TextLike) -> Dict[str, Any]:
     """Angle between rays d1 and d2 from ``vertex``; the arc passes through ``label``."""
     r = max(math.hypot(label[0] - vertex[0], label[1] - vertex[1]), 4.0)
     a1 = math.degrees(math.atan2(d1[1], d1[0]))
@@ -528,11 +773,15 @@ def draw_angle_dimension(canvas: Canvas, vertex: Point, d1: Point, d2: Point, la
         canvas.arrow(tip, (-math.sin(t) * sign, math.cos(t) * sign))
     mid = math.radians(a1 + sweep / 2.0)
     c, s = math.cos(mid), math.sin(mid)
-    tw = text_width(text)
+    tw = label_width(text)
     # put the text just outside the arc, on the bisector
     pos = (vertex[0] + (r + 1.5) * c + (tw / 2.0) * (1 if c > 0.2 else (-1 if c < -0.2 else 0)),
            vertex[1] + (r + 1.5) * s + (0.0 if s >= -0.2 else -TEXT))
-    canvas.text(pos[0], pos[1], text, TEXT, "middle")
+    draw_label(canvas, pos[0], pos[1], text, TEXT, "middle")
+    u1, u2 = _unit(d1), _unit(d2)
+    return {"dxf_type": 2, "p1": vertex, "p2": (vertex[0] + u1[0] * r, vertex[1] + u1[1] * r), "p3": vertex,
+            "defpoint": (vertex[0] + u2[0] * r, vertex[1] + u2[1] * r),
+            "arc_point": (vertex[0] + r * c, vertex[1] + r * s), "text_point": pos}
 
 
 def draw_section_line(canvas: Canvas, a: Point, b: Point, view_dir: Point, symbol: str) -> None:
@@ -705,19 +954,21 @@ def _centre(area: Rect, blocked: List[Rect], rects: List[Rect], gap: float) -> L
 def layout_views(width: float, height: float, group: Dict[str, Tuple[float, float]],
                  extras: List[Tuple[str, float, float]], margins: Dict[str, Sequence[float]],
                  projection: str = "first_angle", scale: Optional[float] = None,
-                 max_scale: Optional[float] = None, gap: float = VIEW_GAP) -> Dict[str, Any]:
+                 max_scale: Optional[float] = None, gap: float = VIEW_GAP, blocked: Sequence[Rect] = (),
+                 view_scales: Optional[Callable[[str, float], float]] = None) -> Dict[str, Any]:
     """Choose a scale and place the views on the sheet.
 
     ``group`` maps orthographic roles (front, top, ...) to their model size (w, h) in mm; they are
     aligned around the front view by projection rules. ``extras`` are free views (iso, sections) as
     (key, w, h). With ``scale`` None the largest standard scale that fits is chosen (not above
-    ``max_scale``, default :data:`AUTO_MAX_SCALE`).
+    ``max_scale``, default :data:`AUTO_MAX_SCALE`). ``blocked`` are further areas to keep free (parts
+    list, notes); ``view_scales(key, scale)`` gives an extra view its own scale (detail views).
 
     Returns {scale, fits, positions: {key: (x, y) centre on the sheet}, boxes: {key: Rect incl. margins},
-    needed: (w, h) of the arrangement at the chosen scale}.
+    needed: (w, h) of the arrangement at the chosen scale, scales: {extra key: its scale}}.
     """
     area = frame_rect(width, height).expanded(-3.0)
-    tb = title_block_rect(width, height)
+    obstacles = [title_block_rect(width, height)] + list(blocked)
     if scale is not None:
         candidates = [scale]
     else:
@@ -730,16 +981,18 @@ def layout_views(width: float, height: float, group: Dict[str, Tuple[float, floa
         items: List[Tuple[str, float, float]] = []
         if gbox is not None:
             items.append(("__group__", gbox.w, gbox.h))
+        scales: Dict[str, float] = {}
         for key, w, h in extras:
             ml, mr, mb, mt = _margin(margins, key)
-            items.append((key, w * s + ml + mr, h * s + mb + mt))
-        packed = _pack(area, [tb], [(w, h) for _, w, h in items], gap)
+            vs = scales[key] = view_scales(key, s) if view_scales is not None else s
+            items.append((key, w * vs + ml + mr, h * vs + mb + mt))
+        packed = _pack(area, obstacles, [(w, h) for _, w, h in items], gap)
         fits = packed is not None
         if packed is None:
             # best effort: everything at the top left, overlapping if need be
             packed = [Rect(area.x0, area.y1 - h, area.x0 + w, area.y1) for _, w, h in items]
         else:
-            packed = _centre(area, [tb], packed, gap)
+            packed = _centre(area, obstacles, packed, gap)
         positions: Dict[str, Point] = {}
         boxes: Dict[str, Rect] = {}
         for (key, _w, _h), rect in zip(items, packed):
@@ -757,7 +1010,8 @@ def layout_views(width: float, height: float, group: Dict[str, Tuple[float, floa
                 positions[key] = (rect.x0 + ml + (rect.w - ml - mr) / 2.0, rect.y0 + mb + (rect.h - mb - mt) / 2.0)
                 boxes[key] = rect
         needed = (sum(w for _, w, _h in items), max([h for _, _w, h in items] or [0.0]))
-        result = {"scale": s, "fits": fits, "positions": positions, "boxes": boxes, "needed": needed}
+        result = {"scale": s, "fits": fits, "positions": positions, "boxes": boxes, "needed": needed,
+                  "scales": scales}
         if fits:
             return result
     return result
@@ -777,11 +1031,12 @@ def _xml(text: str) -> str:
     return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
 
 
-def _items(canvas: Canvas, keep_fields: bool = False) -> Iterable[Dict[str, Any]]:
+def canvas_items(canvas: Canvas, keep_fields: bool = False) -> Iterable[Dict[str, Any]]:
     """The canvas items, with title-block fields drawn as plain text unless ``keep_fields``."""
     for it in canvas.items:
         if it["kind"] == "field" and not keep_fields:
             sub = Canvas(canvas.width, canvas.height)
+            sub.layer = it.get("layer", "0")
             sub.text(it["x"], it["y"], it["text"], it["size"], max_width=it["max_width"])
             for sub_item in sub.items:
                 yield sub_item
@@ -804,7 +1059,7 @@ def to_svg(canvas: Canvas, title: str = "", background: bool = True, template: b
     if background:
         out.append('<rect x="0" y="0" width="%s" height="%s" fill="#ffffff"/>' % (_n(w), _n(h)))
     out.append('<g fill="none" stroke="#000000" stroke-linecap="round" stroke-linejoin="round">')
-    for it in _items(canvas, keep_fields=template):
+    for it in canvas_items(canvas, keep_fields=template):
         kind = it["kind"]
         if kind == "path":
             d = []
@@ -851,7 +1106,7 @@ def to_pdf(canvas: Canvas, title: str = "", producer: str = "CAD Copilot") -> by
     """A one-page PDF of the canvas: vector lines, curves and Helvetica text."""
     k = 72.0 / 25.4
     ops: List[str] = ["q %.6f 0 0 %.6f 0 0 cm 1 J 1 j 0 G 0 g" % (k, k)]
-    for item in _items(canvas):
+    for item in canvas_items(canvas):
         if item["kind"] == "path":
             ops.append("%s w %s" % (_n(item["width"]), "[%s] 0 d" % " ".join(_n(x) for x in item["dash"])
                                     if item["dash"] else "[] 0 d"))

@@ -246,9 +246,11 @@ def test_view_axes():
 
 def test_drawing_tools_are_registered():
     reg = build_registry()
-    for name in ("create_drawing", "add_dimensions", "add_section_view", "export_drawing", "get_drawing_info"):
+    for name in ("create_drawing", "add_dimensions", "add_section_view", "add_detail_view", "set_tolerance",
+                 "update_drawing", "export_drawing", "get_drawing_info"):
         assert name in reg
     assert reg.get("create_drawing").mutates and reg.get("add_dimensions").mutates
-    assert reg.get("add_section_view").mutates
+    assert reg.get("add_section_view").mutates and reg.get("add_detail_view").mutates
+    assert reg.get("set_tolerance").mutates and reg.get("update_drawing").mutates
     assert not reg.get("export_drawing").mutates and not reg.get("get_drawing_info").mutates
     assert not any(reg.get(n).requires_gui for n in ("create_drawing", "export_drawing"))

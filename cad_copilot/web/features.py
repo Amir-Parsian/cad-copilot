@@ -190,6 +190,21 @@ FEATURES: Tuple[Feature, ...] = (
        "Add a view of the part cut by a plane to a drawing.",
        "section cross-section cut view a-a drawing", "add_section_view",
        "Add a section view through the middle of the part to the drawing."),
+    _f("detail-view", "Detail view", "Drawings",
+       "Show a small region of a view enlarged, e.g. DETAIL A (2:1), circled and lettered on its view.",
+       "detail view enlarged zoom magnified close-up region circle drawing", "add_detail_view",
+       "Add a detail view of the counterbored hole at 2:1."),
+    _f("tolerances", "Tolerances and fits", "Drawings",
+       "Put ± tolerances, deviations, limits or ISO 286 fits (H7, g6) on drawing dimensions.",
+       "tolerance tolerances fit fits iso 286 h7 g6 deviation limits plus minus basic gd&t precision",
+       "set_tolerance",
+       "Give the bore an H7 fit and the overall length ±0.1."),
+    _f("drawing-sheet", "Title block, notes and parts list", "Drawings",
+       "Fill in the title block (general tolerance, surface finish, approval), notes, centre lines, "
+       "and the parts list with balloons for assemblies.",
+       "title block notes general tolerance iso 2768 surface finish parts list bom balloons centre lines "
+       "centerlines zones", "update_drawing",
+       "Add the note 'Break all sharp edges' and set the general tolerance to ISO 2768-f."),
     # -- assemblies --------------------------------------------------------------------------------
     _f("assembly", "Assembly", "Assemblies",
        "Put parts together in an assembly; repeated parts share their geometry.",

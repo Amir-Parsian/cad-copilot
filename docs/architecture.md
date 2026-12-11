@@ -452,13 +452,18 @@ is the same page the web app serves, so there is one UI to maintain.
 
 ## Drawings (TechDraw)
 
-`create_drawing`, `add_dimensions`, `add_section_view`, `export_drawing` and `get_drawing_info` make
-2D drawings with TechDraw ([user guide](drawings.md)). They are split over four modules:
+`create_drawing`, `add_dimensions`, `add_section_view`, `add_detail_view`, `set_tolerance`,
+`update_drawing`, `export_drawing` and `get_drawing_info` make 2D drawings with TechDraw
+([user guide](drawings.md)). They are split over these modules:
 
 | Module | What it does | Needs FreeCAD |
 |---|---|---|
-| `drawing_sheet.py` | sheet sizes and scales, title-block template, view layout, dimension drawing, SVG and PDF writer | no |
+| `drawing_sheet.py` | sheet sizes and scales, frame, zones and title-block template, view layout, dimension drawing (with stacked tolerances), the canvas with layers, SVG and PDF writer | no |
+| `drawing_annotations.py` | tolerance formats, centre marks and lines, bolt circles, detail outlines, balloons, parts list, notes | no |
+| `drawing_dxf.py` | the canvas as DXF R12 with layers, line types and DIMENSION blocks | no |
+| `standards.py` | ISO 286 fits and ISO 2768 general tolerances (with the screw and hole tables) | no |
 | `drawing_geometry.py` | view edges and vertices, 3D-to-view mapping, hole detection and callouts, waiting for projections | inside functions |
+| `drawing_features.py` | centre lines and bolt circles of a view, detail scales, balloon anchors, parts-list rows, tolerances on dimensions | inside functions |
 | `drawing_pages.py` | page settings, layout of a page's views, dimension placement, automatic dimensions, built-in page renderer | inside functions |
 | `drawing_tools.py` | the tools | inside functions |
 
@@ -488,13 +493,27 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
   of the view they belong to (`CopilotPlace`) and what they measure (`CopilotRole`, used to avoid
   duplicates). Each `add_dimensions` call stacks them again by size, recomputes the margins and
   lays the page out again.
-- **Exports.** DXF comes from `TechDraw.writeDXFPage`, which works without the GUI. PDF and SVG come
-  from `TechDrawGui` when the GUI runs: the page's window is opened first (exporting a page that was
-  never opened crashes FreeCAD 26.x), and the previously active window (usually the 3D view, which
-  `capture_view` needs) is activated again. Headless, `render_page()` redraws the page from the
-  projected edges and `to_svg()` / `to_pdf()` write it. The PDF writer covers what drawings need:
-  lines, Bezier curves, filled arrowheads and Helvetica text in WinAnsi encoding. Symbols that
-  fonts may lack (⌴ ⌵ ↧) are drawn as lines.
+- **Exports.** `render_page()` draws the page onto a `Canvas` (sheet, projected edges, centre lines,
+  sections, details, dimensions, balloons, parts list, notes), each item on a layer and each
+  dimension in a group with its DXF geometry; `to_svg()`, `to_pdf()` and `to_dxf()` write it, so the
+  three formats show the same sheet, with or without the GUI. The PDF writer covers what drawings
+  need: lines, Bezier curves, filled arrowheads and Helvetica text in WinAnsi encoding. Symbols
+  that fonts may lack (⌴ ⌵ ↧) are drawn as lines. `TechDraw.writeDXFPage` (no frame or title
+  block) and `TechDrawGui`'s PDF/SVG export are kept behind `renderer: "freecad"`, and the GUI
+  export is used automatically for pages with TechDraw objects the renderer does not know. For the
+  GUI export the page's window is opened first (exporting a page that was never opened crashes
+  FreeCAD 26.x), and the previously active window (usually the 3D view, which `capture_view`
+  needs) is activated again.
+- **Annotations TechDraw cannot make headless.** Centre lines and bolt circles are found from the
+  model (full cylinders, coaxial ones merged, and equal holes evenly spaced on a circle) and drawn
+  by the renderer only; TechDraw's cosmetic centre lines need the GUI's selection. Detail views,
+  balloons and tolerances are TechDraw objects and properties (`DrawViewDetail`,
+  `DrawViewBalloon`, `OverTolerance` …), so FreeCAD's page shows them too; the copilot's tolerance
+  record (`CopilotTolerance`, JSON) keeps the kind (limits, fit) TechDraw cannot express and lets
+  fit deviations follow the measured size. The parts list and notes are `DrawViewSymbol`s placed in
+  blocks reserved above the title block, which the layout keeps free. A detail view's size cannot
+  be predicted from the model, so `settle()` waits for its edges to stop changing once and then
+  remembers its inputs.
 - **Context.** Pages appear in `<freecad_context>` and `get_document_info` as one line each
   ("A3 sheet, 1:1, 4 views, 12 dimensions"); their views, dimensions and templates are left out.
 
