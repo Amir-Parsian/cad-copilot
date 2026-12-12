@@ -72,7 +72,7 @@ include = [
     "/cad_copilot", "/tests", "/bench", "/docs", "/InitGui.py", "/package.xml", "/install.sh", "/install.ps1",
     "/README.md", "/LICENSE",
 ]
-exclude = ["__pycache__", "*.py[cod]"]
+exclude = ["__pycache__", "*.py[cod]", "/docs/demo"]  # the demo film (7 MB) stays on GitHub
 core-metadata-version = "2.4"
 
 [tool.hatch.metadata.hooks.fancy-pypi-readme]

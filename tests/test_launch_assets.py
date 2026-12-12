@@ -97,3 +97,48 @@ def test_demo_calls_are_valid_tool_calls(demo):
         assert name in reg, name
         reg.prepare(ToolCall("c%d" % i, name, args))  # raises on a schema mismatch
     assert demo.STEPS[-1][0].startswith("Made an A3 drawing")
+
+
+@pytest.fixture
+def showcase():
+    sys.path.insert(0, os.path.join(ROOT, "tools", "demo"))
+    try:
+        import showcase_model
+    finally:
+        sys.path.pop(0)
+    return showcase_model
+
+
+def test_showcase_calls_are_valid_tool_calls(showcase):
+    """The demo film's scripted steps call registered tools with arguments that validate."""
+    from cad_copilot.llm.types import ToolCall
+    from cad_copilot.tools import build_registry
+
+    reg = build_registry()
+    result = json.dumps({"created": {"name": "Obj"}, "elements": [{"name": "Edge1"}, {"name": "Face2"}],
+                         "mass_g": 2098.75})
+    calls, previous = [], []
+    for step in showcase.STEPS:
+        text, step_calls = step([result] * max(1, len(previous))) if callable(step) else step
+        assert isinstance(text, str)
+        calls += step_calls
+        previous = step_calls
+    names = [c[0] for c in calls]
+    assert names.count("set_property") == 6 and "add_section_view" in names, names
+    for i, (name, args) in enumerate(calls):
+        assert name in reg, name
+        reg.prepare(ToolCall("c%d" % i, name, args))  # raises on a schema mismatch
+    assert len(showcase.PROMPTS) == 3
+
+
+def test_demo_film_is_in_the_repository():
+    if not os.path.isdir(os.path.join(ROOT, "docs", "demo")):
+        pytest.skip("the source distribution leaves the film out (pyproject.toml)")
+    film = os.path.join(ROOT, "docs", "demo", "cad-copilot-demo.mp4")
+    poster = os.path.join(ROOT, "docs", "demo", "poster.png")
+    with open(film, "rb") as fh:
+        assert fh.read(12)[4:8] == b"ftyp"  # an MP4
+    assert os.path.getsize(film) < 12 * 1024 * 1024, "keep the film small enough for a git repository"
+    assert png_size(poster) == (1280, 720)
+    assert os.path.getsize(poster) <= MAX_IMAGE_BYTES
+    assert "docs/demo/cad-copilot-demo.mp4" in read("README.md")

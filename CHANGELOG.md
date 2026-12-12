@@ -21,6 +21,10 @@ Launch-readiness work: fixes for the 15 gaps found in a review of the product.
   `cad-copilot bench --table` for a Markdown pass-rate table by model ([docs/results.md](docs/results.md)),
   and a CADGenBench adapter that packages a submission without uploading it
   ([docs/cadgenbench.md](docs/cadgenbench.md)).
+- **Demo film**: [`docs/demo/cad-copilot-demo.mp4`](docs/demo/cad-copilot-demo.mp4), 1 min 48 s of the
+  real app: a pillow block from one sentence, changed in place, checked for milling and fixed by hand,
+  drawn with a section and downloaded as STEP. `tools/demo/make_demo.py` records it again
+  ([docs/launch.md](docs/launch.md#the-demo-film)).
 - **First run**: a welcome screen with template cards (enclosure, bracket, flange, shaft, laser-cut
   plate, drawing, changing a STEP file), and recorded demos that replay through the real tools and
   FreeCAD with no API key ([docs/first-run.md](docs/first-run.md)).

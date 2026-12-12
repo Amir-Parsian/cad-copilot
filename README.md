@@ -17,6 +17,16 @@ the 3D view with the Fillet and Chamfer commands above them, and their propertie
 ([tools/screenshots](tools/screenshots/make_screenshots.py)); the geometry, the drawing and the window are
 real.</sub>
 
+**Watch the demo (1 min 48 s):** [![One sentence becomes a pillow-block bearing housing; the bearing is
+changed in place, the part is checked for CNC milling and fixed by hand, a drawing with a section is made,
+and the part is cut open in the 3D view](docs/demo/poster.png)](docs/demo/cad-copilot-demo.mp4)
+
+<sub>A pillow block for a 6204 bearing from one sentence, changed to a 6206 in place, checked for 3-axis
+milling from the ribbon (two sharp corners), filleted by hand from two edges picked in the 3D view, drawn
+on A3 with a section through the bore, cut open with a section plane and downloaded as STEP. Recorded in
+the real app with FreeCAD; the model's replies are a scripted replay
+([tools/demo](tools/demo/make_demo.py)).</sub>
+
 An AI CAD copilot with its own interface and [FreeCAD](https://www.freecad.org) as the engine in the
 background. Describe a part in plain language, and the copilot builds or changes it through FreeCAD
 tools. It sketches, extrudes, pockets, fillets, applies booleans, assigns materials, measures mass and

@@ -7,6 +7,7 @@ below has been run, no setting changed, nothing published.
 - [Social preview](#social-preview)
 - [Release checklist](#release-checklist)
 - [Screenshots](#screenshots): how the README images are made and refreshed
+- [The demo film](#the-demo-film): how `docs/demo/cad-copilot-demo.mp4` is made, and where to post it
 - [The name](#the-name-cad-copilot-and-adam-cad-copilot): the collision with "Adam CAD Copilot", other
   similar names, five alternatives and a recommendation
 
@@ -129,6 +130,56 @@ python3 tools/screenshots/make_screenshots.py --freecad /path/to/freecadcmd --ke
 
 Look at every image before committing. They are kept small (palette PNGs, 30 to 200 KB each; the
 animation about 220 KB); keep it that way.
+
+## The demo film
+
+[`docs/demo/cad-copilot-demo.mp4`](demo/cad-copilot-demo.mp4) (1920 × 1080, 1 min 48 s, about 7 MB, no
+sound) is the one to post in an announcement, on the release page or in a talk;
+[`docs/demo/poster.png`](demo/poster.png) is its preview image, and the README shows it linked to the
+film. It tells one story in six captioned steps:
+
+1. one sentence becomes a pillow block for a 6204 bearing (base, bolt holes, housing, seat, bore, grey
+   cast iron, 2.10 kg), built tool call by tool call;
+2. "the shaft is 30 mm now": the copilot changes the seat, bore and housing in place to fit a 6206;
+3. the user runs the ribbon's **Machinability** check (no model call): two sharp inside corners an end
+   mill cannot cut, shown in orange on the part;
+4. the user picks those two edges in the 3D view (orbiting to reach the hidden one), fillets them with the
+   ribbon and checks again: ready to mill;
+5. the copilot makes an A3 drawing with a section through the bore, dimensions and hole callouts, which
+   opens in the preview;
+6. the part is cut open with the section plane, turned around and downloaded as STEP.
+
+Like the screenshots, only the model is scripted:
+[`tools/demo/showcase_model.py`](../tools/demo/showcase_model.py) answers the three requests with fixed
+tool calls over the OpenAI-compatible protocol. Everything else is the real app with a real FreeCAD,
+driven by [`tools/demo/record.js`](../tools/demo/record.js) the way a person would use it: every click,
+drag and key press is a real one. The recorder keeps the browser's own screencast, and
+[`tools/demo/make_demo.py`](../tools/demo/make_demo.py) composes the film: the window on a plain
+background, the mouse pointer and its clicks drawn from the recorded positions (a headless browser draws
+no pointer), a caption per step, a title card that says the replies are scripted, and an end card. Waiting
+for FreeCAD and long typing play 1.3 to 3 times faster; nothing is cut.
+
+Before composing, `make_demo.py` checks what the page said along the way (the check found the two
+corners, the fillet made it pass, the drawing's files and the STEP download exist), so a take where
+something went wrong is not written. `tests/freecad/test_showcase_demo_freecad.py` runs the same
+conversation and ribbon commands in CI.
+
+To record it again after UI changes (needs FreeCAD, Node.js with Playwright's Chromium, Pillow and
+`ffmpeg` with libx264; about four minutes):
+
+```bash
+python3 tools/demo/make_demo.py --rehearse                 # every step once, fast, no film (30 s)
+python3 tools/demo/make_demo.py --keep /tmp/demo-take      # record and compose into docs/demo
+python3 tools/demo/make_demo.py --compose /tmp/demo-take   # compose again from a kept take
+```
+
+Watch the whole film before committing it.
+
+**Playing it on GitHub.** GitHub does not play a video file that is committed to the repository inside
+the README: the README shows the poster, and the link opens the file's page, where it can be downloaded.
+For a player inline in the README, the owner can drag the MP4 into the README editor on github.com (it is
+uploaded as a `user-attachments` link) and put that link on a line of its own in place of the poster. The
+same upload works in a release's notes and in issues.
 
 ## The name: "CAD Copilot" and "Adam CAD Copilot"
 
