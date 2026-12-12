@@ -307,7 +307,8 @@ is the same page the web app serves, so there is one UI to maintain.
   interactive prompt. The engine's output goes to `<projects>/.app/engine.log`; the end of it is
   shown when a start fails.
 - **Headless commands** (`cli.run_in_freecad`). `chat`, `serve`, `bench` and `mcp` started in a Python
-  that cannot import FreeCAD run again the same way: the first candidate (the app's remembered engine
+  that cannot import FreeCAD run again the same way, once their own checks of the command line and
+  settings have passed (`cli.without_freecad`), so a mistake costs no FreeCAD start: the first candidate (the app's remembered engine
   first) runs `engine_boot.py` with the command line in `CAD_COPILOT_ENGINE_ARGS`. On POSIX the process
   `exec`s FreeCAD, so the client's stdin, stdout, stderr and process id carry straight through (MCP's
   stdio protocol needs nothing else); on Windows it waits and passes on the exit status. Outside FreeCAD

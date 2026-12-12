@@ -13,6 +13,19 @@ os.environ["CAD_COPILOT_KEYRING"] = "off"
 
 
 @pytest.fixture(autouse=True)
+def _never_start_freecad(monkeypatch):
+    """No unit test starts a real FreeCAD. Where FreeCAD is installed but this Python cannot import it,
+    chat, serve, bench and mcp run themselves again inside FreeCAD, which on POSIX replaces the test
+    process. Tests of that step patch ``cli.run_in_freecad`` themselves (tests/test_headless.py)."""
+    from cad_copilot import cli
+
+    def refuse(args, argv):
+        pytest.fail("a unit test tried to run %r inside FreeCAD; patch cli.run_in_freecad" % (argv,), pytrace=False)
+
+    monkeypatch.setattr(cli, "run_in_freecad", refuse)
+
+
+@pytest.fixture(autouse=True)
 def _consent_and_keys():
     """Tests talk to fake or scripted model servers: every service counts as allowed, and keys stay in
     the settings file. tests/test_consent.py and tests/test_keystore.py set up their own."""

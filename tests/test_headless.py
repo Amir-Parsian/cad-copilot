@@ -18,6 +18,8 @@ from cad_copilot.desktop import engine as engine_module
 from cad_copilot.desktop import freecad
 from cad_copilot.desktop.freecad import Engine
 
+run_in_freecad = cli.run_in_freecad  # the real one: tests/conftest.py replaces cli's during each test
+
 posix_only = pytest.mark.skipif(os.name == "nt", reason="uses executable scripts and exec")
 
 
@@ -45,32 +47,18 @@ def parse(argv):
     return cli.build_parser().parse_args(cli._default_to_app(list(argv)))
 
 
-# ----------------------------------------------------------------------
-# which commands need FreeCAD
-# ----------------------------------------------------------------------
+def write_config(tmp_path):
+    """A settings file with one local model profile (no consent or key needed)."""
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"active_profile": "l", "profiles": [
+        {"id": "l", "name": "Local", "kind": "openai", "model": "m", "base_url": "http://127.0.0.1:9/v1",
+         "preset": "custom"}]}))
+    return str(path)
 
-@pytest.mark.parametrize("argv, needed", [
-    (["chat"], True),
-    (["chat", "--prompt", "a cube"], True),
-    (["serve", "--open"], True),
-    (["mcp", "--root", "."], True),
-    (["mcp", "--connect"], False),  # relays to a running FreeCAD: no FreeCAD in this process
-    (["mcp", "--connect", "conn.json"], False),
-    (["bench", "--profile", "x"], True),
-    (["bench", "--replay", "cassettes"], True),
-    (["bench", "--list"], False),
-    (["bench", "--table", "results"], False),
-    (["profiles"], False),
-    (["tools"], False),
-    (["config-path"], False),
-    (["models"], False),
-    (["consent"], False),
-    (["install-freecad", "--status"], False),
-    ([], False),  # the desktop app finds FreeCAD itself
-])
-def test_which_commands_need_freecad(argv, needed):
-    assert cli.needs_freecad(parse(argv)) is needed
 
+# ----------------------------------------------------------------------
+# when a command runs again inside FreeCAD
+# ----------------------------------------------------------------------
 
 def test_the_headless_commands_take_freecad():
     for command in ("chat", "serve", "bench", "mcp"):
@@ -134,29 +122,65 @@ def test_inside_freecad_nothing_changes(user_dirs, monkeypatch):
     assert (seen[0].config, seen[0].data) == (None, None)
 
 
-# ----------------------------------------------------------------------
-# the decision in main()
-# ----------------------------------------------------------------------
+@pytest.mark.parametrize("argv, message", [
+    (["bench", "--tasks", "{tmp}/no-tasks"], "Invalid tasks"),
+    (["bench", "--task", "nothing-*"], "No tasks match"),
+    (["--config", "{config}", "bench", "--profile", "Nope"], "unknown profile 'Nope'"),
+    (["bench", "--replay", "{tmp}/no-cassettes"], "No cassette folder"),
+    (["mcp", "--root", "{tmp}/no-folder"], "is not a folder"),
+    (["mcp", "--disable", "no_such_tool"], "unknown tool(s) no_such_tool"),
+    (["bench", "--cadgenbench", "{tmp}/no-data", "--profile", "x"], ""),
+])
+def test_mistakes_are_reported_without_starting_freecad(argv, message, user_dirs, tmp_path, capsys):
+    """The command line and the settings are checked first, so a mistake costs no FreeCAD start
+    (tests/conftest.py fails any test that gets as far as run_in_freecad)."""
+    config = write_config(tmp_path)
+    argv = [a.format(tmp=tmp_path, config=config) for a in argv]
+    assert cli.main(argv) == 2
+    assert message in capsys.readouterr().err
 
-def test_without_freecad_the_command_runs_again_inside_it(user_dirs, monkeypatch):
+
+def test_an_unknown_chat_profile_is_reported_without_starting_freecad(user_dirs, tmp_path):
+    with pytest.raises(SystemExit, match="unknown profile 'Nope'"):
+        cli.main(["--config", write_config(tmp_path), "chat", "--profile", "Nope"])
+
+
+@pytest.mark.parametrize("argv", [
+    ["chat", "--prompt", "a cube"],
+    ["serve", "--open"],
+    ["mcp", "--root", "."],
+    ["bench", "--solutions", "--task", "box-basic"],
+    ["bench", "--profile", "Local", "--task", "box-basic"],
+])
+def test_without_freecad_the_command_runs_again_inside_it(argv, user_dirs, tmp_path, monkeypatch):
     handed = []
     monkeypatch.setattr(cli, "run_in_freecad", lambda args, argv: handed.append((args, argv)) or 5)
-    assert cli.main(["mcp", "--root", "."]) == 5
-    args, argv = handed[0]
-    assert argv == ["mcp", "--root", "."] and args.config == user_dirs.config
+    stdout = sys.stdout
+    argv = ["--config", write_config(tmp_path)] + argv
+    assert cli.main(argv) == 5
+    args, given = handed[0]
+    assert given == argv and args.config == argv[1]
+    assert sys.stdout is stdout  # mcp hands over before it claims stdout for the protocol
 
-    # with FreeCAD importable here, it runs in this process as before
+
+def test_with_freecad_importable_the_command_runs_here(user_dirs, tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "find_freecad", lambda: True)
-    monkeypatch.setattr(cli, "cmd_chat", lambda args: 0)
-    handed.clear()
-    assert cli.main(["chat", "--prompt", "x"]) == 0 and handed == []
+    seen = []
+    monkeypatch.setattr("cad_copilot.web.server.serve", lambda **kw: seen.append(kw) or 0)
+    assert cli.main(["serve", "--port", "0"]) == 0  # the conftest guard fails the test if FreeCAD starts
+    assert seen[0]["settings_path"] == user_dirs.config and seen[0]["data_dir"] == user_dirs.data
 
 
-def test_commands_that_need_no_freecad_never_start_it(user_dirs, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "run_in_freecad", lambda args, argv: pytest.fail("ran FreeCAD"))
+def test_commands_that_need_no_freecad_never_start_it(user_dirs, capsys):
     assert cli.main(["bench", "--list", "--category", "holes"]) == 0
     assert cli.main(["config-path"]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == user_dirs.config
+
+
+def test_inside_the_freecad_it_started_it_does_not_loop(user_dirs, monkeypatch, capsys):
+    monkeypatch.setenv("CAD_COPILOT_ENGINE_ARGS", "[]")
+    assert cli.main(["serve"]) == 2
+    assert "FreeCAD could not be imported" in capsys.readouterr().err
 
 
 def test_probing_for_freecad_keeps_the_mcp_stdout_clean(capfd, monkeypatch):
@@ -193,7 +217,7 @@ def test_run_in_freecad_execs_the_engine_the_app_used_last(user_dirs, tmp_path, 
     args = parse(argv)
     cli.apply_standalone_defaults(args)
     with pytest.raises(SystemExit):
-        cli.run_in_freecad(args, argv)
+        run_in_freecad(args, argv)
     path, command, env = calls[0]
     assert command == ["/opt/fc/bin/freecadcmd", engine_module.BOOT_SCRIPT] and path == command[0]
     assert json.loads(env["CAD_COPILOT_ENGINE_ARGS"]) == argv and env["CAD_COPILOT_CONFIG"] == user_dirs.config
@@ -211,23 +235,23 @@ def test_run_in_freecad_tries_the_next_engine_when_one_cannot_start(user_dirs, m
     engines = [Engine(["/a/freecadcmd"], "A", "x"), Engine(["/b/FreeCAD", "-c"], "B", "x")]
     monkeypatch.setattr(freecad, "candidates", lambda explicit, remembered: engines)
     args = parse(["chat"])
-    assert cli.run_in_freecad(args, ["chat"]) == 2
+    assert run_in_freecad(args, ["chat"]) == 2
     assert tried == ["/a/freecadcmd", "/b/FreeCAD"]
     err = capsys.readouterr().err
     assert "FreeCAD could not be started" in err and "A: bad program" in err and "B: bad program" in err
 
 
 def test_run_in_freecad_without_freecad_says_how_to_get_it(user_dirs, capsys):
-    assert cli.run_in_freecad(parse(["serve"]), ["serve"]) == 2
+    assert run_in_freecad(parse(["serve"]), ["serve"]) == 2
     assert "cad-copilot install-freecad" in capsys.readouterr().err
-    assert cli.run_in_freecad(parse(["serve", "--freecad", "/nowhere"]), ["serve"]) == 2
+    assert run_in_freecad(parse(["serve", "--freecad", "/nowhere"]), ["serve"]) == 2
     assert "No FreeCAD was found at /nowhere" in capsys.readouterr().err
 
 
 def test_run_in_freecad_does_not_loop(user_dirs, monkeypatch, capsys):
     monkeypatch.setenv("CAD_COPILOT_ENGINE_ARGS", "[]")
     monkeypatch.setattr(freecad, "candidates", lambda *a: pytest.fail("looked for FreeCAD again"))
-    assert cli.run_in_freecad(parse(["chat"]), ["chat"]) == 2
+    assert run_in_freecad(parse(["chat"]), ["chat"]) == 2
     assert "FreeCAD could not be imported" in capsys.readouterr().err
 
 

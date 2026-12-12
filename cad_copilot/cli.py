@@ -77,18 +77,6 @@ def find_freecad() -> bool:
 # running a command inside FreeCAD
 # ----------------------------------------------------------------------
 
-def needs_freecad(args: argparse.Namespace) -> bool:
-    """Whether the parsed command has to run in a Python that can import FreeCAD."""
-    command = getattr(args, "command", None)
-    if command in ("chat", "serve"):
-        return True
-    if command == "mcp":
-        return args.connect is None  # --connect only relays to a running FreeCAD
-    if command == "bench":
-        return not (args.table or args.list)
-    return False
-
-
 def apply_standalone_defaults(args: argparse.Namespace) -> None:
     """Outside FreeCAD the commands share the desktop app's settings file and projects folder, not
     the ones in FreeCAD's user data folder. ``--config``, ``--data`` and the environment win."""
@@ -159,6 +147,23 @@ def _remembered_engine(args: argparse.Namespace) -> Any:
 def _no_freecad() -> int:
     print("FreeCAD could not be imported in %s." % sys.executable, file=sys.stderr)
     return 2
+
+
+def without_freecad(args: argparse.Namespace, quiet_stdout: bool = False) -> Optional[int]:
+    """Called by the commands that need FreeCAD once their own checks of the command line and the
+    settings have passed, so mistakes are reported without starting FreeCAD. None when FreeCAD can
+    be imported here, and the command goes on in this process; otherwise the exit status of the
+    command run again inside FreeCAD (:func:`run_in_freecad`)."""
+    if _freecad_importable(quiet_stdout):
+        return None
+    return _run_elsewhere(args)
+
+
+def _run_elsewhere(args: argparse.Namespace) -> int:
+    argv = getattr(args, "argv", None)
+    if argv is None or os.environ.get("CAD_COPILOT_ENGINE_ARGS"):  # not from main(), or already that FreeCAD
+        return _no_freecad()
+    return run_in_freecad(args, argv)
 
 
 def add_freecad_argument(ap: argparse.ArgumentParser) -> None:
@@ -405,14 +410,6 @@ def cmd_config_path(args) -> int:
 
 
 def cmd_chat(args) -> int:
-    if not find_freecad():
-        return _no_freecad()
-    import FreeCAD  # type: ignore
-
-    from .agent.session import agent_to_json, load_agent, transcript_markdown
-    from .copilot import create_agent
-    from .llm.http import CancelToken
-
     settings = _settings(args)
     profile = _profile(settings, args)
     from .cli_consent import require
@@ -420,6 +417,14 @@ def cmd_chat(args) -> int:
     refused = require([profile], args.allow_remote)
     if refused is not None:
         return refused
+    elsewhere = without_freecad(args)
+    if elsewhere is not None:
+        return elsewhere
+    import FreeCAD  # type: ignore
+
+    from .agent.session import agent_to_json, load_agent, transcript_markdown
+    from .copilot import create_agent
+    from .llm.http import CancelToken
     if args.yes:
         settings.auto_approve_python = True
     if args.open:
@@ -577,8 +582,9 @@ def cmd_install_freecad(args) -> int:
 
 
 def cmd_serve(args) -> int:
-    if not find_freecad():
-        return _no_freecad()
+    elsewhere = without_freecad(args)
+    if elsewhere is not None:
+        return elsewhere
     from .web.server import serve
 
     return serve(host=args.host, port=args.port, data_dir=args.data, open_browser=args.open,
@@ -676,8 +682,9 @@ def cmd_bench(args) -> int:
     if args.replay and not os.path.isdir(args.replay):
         print("No cassette folder at %s" % args.replay, file=sys.stderr)
         return 2
-    if not find_freecad():
-        return _no_freecad()
+    elsewhere = without_freecad(args)
+    if elsewhere is not None:
+        return elsewhere
 
     options = BenchOptions(
         out_dir=args.out, repeat=max(1, args.repeat), timeout=args.timeout, max_steps=args.max_steps,
@@ -702,9 +709,9 @@ def cmd_mcp(args) -> int:
     """MCP server over stdio. stdout carries only protocol messages: everything else goes to stderr."""
     from .mcp.server import claim_stdout
 
-    out = claim_stdout()  # before FreeCAD is imported: it prints to stdout
     instream = sys.stdin.buffer
     if args.connect is not None:
+        out = claim_stdout()
         local = [flag for flag, value in (("--open", args.open), ("--save", args.save), ("--root", args.root),
                                           ("--allow-python", args.allow_python), ("--disable", args.disable))
                  if value]
@@ -722,9 +729,9 @@ def cmd_mcp(args) -> int:
         if not os.path.isdir(root):
             print("--root: %s is not a folder" % root, file=sys.stderr)
             return 2
-    if not find_freecad():
-        return _no_freecad()
-    from .mcp.server import run_headless
+    here = _freecad_importable(quiet_stdout=True)  # FreeCAD prints while it is imported
+    if here:
+        out = claim_stdout()  # before FreeCAD prints anything more: stdout carries only protocol
     from .tools import build_registry
 
     disabled = args.disable or []
@@ -732,6 +739,9 @@ def cmd_mcp(args) -> int:
     if unknown:
         print("--disable: unknown tool(s) %s; see 'cad-copilot tools'" % ", ".join(unknown), file=sys.stderr)
         return 2
+    if not here:  # run again inside FreeCAD, with this process's stdin and stdout
+        return _run_elsewhere(args)
+    from .mcp.server import run_headless
     return run_headless(
         instream,
         out,
@@ -893,11 +903,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     argv = _default_to_app(list(argv))
     args = parser.parse_args(argv)
+    args.argv = argv  # for running the command again inside FreeCAD (without_freecad)
     if "FreeCAD" not in sys.modules:  # not inside FreeCAD (as the add-on or freecadcmd -c are)
         apply_standalone_defaults(args)
-        if (needs_freecad(args) and not os.environ.get("CAD_COPILOT_ENGINE_ARGS")
-                and not _freecad_importable(quiet_stdout=args.command == "mcp")):
-            return run_in_freecad(args, argv)
     return int(args.func(args) or 0)
 
 

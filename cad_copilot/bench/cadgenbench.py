@@ -338,7 +338,7 @@ def package(results: Dict[str, Any], out_dir: str, samples: Sequence[Sample], me
 
 def cmd_cadgenbench(args: Any) -> int:
     """``cad-copilot bench --cadgenbench DATA_DIR ...``"""
-    from ..cli import _settings, find_freecad
+    from ..cli import _settings, without_freecad
     from .runner import BenchOptions, ProfileRef, run_bench
     from .tasks import TaskError
 
@@ -389,9 +389,9 @@ def cmd_cadgenbench(args: Any) -> int:
                 print("The profile %r has no API key%s." % (profile.name, " (set %s)" % profile.api_key_env
                                                              if profile.api_key_env else ""), file=sys.stderr)
                 return 2
-    if not find_freecad():
-        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
-        return 2
+    elsewhere = without_freecad(args)  # the checks above passed: run inside FreeCAD from here on
+    if elsewhere is not None:
+        return elsewhere
     options = BenchOptions(out_dir=out_dir, repeat=max(1, args.repeat), timeout=args.timeout, max_steps=args.max_steps,
                            python=args.python, mode=mode, cassette_dir=args.replay or args.record,
                            isolate=not args.in_process, jobs=max(1, args.jobs), config=args.config)
