@@ -102,3 +102,95 @@ def distance_between_holes(env, radius, distance, tol=0.01):
     (x1, y1, _), (x2, y2, _) = holes[0]["point"], holes[1]["point"]
     d = math.hypot(x2 - x1, y2 - y1)
     return abs(d - distance) <= tol, "holes %s mm apart" % _f(d)
+
+
+def bolt_circle(env, radius, count, pcd, center=(0, 0), start_angle=None, tol=0.02):
+    """``count`` holes of ``radius`` along Z, equally spaced on a circle of diameter ``pcd`` around
+    ``center`` ([x, y] in document coordinates). ``start_angle`` (degrees from +X) fixes the first hole."""
+    holes = [c for c in env.description.get("cylinders") or []
+             if abs(c["radius"] - radius) <= 1e-3 and c.get("hole") and abs(abs(c["axis"][2]) - 1) <= 1e-6]
+    cx, cy = center
+    pts = [(c["point"][0] - cx, c["point"][1] - cy) for c in holes]
+    shown = ", ".join("(%s, %s)" % (_f(x + cx), _f(y + cy)) for x, y in sorted(pts)) or "none"
+    if len(pts) != count:
+        return False, "%d holes of r=%s at %s; expected %d" % (len(pts), _f(radius), shown, count)
+    for x, y in pts:
+        if abs(math.hypot(x, y) - pcd / 2.0) > tol:
+            return False, "hole at (%s, %s) is %s mm from the centre; expected %s" % (
+                _f(x + cx), _f(y + cy), _f(math.hypot(x, y)), _f(pcd / 2.0))
+    angles = sorted(math.degrees(math.atan2(y, x)) % 360.0 for x, y in pts)
+    step = 360.0 / count
+    arc_tol = math.degrees(tol / (pcd / 2.0)) + 1e-6
+    for a, b in zip(angles, angles[1:] + [angles[0] + 360.0]):
+        if abs((b - a) - step) > arc_tol:
+            return False, "holes are not equally spaced (angles %s)" % ", ".join(_f(x) for x in angles)
+    if start_angle is not None:
+        if not any(abs(((a - start_angle + 180.0) % 360.0) - 180.0) <= arc_tol for a in angles):
+            return False, "no hole at %s degrees (angles %s)" % (_f(start_angle), ", ".join(_f(x) for x in angles))
+    return True, "%d holes of r=%s on a %s mm circle" % (count, _f(radius), _f(pcd))
+
+
+def ring_crossings(env, radius, z, count, center=(0, 0), samples=1440):
+    """Walking once around the circle of ``radius`` at height ``z`` (around ``center`` [x, y]) passes
+    through the material ``count`` separate times: the teeth of a gear, the spokes of a wheel."""
+    if env.shape is None:
+        return False, "no geometry"
+    App = env.App
+    solids = env.shape.Solids
+    cx, cy = center
+    inside = []
+    for k in range(samples):
+        a = 2 * math.pi * (k + 0.5) / samples
+        p = App.Vector(cx + radius * math.cos(a), cy + radius * math.sin(a), z)
+        inside.append(any(s.isInside(p, 1e-6, True) for s in solids))
+    if all(inside):
+        return False, "the circle of r=%s at z=%s is entirely inside the material" % (_f(radius), _f(z))
+    runs = sum(1 for k in range(samples) if inside[k] and not inside[k - 1])
+    return runs == count, "%d separate pieces of material on the circle r=%s at z=%s" % (runs, _f(radius), _f(z))
+
+
+def section_faces(env, z, count, area=None, rel=0.002):
+    """A horizontal cut at height ``z`` gives ``count`` separate regions (fins, ribs, walls), with total
+    ``area`` (within ``rel``) if given."""
+    if env.shape is None:
+        return False, "no geometry"
+    import Part
+
+    App = env.App
+    bb = env.shape.BoundBox
+    size = 4 * max(bb.XLength, bb.YLength, 1.0)
+    plane = Part.makePlane(size, size, App.Vector(bb.Center.x - size / 2, bb.Center.y - size / 2, z))
+    faces = []
+    for s in env.shape.Solids:
+        faces += s.common(plane).Faces
+    total = sum(f.Area for f in faces)
+    detail = "%d region(s) with area %s at z=%s" % (len(faces), _f(total), _f(z))
+    if len(faces) != count:
+        return False, detail + "; expected %d" % count
+    if area is not None and abs(total - area) > rel * area:
+        return False, detail + "; expected area %s" % _f(area)
+    return True, detail
+
+
+def clearance(env, min_gap, max_gap=None, pairs=None):
+    """The result's solids do not overlap, and the smallest gap between any two of them (or the
+    ``pairs`` of solid indices given) is at least ``min_gap`` (and at most ``max_gap``)."""
+    solids = env.shape.Solids if env.shape is not None else []
+    if len(solids) < 2:
+        return False, "%d solid(s): nothing to check clearance between" % len(solids)
+    idx = pairs or [(i, j) for i in range(len(solids)) for j in range(i + 1, len(solids))]
+    smallest = None
+    for i, j in idx:
+        a, b = solids[i], solids[j]
+        if a.BoundBox.intersect(b.BoundBox):
+            common = a.common(b).Volume
+            if common > 1e-6:
+                return False, "solids %d and %d overlap by %s mm³" % (i + 1, j + 1, _f(common))
+        d = a.distToShape(b)[0]
+        if smallest is None or d < smallest[0]:
+            smallest = (d, i, j)
+    d, i, j = smallest
+    detail = "smallest gap %s mm (solids %d and %d)" % (_f(d), i + 1, j + 1)
+    ok = d >= min_gap - 1e-6 and (max_gap is None or d <= max_gap + 1e-6)
+    return ok, detail if ok else detail + "; expected %s%s" % (
+        _f(min_gap), " to %s" % _f(max_gap) if max_gap is not None else " or more")

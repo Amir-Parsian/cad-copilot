@@ -5,9 +5,11 @@ Stored as JSON in ``$XDG_CONFIG_HOME/cad-copilot/config.json`` (``~/.config/...`
 ``<FreeCAD user data>/cad_copilot/config.json`` when running inside FreeCAD
 (the add-on). ``CAD_COPILOT_CONFIG`` overrides the path.
 
-API keys can be stored in the file (it is written with owner-only
-permissions) or, preferably, read from an environment variable named in the
-profile (``api_key_env``).
+API keys go to the operating system's secure storage (Keychain, Credential
+Manager, Secret Service; see ``keystore.py``); the file keeps only a reference.
+Without secure storage they stay in the file, which is written with owner-only
+permissions. A profile can also name an environment variable (``api_key_env``),
+which is read only after the user allowed that model service (``llm/consent.py``).
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
+from . import keystore
+from .llm import consent
 from .llm.base import ProviderConfig
 from .llm.presets import PRESETS_BY_ID, known_context_window
 
@@ -87,8 +91,30 @@ class Profile:
         return preset.context_window if preset else 0
 
     @property
+    def service_url(self) -> str:
+        """The base URL requests go to (the protocol's default when ``base_url`` is empty)."""
+        return consent.service_url(self.kind, self.base_url)
+
+    @property
+    def is_remote(self) -> bool:
+        """True when requests leave this computer, so the user must allow the service first."""
+        return consent.is_remote(self.service_url)
+
+    @property
     def has_key(self) -> bool:
-        return bool(self.api_key or (self.api_key_env and os.environ.get(self.api_key_env)))
+        """A key is saved, or the environment has one and the user allowed this service (the
+        environment is not read before that)."""
+        if self.api_key:
+            return True
+        if not self.api_key_env or not consent.allowed(self.service_url):
+            return False
+        return bool(os.environ.get(self.api_key_env))
+
+    @property
+    def env_key_pending(self) -> bool:
+        """No saved key, and the environment variable may hold one, but it is not read until the user
+        allows this service."""
+        return bool(not self.api_key and self.api_key_env and not consent.allowed(self.service_url))
 
     @property
     def needs_key(self) -> bool:
@@ -114,10 +140,26 @@ class Settings:
     keep_recent_turns: int = 6
     compact_threshold: float = 0.7
     summary_profile: str = ""
+    # Cost control (docs/cost.md): budgets per request (turn), per day and per project, in US dollars
+    # or tokens (0 = no limit), a warning at budget_warn_at of a limit; the loop guard; and the tool set
+    # ("lean" sends the specialised tool groups only when the model asks for them).
+    budget_turn_usd: float = 0.0
+    budget_turn_tokens: int = 0
+    budget_day_usd: float = 0.0
+    budget_day_tokens: int = 0
+    budget_project_usd: float = 0.0
+    budget_project_tokens: int = 0
+    budget_warn_at: float = 0.8
+    loop_guard: bool = True
+    tool_set: str = "full"
     # MCP server in the FreeCAD GUI (CAD Copilot > MCP server)
     mcp_on_start: bool = False
     mcp_port: int = 8766
     mcp_allow_python: bool = False
+    # Version history of each web/desktop project's model (undo, redo, restore): the oldest versions are
+    # pruned past this many versions or this total size of the saved models (identical models are stored once).
+    history_max_versions: int = 100
+    history_max_mb: int = 1024
 
     # ------------------------------------------------------------------
     def active(self) -> Optional[Profile]:
@@ -157,7 +199,8 @@ class Settings:
         s = cls()
         for preset in ("anthropic", "openai", "gemini", "ollama"):
             s.profiles.append(Profile.from_preset(preset))
-        s.active_profile = s.profiles[0].id
+        # No remote service is chosen for the user: the default is the local one (Ollama).
+        s.active_profile = s.profiles[-1].id
         return s
 
 
@@ -210,6 +253,12 @@ def data_dir(standalone: bool = False) -> str:
     return os.path.join(_user_base("data"), "cad-copilot", "projects")
 
 
+def usage_path(app: str, standalone: bool = False) -> str:
+    """The usage ledger (tokens and cost, for budgets) of the FreeCAD add-on (``app`` "freecad") or the
+    CLI ("cli"), next to the settings file. The web app keeps one per project instead."""
+    return os.path.join(os.path.dirname(os.path.abspath(config_path(standalone))), "usage-%s.json" % app)
+
+
 def import_addon_settings(path: str) -> Optional[str]:
     """First start of the desktop app: copy the FreeCAD add-on's settings (model profiles, keys) to
     ``path`` if there are none there yet. Returns the file copied from, or None."""
@@ -221,28 +270,52 @@ def import_addon_settings(path: str) -> Optional[str]:
         return None
     try:
         with open(source, "r", encoding="utf-8") as fh:
-            settings = Settings.from_dict(json.load(fh))
-    except (OSError, ValueError, TypeError):
+            data = json.load(fh)
+        settings = Settings.from_dict(data)
+    except (OSError, ValueError, TypeError, AttributeError):
         return None
     if not settings.profiles:
         return None
+    keystore.fill_keys(settings.profiles, data, source)  # keys the add-on keeps in secure storage
     save_settings(settings, path)
     return source
 
 
-def load_settings(path: Optional[str] = None) -> Settings:
-    path = path or config_path()
-    if not os.path.exists(path):
-        return Settings.default()
+def _read_json(path: str) -> Dict[str, Any]:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def load_settings(path: Optional[str] = None) -> Settings:
+    """The settings in ``path``, with API keys from secure storage. Keys still written in the file
+    are moved to secure storage (when there is one) and removed from the file."""
+    path = path or config_path()
+    if not os.path.exists(path):
+        return Settings.default()
+    data = _read_json(path)
+    if not data:
         return Settings.default()
     s = Settings.from_dict(data)
     if not s.profiles:
-        s = Settings.default()
+        return Settings.default()
+    notes = keystore.fill_keys(s.profiles, data, path)
+    if keystore.has_plaintext_keys(data) and keystore.backend() is not None:
+        try:
+            notes += save_settings(s, path).key_notes  # type: ignore[attr-defined]
+        except OSError as exc:  # read-only settings: keep using them as they are
+            notes.append("could not move the API keys out of the settings file: %s" % exc)
+    s.key_notes = notes  # type: ignore[attr-defined]
     return s
+
+
+class _Saved(str):
+    """The path ``save_settings`` wrote, with ``key_notes``: problems with secure key storage."""
+
+    key_notes: List[str] = []
 
 
 def save_settings(settings: Settings, path: Optional[str] = None) -> str:
@@ -250,13 +323,17 @@ def save_settings(settings: Settings, path: Optional[str] = None) -> str:
     folder = os.path.dirname(path)
     if folder:
         os.makedirs(folder, exist_ok=True)
+    data = settings.to_dict()
+    notes = keystore.store_keys(data, _read_json(path), path)
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(settings.to_dict(), fh, indent=2)
+        json.dump(data, fh, indent=2)
     os.replace(tmp, path)
     try:
         os.chmod(path, 0o600)
     except OSError:  # pragma: no cover - e.g. Windows
         pass
-    return path
+    saved = _Saved(path)
+    saved.key_notes = notes
+    return saved

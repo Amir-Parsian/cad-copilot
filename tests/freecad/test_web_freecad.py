@@ -315,7 +315,7 @@ def test_design_tree_follows_the_model(web, plate_step):
     worker.run(until=lambda: turn.done)
     assert 'User selection: %s "Hole"' % hole in provider.requests[-1][-1].content[0].text
 
-    assert svc.undo_turn(pid) == 0  # the question changed nothing
+    assert svc.history(pid)["versions"][0]["label"] == "Drill a hole and round an edge"  # the question made no version
     provider.script = [[ToolCall("d", "delete_objects", {"objects": ["Rounded"]})], "Deleted."]
     chat(svc, worker, pid, "remove the fillet")
     assert [n["label"] for n in svc.tree(pid)["objects"]] == ["Plate with hole"]
@@ -520,7 +520,7 @@ def test_drawings_are_exported_into_the_project(web, plate_step):
 
 
 def test_toolbar_commands(web, plate_step):
-    """The command ribbon's commands run on the real model: each change is its own undo step and the
+    """The command ribbon's commands run on the real model: each change is a version of its own and the
     copilot hears of it in its next turn."""
     svc, worker, provider, _ = web
     pid = svc.create_project("Plate")["id"]
@@ -552,7 +552,10 @@ def test_toolbar_commands(web, plate_step):
         svc.run_command(pid, "mass_properties", {"objects": [cut]})
     assert exc.value.status == 422 and "no material" in str(exc.value)
     assert abs(volume_of(svc.export_model(pid, "brep")[0]) - drilled) < 1e-6  # the hole stays
-    assert svc.undo_turn(pid) == 0
+    assert svc.undo_turn(pid) == 1  # one more: the hole goes, and Redo brings it back
+    assert abs(volume_of(svc.export_model(pid, "brep")[0]) - BOX_VOLUME) < 1e-6
+    assert svc.redo(pid)["redone"] == 1
+    assert abs(volume_of(svc.export_model(pid, "brep")[0]) - drilled) < 1e-6
 
     # a colour is kept and shown, without an undo step of its own
     before = svc.mesh(pid).etag
@@ -569,3 +572,119 @@ def test_toolbar_commands(web, plate_step):
     assert "set_material" not in first  # undone before the copilot heard of it
     assert 'set_appearance(objects=["%s"], color=[0.9, 0.2, 0.2])' % cut in first
     assert COMMANDS_PREFIX not in second  # (the word "toolbar" is in the test's folder name, in the context)
+
+
+def test_version_history_undo_redo_and_restore(web, plate_step, App):
+    """Every turn and ribbon command is a version of the model: undo and redo step through them, any
+    version can be restored (as a new version) or downloaded, and each has a thumbnail."""
+    svc, worker, provider, new_service = web
+    pid = svc.create_project("Plate")["id"]
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    provider.script = [[ToolCall("a", "fillet", {"object": base, "radius": 2, "edges": ["Edge1", "Edge3"],
+                                                 "label": "Rounded"})], "Rounded two edges."]
+    chat(svc, worker, pid, "round two edges")
+    rounded = volume_of(svc.export_model(pid, "brep")[0])
+    provider.script = [
+        [ToolCall("b", "create_primitive",
+                  {"kind": "cylinder", "radius": 5, "height": 10, "position": [20, 15, 0], "label": "Hole"})],
+        [ToolCall("c", "boolean", {"operation": "cut", "base": "Rounded", "tools": ["Hole"], "label": "Drilled"})],
+        "Drilled a hole.",
+    ]
+    chat(svc, worker, pid, "drill a hole")
+    drilled = volume_of(svc.export_model(pid, "brep")[0])
+    assert drilled < rounded - 700 < BOX_VOLUME
+    res = svc.run_command(pid, "set_appearance", {"objects": ["Drilled"], "color": [0.9, 0.2, 0.2]})
+    assert res["changed"]
+
+    h = svc.history(pid)
+    assert [(v["id"], v["source"], v["label"]) for v in h["versions"]] == [
+        (5, "command", 'set_appearance(objects=["Drilled"], color=[0.9, 0.2, 0.2])'),
+        (4, "turn", "drill a hole"), (3, "turn", "round two edges"), (2, "import", "Added plate.step to the model"),
+        (1, "initial", "New project")]
+    # thumbnails of the model (the empty first one has none)
+    assert [v["thumbnail"] for v in h["versions"]] == [True, True, True, True, False]
+    with open(svc.version_thumbnail(pid, 4), "rb") as fh:
+        assert fh.read(8) == b"\x89PNG\r\n\x1a\n"
+
+    def state():
+        return round(volume_of(svc.export_model(pid, "brep")[0]), 3), [n["label"] for n in svc.tree(pid)["objects"]]
+
+    # undo four times, back to the empty model, then redo twice
+    assert svc.undo(pid)["version"]["id"] == 4  # the colour goes; the geometry stays
+    assert state() == (round(drilled, 3), ["Drilled"])
+    assert svc.undo(pid)["version"]["id"] == 3
+    assert state() == (round(rounded, 3), ["Rounded"])
+    assert svc.undo(pid)["version"]["id"] == 2
+    assert state() == (BOX_VOLUME, [base])
+    assert svc.undo(pid)["version"]["id"] == 1
+    assert svc.tree(pid)["objects"] == [] and svc.undo(pid)["undone"] == 0
+    assert svc.redo(pid)["version"]["id"] == 2 and svc.redo(pid)["version"]["id"] == 3
+    assert state() == (round(rounded, 3), ["Rounded"])
+    # the copilot keeps working on the model as it is now
+    provider.script = [[ToolCall("d", "measure", {"a": "Rounded"})], "Measured."]
+    events = chat(svc, worker, pid, "how big is it?")
+    assert [e["state"] for e in events if e["kind"] == "tool_end"] == ["ok"]
+    assert "the user undid" in provider.requests[-2][-1].content[0].text
+
+    # restore the drilled, red version: a new version, with the colour back
+    res = svc.restore_version(pid, 5)
+    assert res["restored"] and res["version"]["id"] == 6 and res["version"]["parent"] == 3
+    assert state() == (round(drilled, 3), ["Drilled"])
+    mesh = json.loads(svc.mesh(pid).body)
+    assert [round(c, 2) for c in mesh["objects"][0]["color"][:3]] == [0.9, 0.2, 0.2]
+    # restoring shares the version's file
+    folder = os.path.join(svc.store.project_dir(pid), "history")
+    assert len([n for n in os.listdir(folder) if n.endswith(".FCStd")]) == 5
+
+    # a version downloads as a FreeCAD file that FreeCAD opens
+    path, name = svc.version_file(pid, 3)
+    assert name == "plate-v3.FCStd"
+    doc = App.openDocument(path)
+    try:
+        assert [o.Label for o in doc.Objects if o.Label == "Rounded"] == ["Rounded"]
+    finally:
+        App.closeDocument(doc.Name)
+
+    # the model before a turn, for retrying it
+    assert svc.version_before_turn(pid, 1)["id"] == 3
+    svc.restore_before_turn(pid, 1)
+    assert state() == (round(rounded, 3), ["Rounded"])
+
+    # a restarted server continues where the history is
+    svc.worker.call(svc.backend.close_document, svc._runtimes[pid].doc_name)
+    fresh = new_service()
+    assert fresh.history(pid)["current"] == 7
+    assert fresh.undo(pid)["version"]["id"] == 6
+    assert round(volume_of(fresh.export_model(pid, "brep")[0]), 3) == round(drilled, 3)
+
+
+def test_mesh_ribbon_commands_measure_repair_and_convert(web, tmp_path, App):
+    """An uploaded STL: the ribbon measures it, repairs it and converts it to a solid that STEP can hold."""
+    import Mesh
+    import Part
+
+    svc, worker, provider, _ = web
+    stl = str(tmp_path / "block.stl")
+    Mesh.Mesh(Part.makeBox(40, 30, 10).tessellate(0.1)).write(stl)
+    pid = svc.create_project("Mesh commands")["id"]
+    name = upload(svc, pid, stl)["imported"]["objects"][0]
+    assert "hole_sizes_inch" in svc.info()["commands"] and "1/4-20 UNC" in svc.info()["commands"]["hole_sizes_inch"]
+    res = svc.run_command(pid, "measure", {"a": name})
+    assert res["changed"] is False and res["result"]["kind"] == "mesh" and res["result"]["watertight"]
+    with pytest.raises(StoreError) as exc:
+        svc.export_model(pid, "step")
+    assert "Convert to solid" in str(exc.value)
+    res = svc.run_command(pid, "repair_mesh", {"object": name, "steps": ["remove_duplicates", "fix_normals"]})
+    assert res["changed"] is True and res["result"]["ok"]
+    res = svc.run_command(pid, "mesh_to_solid", {"object": name, "refine": True})
+    assert res["changed"] is True and res["result"]["faces"] == 6
+    path, _name, omitted = svc.export_model(pid, "step")
+    assert omitted == [] and abs(volume_of(path) - BOX_VOLUME) < 1e-6
+    # an inch hole from the ribbon's form (lengths in inches)
+    solid = res["result"]["created"]["name"]
+    shape = App.getDocument(svc._runtimes[pid].doc_name).getObject(solid).Shape
+    top = next("Face%d" % (i + 1) for i, f in enumerate(shape.Faces) if abs(f.CenterOfMass.z - 10) < 1e-6)
+    res = svc.run_command(pid, "hole", {"object": solid, "face": top, "positions": [[20, 15, 10]],
+                                        "size": "#10-32 UNF", "kind": "tapped", "through_all": False, "depth": 0.25,
+                                        "thread_depth": 0.2, "units": "in"})
+    assert res["result"]["callout"] == "Ø.159 ↧.25, #10-32 UNF-2B ↧.20"

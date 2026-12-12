@@ -98,11 +98,15 @@ def axis_name(a: Vec) -> str:
 
 def hole_callout(count: int, diameter: Optional[float] = None, thread: Optional[str] = None, through: bool = False,
                  depth: Optional[float] = None, head: Optional[Dict[str, Any]] = None,
-                 thread_depth: Optional[float] = None) -> str:
+                 thread_depth: Optional[float] = None, inch: bool = False) -> str:
     """ISO 15786 / ASME Y14.5 style hole note, e.g. '4× Ø3.4 THRU ⌴ Ø6.5 ↧3.3' or '2× M5 ↧10'.
 
     Tapped holes show the thread and its depth (``thread_depth`` if given, else the hole depth).
+    With ``inch`` (inch screws) the values are printed in decimal inches the ASME way, and a blind
+    tapped hole names its tap drill too: 'Ø.201 ↧.50, 1/4-20 UNC-2B ↧.38'. Values are given in mm.
     """
+    if inch:
+        return _inch_hole_callout(count, diameter, thread, through, depth, head, thread_depth)
     parts = []
     if count > 1:
         parts.append("%d×" % count)
@@ -121,6 +125,39 @@ def hole_callout(count: int, diameter: Optional[float] = None, thread: Optional[
     return " ".join(parts)
 
 
+def _inch_hole_callout(count: int, diameter: Optional[float], thread: Optional[str], through: bool,
+                       depth: Optional[float], head: Optional[Dict[str, Any]], thread_depth: Optional[float]) -> str:
+    from .units import fmt_inch, fmt_inch_auto, to_inch
+
+    def dia(mm: float) -> str:
+        return "Ø" + fmt_inch(to_inch(mm), 3)
+
+    def deep(mm: float) -> str:
+        return "↧" + fmt_inch_auto(to_inch(mm), 2)
+
+    parts = []
+    if count > 1:
+        parts.append("%d×" % count)
+    if thread:
+        if through:
+            parts.append("%s THRU" % thread)
+        else:
+            drill = dia(diameter or 0.0) + (" " + deep(depth) if depth else "")
+            parts.append("%s, %s" % (drill, thread) + (" " + deep(thread_depth or depth) if (thread_depth or depth) else ""))
+    else:
+        parts.append(dia(diameter or 0.0))
+        if through:
+            parts.append("THRU")
+        elif depth:
+            parts.append(deep(depth))
+    if head:
+        if head.get("kind") == "counterbore":
+            parts.append("⌴ %s %s" % (dia(head["diameter"]), deep(head.get("depth") or 0.0)))
+        elif head.get("kind") == "countersink":
+            parts.append("⌵ %s × %s°" % (dia(head["diameter"]), sheet.fmt_num(head.get("angle") or 82.0, 1)))
+    return " ".join(parts)
+
+
 def hole_key(h: Dict[str, Any]) -> str:
     """Holes with the same key are one group (one callout)."""
     head = h.get("head") or {}
@@ -128,6 +165,8 @@ def hole_key(h: Dict[str, Any]) -> str:
              "thru" if h.get("through") else "d" + sheet.fmt_num(h.get("depth") or 0.0, 2)]
     if h.get("thread_depth"):
         parts.append("t" + sheet.fmt_num(h["thread_depth"], 2))
+    if h.get("inch"):
+        parts.append("in")
     if head:
         parts.append("%s%s/%s" % (head.get("kind", "")[:2], sheet.fmt_num(head.get("diameter", 0.0), 3),
                                   sheet.fmt_num(head.get("depth") or head.get("angle") or 0.0, 2)))
@@ -143,12 +182,13 @@ def group_holes(holes: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if g is None:
             g = groups[key] = {"key": key, "members": [], "axis": canonical_axis(h["axis"]), "diameter": h["diameter"],
                                "thread": h.get("thread"), "through": bool(h.get("through")), "depth": h.get("depth"),
-                               "head": h.get("head"), "thread_depth": h.get("thread_depth")}
+                               "head": h.get("head"), "thread_depth": h.get("thread_depth"),
+                               "inch": bool(h.get("inch"))}
         g["members"].append(h)
     out = sorted(groups.values(), key=lambda g: (-len(g["members"]), -g["diameter"]))
     for g in out:
         g["callout"] = hole_callout(len(g["members"]), g["diameter"], g["thread"], g["through"], g["depth"], g["head"],
-                                    g["thread_depth"])
+                                    g["thread_depth"], g["inch"])
     return out
 
 
@@ -157,6 +197,10 @@ def thread_label(size: str, thread_type: str = "") -> str:
     s = str(size or "").strip()
     if not s or s.lower() == "none":
         return ""
+    if thread_type in ("UNC", "UNF", "UNEF"):
+        from .standards import from_freecad_thread
+
+        return from_freecad_thread(thread_type, s) or s
     m = re.match(r"^(M[\d.]+)\s*[x×]\s*([\d.]+)$", s)
     if m:
         if thread_type in ("", "ISOMetricProfile"):
@@ -256,13 +300,38 @@ def _geometry_signature(view: Any) -> Tuple[float, ...]:
 
 
 def _expected_size(ctx: FreeCADContext, view: Any) -> Optional[P2]:
-    """The size (model mm) the view should have, from its source shape; None if it cannot be predicted."""
+    """The size (model mm) the view should have, from its source shape; None if it cannot be predicted
+    (a detail view shows only what lies inside its circle)."""
+    if view.TypeId == "TechDraw::DrawViewDetail":
+        return None
     try:
         shape = source_shape(ctx, list(view.Source))
         if view.TypeId == "TechDraw::DrawViewSection":
             shape = kept_piece(ctx, shape, as_vec(view.SectionOrigin), normalized(as_vec(view.SectionNormal)))
         x0, x1, y0, y1 = projected_bounds(ctx, shape, view_axes(as_vec(view.Direction), as_vec(view.XDirection)))
         return (x1 - x0, y1 - y0)
+    except Exception:
+        return None
+
+
+_SETTLED: Dict[Tuple[str, str], Tuple[Any, ...]] = {}
+
+
+def _detail_inputs(view: Any) -> Optional[Tuple[Any, ...]]:
+    """What a detail view's projection depends on (its size cannot be predicted from the model), with
+    its current edges; None for other views."""
+    if view.TypeId != "TechDraw::DrawViewDetail":
+        return None
+    try:
+        base = view.BaseView
+        sources = []
+        for o in list(getattr(base, "Source", None) or []) + list(view.Source or []):
+            shape = getattr(o, "Shape", None)
+            sources.append((o.Name, shape.hashCode() if shape is not None else 0))
+        return (as_float(view.Scale), tuple(round(c, 6) for c in as_vec(view.AnchorPoint)),
+                round(as_float(view.Radius), 6), base.Name, round(as_float(base.Scale), 9),
+                tuple(as_vec(base.Direction)), tuple(as_vec(base.XDirection)), tuple(sources),
+                _geometry_signature(view))
     except Exception:
         return None
 
@@ -274,7 +343,8 @@ def settle(ctx: FreeCADContext, views: Iterable[Any], timeout: float = 120.0) ->
     through the Qt event loop; until then a view keeps its old edges (rescaled to the new scale). A
     headless FreeCAD has no event loop, so one is created here and pumped. A view counts as done when
     its drawn size matches the size predicted from the model, or, if that cannot be predicted, once
-    its edges have not changed for a second.
+    its edges have not changed for a second. A detail view whose inputs and edges are those it had
+    when it last settled is done at once.
     """
     views = list(views)
     if not views:
@@ -302,6 +372,10 @@ def settle(ctx: FreeCADContext, views: Iterable[Any], timeout: float = 120.0) ->
                 waiting.append(v)
                 continue
             exp, scale = expected[v.Name], view_scale(v)
+            if exp is None:
+                key = _detail_inputs(v)
+                if key is not None and _SETTLED.get((v.Document.Name, v.Name)) == key:
+                    continue
             if exp is not None:
                 tol = 0.005 * max(exp) * scale + 0.05
                 if abs(sig[2] - sig[1] - exp[0] * scale) < tol and abs(sig[4] - sig[3] - exp[1] * scale) < tol:
@@ -310,6 +384,10 @@ def settle(ctx: FreeCADContext, views: Iterable[Any], timeout: float = 120.0) ->
                 continue  # stable, though not the size we predicted (e.g. a rotated view)
             waiting.append(v)
         if not waiting:
+            for v in views:
+                key = _detail_inputs(v)
+                if key is not None:
+                    _SETTLED[(v.Document.Name, v.Name)] = key
             return
         if now - start > timeout:
             names = ", ".join(v.Label for v in waiting)
@@ -656,14 +734,24 @@ def hole_metadata(ctx: FreeCADContext, objs: Sequence[Any]) -> List[Dict[str, An
         if text:
             for entry in parse_copilot_holes(text):
                 kind = str(entry.get("kind") or "")
-                thread = thread_label(str(entry.get("size") or "")) if kind == "tapped" else ""
+                size = str(entry.get("size") or "")
+                inch = _is_inch_size(size)
+                thread = ""
+                if kind == "tapped":
+                    info = entry.get("thread")
+                    designation = info.get("designation") if inch and isinstance(info, dict) else None
+                    thread = str(designation or thread_label(size))
                 td = entry.get("thread_depth")
                 out.append({"positions": entry["positions"], "thread": thread or None, "kind": kind,
-                            "thread_depth": float(td) if isinstance(td, (int, float)) else None})
+                            "thread_depth": float(td) if isinstance(td, (int, float)) else None, "inch": inch})
         if o.TypeId == "PartDesign::Hole":
             try:
                 threaded = bool(getattr(o, "Threaded", False))
-                size = thread_label(str(getattr(o, "ThreadSize", "") or ""), str(getattr(o, "ThreadType", "") or ""))
+                thread_type = str(getattr(o, "ThreadType", "") or "")
+                size = thread_label(str(getattr(o, "ThreadSize", "") or ""), thread_type)
+                inch = thread_type in ("UNC", "UNF", "UNEF")
+                if inch and size and threaded:
+                    size = "%s-%s" % (size, getattr(o, "ThreadClass", "") or "2B")
                 thread_depth = None
                 if threaded and "hole" not in str(getattr(o, "ThreadDepthType", "Hole Depth")).lower():
                     thread_depth = as_float(o.ThreadDepth) if hasattr(o, "ThreadDepth") else None
@@ -675,10 +763,19 @@ def hole_metadata(ctx: FreeCADContext, objs: Sequence[Any]) -> List[Dict[str, An
                         pts.append(as_vec(pl.multVec(center_of(geo))))
                 if pts:
                     out.append({"positions": pts, "thread": size if threaded and size else None,
-                                "kind": "tapped" if threaded else "hole", "thread_depth": thread_depth})
+                                "kind": "tapped" if threaded else "hole", "thread_depth": thread_depth, "inch": inch})
             except Exception:
                 continue
     return out
+
+
+def _is_inch_size(size: str) -> bool:
+    from . import standards
+
+    try:
+        return bool(size) and size.lower() != "custom" and standards.is_inch(size)
+    except ValueError:
+        return False
 
 
 def apply_metadata(holes: List[Dict[str, Any]], meta: List[Dict[str, Any]], tol: float = 0.05) -> None:
@@ -686,6 +783,8 @@ def apply_metadata(holes: List[Dict[str, Any]], meta: List[Dict[str, Any]], tol:
         foot = h["point"]
         for entry in meta:
             if any(_point_line_distance(p, foot, h["axis"]) < tol for p in entry["positions"]):
+                if entry.get("inch"):
+                    h["inch"] = True
                 if entry.get("thread"):
                     h["thread"] = entry["thread"]
                     if entry.get("thread_depth") and not h.get("through"):

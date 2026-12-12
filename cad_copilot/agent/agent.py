@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
+from ..llm.attachments import ATTACHMENT_NOTE_PREFIX, split_supported
 from ..llm.base import ContextLengthError, Provider, ProviderError
 from ..llm.http import CancelledError, CancelToken
 from ..llm.types import (
@@ -40,6 +41,9 @@ from ..llm.types import (
 from ..tools.registry import ToolContext, ToolError, ToolRegistry
 from . import compaction
 from .compaction import Checkpoint, build_view, estimate_message, estimate_messages, estimate_text, estimate_tools
+from .guard import GuardSettings, LoopGuard, nudge_text, stop_text
+from .toolsets import LOAD_TOOL, GROUPS, lean_specs, requested_groups, used_groups
+from .usage import CostMeter
 
 # After a compaction the request should be at most this share of the threshold, so that the
 # conversation can grow for a while before the next compaction (each one restarts prompt caches).
@@ -67,16 +71,24 @@ class AgentSettings:
     context_window: int = 0  # model context window in tokens; 0 = unknown (a conservative default)
     compact_threshold: float = 0.7  # compact when a request would pass this share of the window
     keep_recent_turns: int = 6  # turns that automatic compaction keeps verbatim
+    # cost control
+    tool_set: str = "full"  # "lean": specialised tool groups only on request (toolsets.py)
+    guard: GuardSettings = field(default_factory=GuardSettings)  # loop guard (guard.py)
 
 
 @dataclass
 class AgentEvent:
     """kind: text | thinking | tool_call_start | tool_start | tool_end | assistant_message |
-    usage | retry | status | compacted | error | turn_end
+    usage | retry | status | compacted | budget | loop_guard | error | turn_end
 
     ``status`` carries ``state``: "thinking" (with ``step``) or "compacting". ``compacted`` reports a
     compaction: ``changed``, ``before`` and ``after`` (estimated request tokens), ``summarized_turns``,
-    ``mode`` (auto | reactive | manual) and ``error`` (why summarizing failed, if it did)."""
+    ``mode`` (auto | reactive | manual) and ``error`` (why summarizing failed, if it did).
+
+    ``usage`` carries ``cost``, the :class:`~.usage.CostMeter` snapshot (turn, conversation, project,
+    today, price, budgets). ``budget`` reports a budget: ``level`` "warn" or "stop", ``scope``, ``unit``,
+    ``limit``, ``used`` and ``message``. ``loop_guard`` reports ``kind``, ``action`` (nudge | stop) and
+    ``message``."""
 
     kind: str
     data: Dict[str, Any] = field(default_factory=dict)
@@ -84,7 +96,7 @@ class AgentEvent:
 
 @dataclass
 class TurnResult:
-    status: str  # done | cancelled | max_steps | refusal | error
+    status: str  # done | cancelled | max_steps | refusal | budget | loop | error
     text: str = ""
     error: Optional[str] = None
     steps: int = 0
@@ -137,6 +149,13 @@ class Agent:
         self._anchor: Optional[_Anchor] = None
         self._ratio = 1.0  # provider tokens per estimated token, from the last request
         self._learned: Optional[Tuple[Tuple[str, str], int]] = None  # (model, limit) from a "too long" error
+        # cost control: what calls cost and the budgets (usage.py), the loop guard (guard.py), and the
+        # tool groups loaded on request with the lean tool set (toolsets.py)
+        self.meter = CostMeter(model=provider.config.model)
+        self.summary_price: Any = "default"  # price of summary_provider's model (None: unknown)
+        self.guard = LoopGuard(self.settings.guard)
+        self.loaded_groups: set = set()
+        self._tools_changed = False
 
     # ------------------------------------------------------------------
     def reset(self) -> None:
@@ -145,6 +164,8 @@ class Agent:
         self.usage = Usage()
         self.last_usage = Usage()
         self._view, self._anchor = None, None
+        self.loaded_groups = set()
+        self.meter.reset_conversation()
         if hasattr(self.ctx, "python_namespace"):
             self.ctx.python_namespace = None
 
@@ -159,16 +180,22 @@ class Agent:
         disabled = set(self.settings.disabled_tools)
         if not self.provider.supports_images:
             disabled.add("capture_view")
-        return [s for s in specs if s.name not in disabled]
+        specs = [s for s in specs if s.name not in disabled]
+        if self.settings.tool_set == "lean":
+            specs = lean_specs(specs, self.loaded_groups | used_groups(self.messages))
+        return specs
 
     # ------------------------------------------------------------------
     def run(
         self,
         user_text: str,
-        images: Sequence[ImageBlock] = (),
+        images: Sequence[Any] = (),
         on_event: Optional[EventCallback] = None,
         cancel: Optional[CancelToken] = None,
     ) -> TurnResult:
+        """One user turn. ``images`` are the user's attachments: ``ImageBlock`` and ``DocumentBlock``
+        (PDF). Front-ends check them first (``llm.attachments.provider_reason``) and tell the user when
+        the model cannot take them; any that still reach a model that cannot are replaced by a note."""
         emit = on_event or (lambda e: None)
         cancel = cancel or CancelToken()
         if hasattr(self.ctx, "begin_turn"):
@@ -180,21 +207,32 @@ class Agent:
                 blocks.append(TextBlock(self.executor.call(self.context_builder)))
             except Exception as exc:  # context is helpful, not essential
                 blocks.append(TextBlock("<freecad_context>unavailable: %s</freecad_context>" % exc))
-        blocks.append(TextBlock(user_text))
-        if self.provider.supports_images:
-            blocks.extend(images)
+        # attachments go before the request: models read an image best with the question after it
+        kept, notes = split_supported(images, self.provider.supports_images, self.provider.supports_documents)
+        blocks.extend(kept)
+        if user_text or not kept:
+            blocks.append(TextBlock(user_text))
+        if notes:
+            blocks.append(TextBlock(ATTACHMENT_NOTE_PREFIX + "%s, but the current model cannot take %s. Tell the user "
+                                    "so if it matters for the request.]" % (", ".join(notes), "them" if len(notes) > 1 else "it")))
         self._append_user(blocks)
 
         tools = self.tool_specs()
         result = TurnResult("done")
+        self.meter.begin_turn()
+        self.guard.settings = self.settings.guard
+        self.guard.begin_turn(self._fingerprint() if self.settings.guard.enabled else None)
         try:
             self._run_steps(tools, result, emit, cancel)
         finally:
             self._view = None
+            self.meter.end_turn(result.status)
         emit(AgentEvent("turn_end", {"result": result}))
         return result
 
     def _run_steps(self, tools: List[ToolSpec], result: TurnResult, emit: "EventCallback", cancel: CancelToken) -> None:
+        if self._over_budget(result, emit):  # before a compaction too: its summary is a model call
+            return
         try:
             self._begin_view(tools, emit, cancel)
         except CancelledError:
@@ -203,6 +241,8 @@ class Agent:
         for step in range(self.settings.max_steps):
             if cancel.cancelled:
                 result.status = "cancelled"
+                return
+            if self._over_budget(result, emit):
                 return
             result.steps = step + 1
             emit(AgentEvent("status", {"state": "thinking", "step": step + 1}))
@@ -225,7 +265,7 @@ class Agent:
             self.messages.append(resp.message)
             self.last_usage = resp.usage
             self.usage.add(resp.usage)
-            emit(AgentEvent("usage", {"turn": resp.usage, "total": self.usage, "model": resp.model}))
+            self._count(resp, emit)
             emit(AgentEvent("assistant_message", {"message": resp.message, "stop_reason": resp.stop_reason}))
             if resp.message.text:
                 result.text = resp.message.text
@@ -254,10 +294,16 @@ class Agent:
                     continue
                 results.append(self._run_tool(call, emit))
                 result.tool_calls += 1
-            self.messages.append(Message("user", list(results)))
+            message = Message("user", list(results))
+            self.messages.append(message)
             if cancel.cancelled:
                 result.status = "cancelled"
                 return
+            if self._check_loop(calls, results, message, result, emit):
+                return
+            if self._tools_changed:  # load_tools: the new tools are in the next request
+                self._tools_changed = False
+                tools[:] = self.tool_specs()
         result.status = "max_steps"
         result.error = "Stopped after %d model calls (step limit)." % self.settings.max_steps
         emit(AgentEvent("error", {"message": result.error}))
@@ -441,7 +487,7 @@ class Agent:
             request = ChatRequest(compaction.SUMMARY_SYSTEM, [Message.user(prompt)], [], max_tokens)
             resp = self._call(provider, request, None, emit, cancel)
             self.usage.add(resp.usage)
-            emit(AgentEvent("usage", {"turn": resp.usage, "total": self.usage, "model": resp.model}))
+            self._count(resp, emit, price="default" if provider is self.provider else self.summary_price)
             text = resp.message.text.strip()
             if resp.stop_reason == STOP_REFUSAL or not text:
                 raise ProviderError("the model did not write a summary (stop reason: %s)" % (resp.raw_stop_reason or resp.stop_reason))
@@ -486,6 +532,10 @@ class Agent:
         started = time.time()
         tool = self.registry.get(call.name)
         emit(AgentEvent("tool_start", {"call": call, "risky": bool(tool and tool.risky)}))
+        if tool is None and call.name == LOAD_TOOL and self.settings.tool_set == "lean":
+            res = self._load_tools(call)
+            emit(AgentEvent("tool_end", {"call": call, "result": res, "duration": time.time() - started}))
+            return res
         try:
             args = self.registry.prepare(call)
         except ToolError as exc:
@@ -515,6 +565,79 @@ class Agent:
             res.content.append(TextBlock("(image omitted: the current model does not accept images)"))
         emit(AgentEvent("tool_end", {"call": call, "result": res, "duration": time.time() - started}))
         return res
+
+    # ------------------------------------------------------------------
+    # cost control
+    # ------------------------------------------------------------------
+    def _count(self, resp: ChatResponse, emit: EventCallback, price: Any = "default") -> None:
+        """Price a model call, report it (``usage``) and warn about budgets nearly used up."""
+        try:
+            self.meter.add(resp.usage, price)
+            cost = self.meter.snapshot()
+        except Exception:  # accounting must never break a turn
+            cost = None
+        emit(AgentEvent("usage", {"turn": resp.usage, "total": self.usage, "model": resp.model, "cost": cost}))
+        try:
+            warnings, _ = self.meter.check()
+        except Exception:
+            warnings = []
+        for item in warnings:
+            emit(AgentEvent("budget", dict(item, level="warn", message=self.meter.warning_message(item))))
+
+    def _over_budget(self, result: TurnResult, emit: EventCallback) -> bool:
+        """Before a model call: stop the turn if a budget is used up."""
+        try:
+            warnings, stop = self.meter.check()
+        except Exception:
+            return False
+        for item in warnings:
+            emit(AgentEvent("budget", dict(item, level="warn", message=self.meter.warning_message(item))))
+        if stop is None:
+            return False
+        result.status, result.error = "budget", self.meter.stop_message(stop)
+        emit(AgentEvent("budget", dict(stop, level="stop", message=result.error)))
+        return True
+
+    def _fingerprint(self) -> Any:
+        fn = getattr(self.ctx, "document_fingerprint", None)
+        if fn is None:
+            return None
+        try:
+            return self.executor.call(fn)
+        except Exception:
+            return None
+
+    def _check_loop(self, calls: List[ToolCall], results: List[ToolResult], message: Message,
+                    result: TurnResult, emit: EventCallback) -> bool:
+        """Run the loop guard after a step: nudge the model (a note after the tool results) or stop."""
+        if not self.settings.guard.enabled:
+            return False
+        mutating = {c.name for c in calls if getattr(self.registry.get(c.name), "mutates", False)}
+        ok = {r.tool_call_id for r in results if not r.is_error}
+        changed = any(c.name in mutating and c.id in ok for c in calls)
+        fp = self._fingerprint() if changed else self.guard.fingerprint
+        verdict = self.guard.observe(calls, results, mutating, fp)
+        if verdict is None:
+            return False
+        emit(AgentEvent("loop_guard", {"kind": verdict.kind, "action": verdict.action, "message": verdict.message}))
+        if verdict.action == "nudge":
+            message.content.append(TextBlock(nudge_text(verdict)))
+            return False
+        result.status, result.error = "loop", stop_text(verdict)
+        emit(AgentEvent("error", {"message": result.error}))
+        return True
+
+    def _load_tools(self, call: ToolCall) -> ToolResult:
+        wanted = requested_groups(call)
+        unknown = [g for g in wanted if g not in GROUPS]
+        if unknown or not wanted:
+            return _error_result(call, "Unknown group(s) %s; choose from %s." % (
+                ", ".join(unknown) or "(none given)", ", ".join(GROUPS)))
+        self.loaded_groups.update(wanted)
+        self._tools_changed = True
+        names = [t for g in wanted for t in GROUPS[g][1]]
+        return ToolResult(call.id, call.name, [TextBlock("Loaded %s. These tools are available from your next "
+                                                          "step on." % ", ".join(names))])
 
     def _append_user(self, blocks: List[Any]) -> None:
         # Consecutive user turns are merged (e.g. after a failed or cancelled step).

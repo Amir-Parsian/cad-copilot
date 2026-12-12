@@ -221,7 +221,8 @@ def _reachable(claims: Dict[str, List[str]]) -> Dict[str, Set[str]]:
 
 
 def design_tree(doc: Optional[Any]) -> Dict[str, Any]:
-    """The document as nested nodes ``{name, label, type, icon, visible, error, group?, children?}``
+    """The document as nested nodes ``{name, label, type, icon, visible, error, group?, suppressed?,
+    children?}`` (Bodies also with ``features``, their history in order, and ``tip``)
     in document order, with a ``key`` that changes whenever anything in the tree changes."""
     objs = [o for o in (getattr(doc, "Objects", None) or []) if not is_helper(o)] if doc is not None else []
     by_name = {o.Name: o for o in objs}
@@ -261,6 +262,12 @@ def design_tree(doc: Optional[Any]) -> Dict[str, Any]:
         }
         if is_group(o):
             n["group"] = True
+        if _prop(o, "Suppressed") is True:
+            n["suppressed"] = True
+        if n["type"] == "PartDesign::Body":  # the feature history, for moving features up and down
+            n["features"] = [f.Name for f in (_prop(o, "Group") or []) if f.Name in by_name]
+            tip = _prop(o, "Tip")
+            n["tip"] = tip.Name if tip is not None and _is_object(tip) else None
         return n
 
     roots: List[Dict[str, Any]] = []

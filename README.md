@@ -1,5 +1,22 @@
 # CAD Copilot
 
+[![CI](https://github.com/Amir-Parsian/cad-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Amir-Parsian/cad-copilot/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
+<!-- After the first PyPI release:
+[![PyPI](https://img.shields.io/pypi/v/cad-copilot.svg)](https://pypi.org/project/cad-copilot/)
+-->
+
+**Say what the part should be; the copilot builds it in FreeCAD as real, editable CAD, one undo step at a
+time, with the model of your choice.**
+
+![The CAD Copilot desktop app: the chat that built a mounting plate and its drawing, two edges picked in
+the 3D view with the Fillet and Chamfer commands above them, and their properties in the sidebar](docs/images/hero.png)
+
+<sub>The desktop app with FreeCAD as its engine. The model's side of this conversation is a scripted replay
+([tools/screenshots](tools/screenshots/make_screenshots.py)); the geometry, the drawing and the window are
+real.</sub>
+
 An AI CAD copilot with its own interface and [FreeCAD](https://www.freecad.org) as the engine in the
 background. Describe a part in plain language, and the copilot builds or changes it through FreeCAD
 tools. It sketches, extrudes, pockets, fillets, applies booleans, assigns materials, measures mass and
@@ -34,9 +51,18 @@ installing anything else.
   Chamfer; click a face and it offers Hole and Shell; click a sketch in the design tree and it offers
   Extrude and Pocket. Material, colour, mass, measure, delete and view commands are always there, and
   **Ask copilot** suggests requests about the selection.
+- **Photos, sketches and drawings in, CAD out.** Attach images (PNG, JPEG, WebP, GIF) or PDF drawings to a
+  message with the paperclip, by pasting or by dropping them on the chat, and ask the copilot to model
+  them. It reads dimensions and units from drawings and asks for missing ones instead of guessing. See
+  [Images and drawings](docs/attachments.md).
+- **Try it before you set anything up.** The first screen offers template cards (enclosure, bracket,
+  flange, shaft, laser-cut plate, drawing, changing a STEP file) and a sample project that works
+  without an API key: a recorded demo, replayed through the real tools and FreeCAD. See
+  [First run](docs/first-run.md).
 - **Streaming chat.** Replies stream in. Each tool call shows as a line you can click to expand, and
-  Stop cancels mid-reply.
-- **50 CAD tools**:
+  Stop cancels mid-reply. The copilot's screenshots show under their step (click to enlarge), every
+  message and code block has a copy button, and **Retry** and **Edit** run a request again.
+- **64 CAD tools**:
   - inspect: document overview, object details, topology with geometric filters (for example "top
     edges"), selection, measure, geometry check, mass properties (mass, centre of mass, inertia)
   - materials: a built-in table of common metals, plastics and woods, plus FreeCAD's own material
@@ -44,24 +70,36 @@ installing anything else.
   - create: primitives, sketches with constraints, extrude/pad, pocket, revolve/groove, loft, sweep,
     PartDesign bodies
   - modify: booleans, fillet, chamfer, shell, linear/polar/mirror patterns, move/rotate, copy, delete
+  - edit in place: set any property from text with units or an expression, suppress features, reorder
+    a Body's features and set its tip, re-attach sketches, trim and offset sketch geometry
+    (see [docs/editing.md](docs/editing.md))
   - holes: clearance, tapped, counterbored and countersunk holes for metric screws (M1.6 to M24), with
-    sizes from ISO tables. See [docs/holes.md](docs/holes.md).
+    sizes from ISO tables, and inch screws (#0 to 1", UNC/UNF/UNEF) from ASME tables. See
+    [docs/holes.md](docs/holes.md).
   - parametric: parameter spreadsheets and expressions
   - assemblies: add parts as links, mate them with joints (FreeCAD's Assembly workbench), check for
     collisions and clearances, bill of materials
   - files: STEP, IGES, BREP, STL, OBJ and 3MF import/export
+  - meshes: measure imported STL/OBJ/3MF/PLY meshes (volume, watertightness), repair them, convert
+    them to editable solids, scale and combine them ([guide](docs/meshes.md))
   - 2D: DXF and SVG drawings import as sketches; faces, sections and projections export as DXF or SVG
     for laser, waterjet, plasma and CNC-router cutting (see [2D drawings](docs/dxf-svg.md))
-  - drawings: dimensioned engineering drawings (TechDraw) on ISO sheets with a filled-in title block,
-    views in first- or third-angle projection, overall dimensions, hole callouts and positions,
-    section views; exported as PDF, SVG and DXF, also without the GUI ([guide](docs/drawings.md))
+  - drawings: dimensioned engineering drawings (TechDraw) on ISO sheets with grid zones and a
+    filled-in title block (general tolerance, surface finish), views in first- or third-angle
+    projection, overall dimensions, hole callouts and positions, centre lines, section and detail
+    views, tolerances and ISO 286 fits, notes, and a parts list with balloons for assemblies;
+    exported as PDF, SVG and layered DXF, also without the GUI ([guide](docs/drawings.md))
+  - manufacturing checks: 3D printing (FDM/SLA overhangs, bridges, thin walls, small holes, build volume,
+    print orientation) and CNC milling, sheet metal and injection moulding (corner radii, undercuts, drill
+    sizes, draft); the web app highlights each issue's faces. See [docs/dfm.md](docs/dfm.md).
   - view: screenshots for vision models (rendered on the server when FreeCAD runs without its GUI)
   - escape hatch: `run_python` (asks for your approval) and `inspect_api` for FreeCAD API lookup
 - **Works with both FreeCAD workflows.** Tools detect Part (CSG) versus PartDesign (Body and feature
   chain) and create the right feature type.
 - **Safe by construction.** Each change runs in its own undo transaction ("Copilot: fillet"). If a
   feature fails or ends up invalid, the change is **rolled back** and the model sees the error, so it
-  can retry. "Undo turn" reverts everything from the last request.
+  can retry. In the app, every request and command is a version of the model: **Undo** and **Redo**
+  step through them (Ctrl+Z, Ctrl+Y) and the **History** panel restores or downloads any version.
 - **Context-aware.** Each message carries a compact summary of the document and your current selection,
   so "fillet the selected edges by 2 mm" works.
 - **Multiple model profiles.** Switch models mid-conversation; the history converts between providers.
@@ -82,44 +120,85 @@ installing anything else.
   properties show under the tree, as in FreeCAD's property view: a face's surface type, area, centre,
   normal or radius and diameter; an edge's length, direction or radius; the object's size, volume,
   centre of mass, material and mass, and its parameters (a Pad's length, a box's width) with the
-  expressions that drive them.
+  expressions that drive them. Click a value to change it (`12`, `0.5 in`, `30 deg` or
+  `=Params.thickness`), tick a checkbox, pick a choice, or click the name to rename the object.
 - **Search (Ctrl+K).** Find any command, anything the copilot can do (type "fillet", "laser",
   "countersunk" or "weight"), a project, an object in the model or a file. Typos and initials work.
   A CAD feature puts a starter request in the message box for you to adjust and send.
 - **Also a FreeCAD add-on and a web server.** The same copilot docks as a chat panel inside FreeCAD,
   and the app's interface can be served to browsers from a server.
-- **Benchmark.** 33 CAD tasks with geometric checks show which models actually build correct parts, and
-  catch regressions after prompt or tool changes.
+- **Benchmark.** 47 CAD tasks with geometric checks, in a basic tier (33 single-feature tasks) and an
+  advanced tier (14 realistic multi-feature parts), show which models actually build correct parts and
+  catch regressions after prompt or tool changes. Pass rates by model: [docs/results.md](docs/results.md)
+  (none published yet). Also runs [CADGenBench](docs/cadgenbench.md).
 - **MCP server.** Use the CAD tools from Claude Desktop, Claude Code, Cursor or another MCP client,
   either headless or in your open FreeCAD window.
 
 ## Install and start
 
-You need [FreeCAD](https://www.freecad.org/downloads.php) (0.21 or newer; 1.0+ recommended, and assembly
-joints need 1.0+) and Python 3.8 or newer. Then:
+One line installs CAD Copilot for you, without administrator rights, and offers to install FreeCAD if
+you don't have it yet.
+
+Linux and macOS:
 
 ```bash
-pip install git+https://github.com/Amir-Parsian/cad-copilot
+curl -LsSf https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.sh | sh
 ```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.ps1 | iex"
+```
+
+Then start it:
 
 ```bash
 cad-copilot
 ```
 
-Or without installing, from a clone of this repository:
+The installer uses pipx or uv if you have one, otherwise a private environment of its own, and puts
+`cad-copilot` on your PATH (on Windows also in the Start menu). It needs Python 3.8 or newer, uv, or
+FreeCAD's own Python. If no FreeCAD is found, it offers to install the official release: the AppImage
+on Linux, FreeCAD.app in `~/Applications` on macOS (or Homebrew), a per-user install on Windows (or
+winget). Options, uninstalling and what goes where: [docs/install.md](docs/install.md).
+
+With pipx or uv, install it yourself:
+
+```bash
+pipx install cad-copilot          # or: uv tool install cad-copilot
+cad-copilot install-freecad       # only if you don't have FreeCAD yet
+```
+
+(Until the first release is on PyPI, the one-line installers install from GitHub, and
+`pipx install git+https://github.com/Amir-Parsian/cad-copilot` does the same.)
+
+CAD Copilot uses [FreeCAD](https://www.freecad.org/downloads.php) 0.21 or newer as its engine (1.0+
+recommended; assembly joints need 1.0+). `cad-copilot install-freecad` downloads FreeCAD's latest
+release from FreeCAD's GitHub, checks the download against the SHA-256 digest GitHub lists for it and
+installs it for you alone; if you start
+`cad-copilot` in a terminal without FreeCAD, it offers to do that for you.
+
+Other ways: `pip install git+https://github.com/Amir-Parsian/cad-copilot`, or without installing, from
+a clone of this repository:
 
 ```bash
 python -m cad_copilot
 ```
 
-The app starts FreeCAD in the background and opens its window. On first start, add a model under
-**Settings** (see [Set up a model](#set-up-a-model)). To stop, close the window or choose **Quit**;
-FreeCAD stops with it.
+The app starts FreeCAD in the background and opens its window. On first start it shows a welcome
+screen: **Open sample project** plays a recorded demo (no API key needed; the copilot's replies are
+replayed from a recording, the CAD work is real), and the template cards start a project with a request
+in the message box. To chat with the copilot yourself, add a model under **Settings** (see
+[Set up a model](#set-up-a-model)); if you send a message before that, the app shows how to connect one.
+**Templates & demos** in the sidebar brings the welcome screen back. See [First run](docs/first-run.md).
+To stop, close the window or choose **Quit**; FreeCAD stops with it.
 
 **Finding FreeCAD.** The app looks for the FreeCAD that worked last time, then `freecadcmd` or
 `freecad` on your `PATH`, then the usual places: `/Applications/FreeCAD.app` on macOS,
 `Program Files\FreeCAD *` on Windows, `/usr/bin`, `/opt` and AppImages in `~/Applications`,
-`~/Downloads` and `~/Desktop` on Linux, and an active conda environment. If yours is somewhere else,
+`~/Downloads` and `~/Desktop` on Linux, what `cad-copilot install-freecad` installed, and an active conda
+environment. If yours is somewhere else,
 name the program, the installation folder, the AppImage or the macOS app bundle:
 
 ```bash
@@ -148,7 +227,8 @@ Starting `cad-copilot` again while it runs opens another window on the running a
 is the same program without a console window, for a desktop shortcut on Windows.
 
 **Where things are kept.** Settings are in `~/.config/cad-copilot/config.json` (`%APPDATA%\cad-copilot`
-on Windows) and projects in `~/.local/share/cad-copilot/projects` (`%LOCALAPPDATA%\cad-copilot\projects`).
+on Windows; the model services you allowed are in `consent.json` beside it, API keys in your system's
+secure storage) and projects in `~/.local/share/cad-copilot/projects` (`%LOCALAPPDATA%\cad-copilot\projects`).
 `--config FILE` and `--data DIR` (or `CAD_COPILOT_CONFIG` and `CAD_COPILOT_DATA`) choose other places.
 If you used the FreeCAD add-on before, the app copies its model profiles and keys on first start. If
 the engine does not start, its output is in `.app/engine.log` in the projects folder.
@@ -156,10 +236,15 @@ the engine does not start, its output is in `.app/engine.log` in the projects fo
 ## Set up a model
 
 1. Click **Settings** at the bottom of the project list (the app shows a reminder until a model is set
-   up). The defaults include Anthropic, OpenAI, Gemini and Ollama. Use **Add** for other presets.
-2. Enter an API key. The key is saved in the settings file with owner-only permissions and is never
-   sent back to the page. Alternatively, leave the field empty and set the named environment variable
-   before starting the app (for example `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`).
+   up). The defaults include Anthropic, OpenAI, Gemini and Ollama; the local Ollama is selected until you
+   choose another. Use **Add** for other presets.
+2. Enter an API key. The key is kept in your system's secure storage (macOS Keychain, Windows Credential
+   Manager, or the Secret Service keyring on Linux through `secret-tool`) and is never sent back to the
+   page. Without secure storage it is saved in the settings file with owner-only permissions, and
+   Settings says so. Keys an earlier version saved in the file move to secure storage on the next start.
+   Alternatively, leave the field empty and set the named environment variable before starting the app
+   (for example `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`); it is read only after you allow
+   that service (see [What is sent](#what-is-sent-to-the-model-provider)).
 3. Click **Fetch** to list the models your account can use, then **Test connection**.
 4. **Save**. Pick the model per project from the drop-down at the top; **Use this model by default** in Settings
    chooses the one new projects start with.
@@ -170,7 +255,12 @@ Enabled tools**, you can disable tools you don't need.
 
 ## Use it
 
-Create a project, add CAD files if you have some, type a request and press **Enter**. Some examples:
+Create a project, add CAD files if you have some, type a request and press **Enter**:
+
+![A request typed into the chat; the copilot's tool calls stream in and the plate appears in the 3D
+view](docs/images/demo.webp)
+
+Some examples:
 
 - *"Make a 60 × 40 × 20 mm enclosure with 2 mm walls, open at the top, and 3 mm fillets on the outside
   vertical edges."*
@@ -184,14 +274,19 @@ Create a project, add CAD files if you have some, type a request and press **Ent
 - *"Assemble the housing, bearing and shaft: bearing flush in the housing bore, shaft through the
   bearing. Then check for collisions and write a bill of materials to bom.csv."* (see
   [Assemblies](docs/assemblies.md))
+- *"Check the bracket for FDM printing and fix what would fail."* (see [manufacturing checks](docs/dfm.md))
 - *"Export the body as STEP and STL to ~/exports."*
 - *"Import outline.dxf, pad it 3 mm and add the holes."* / *"Export the top face as DXF for laser cutting."*
 - *"Make an A3 drawing with front, top, right and iso views, dimensions and hole callouts, and export
   it as PDF and DXF."* See [engineering drawings](docs/drawings.md).
+- *"Model this bracket from the attached drawing."* (with a photo, sketch or PDF drawing attached; see
+  [Images and drawings](docs/attachments.md))
 
 Tips:
 
-- **Undo turn** reverts every change from the last request.
+- **↶ Undo** (Ctrl+Z) reverts the last change, a request or a command, one at a time; **↷ Redo** (Ctrl+Y)
+  brings it back, and **History** restores any earlier version. In the FreeCAD add-on's panel, **Undo
+  turn** goes back request by request and **Redo turn** forward.
 - With a vision model, the copilot takes its own pictures of the model to check its work.
 - `run_python` asks for approval before running. Choose *Always allow in this chat* or enable
   auto-approve in **Settings → Behaviour**.
@@ -206,7 +301,8 @@ Every request sends the conversation to the model, and models have a limit on ho
 once (the *context window*). When a request would use more than 70% of it (after leaving room for the
 reply), the copilot compacts the conversation, cheapest step first:
 
-1. it replaces screenshots in tool results older than the last 6 turns with a short note;
+1. it replaces screenshots in tool results, and images and PDFs you attached, older than the last 6 turns
+   with a short note;
 2. it drops the document summaries (`<freecad_context>`) from all but your latest message;
 3. it shortens long tool results older than the last 6 turns to their start and end;
 4. if that is not enough, it asks the model (one extra request without tools) to summarize the older turns
@@ -226,11 +322,31 @@ example Ollama's `num_ctx`). In `config.json` these are `context_management`, `k
 `compact_threshold` (0.7 = 70%), `summary_profile` (a profile name or id) and each profile's
 `context_window`.
 
+### Cost and limits
+
+Under the chat, the app shows each request's tokens (and how many came from the provider's prompt
+cache) with an estimated cost, plus the conversation's and the project's; **⋯ → Usage and cost…** has
+the details. The FreeCAD panel and the CLI (`/usage`) show the same. Prices come from a built-in table
+of list prices (a profile can set `price_in_per_mtok` and `price_out_per_mtok`); other models show
+"price unknown". **Settings → Behaviour → Cost and limits** sets budgets per request, per day and per
+project, in dollars or tokens: the copilot warns at 80% and pauses at the limit, with a way to continue.
+A loop guard stops tool loops that repeat the same call, keep failing or stop changing the model. See
+[docs/cost.md](docs/cost.md) for where the tokens go and what each setting saves.
+
 ### What is sent to the model provider
 
-Your messages, a short summary of the active document (object names, types, sizes and materials) and
-your selection, plus tool results (geometry data and, if used, screenshots). Your FCStd files are not
-uploaded. When a long conversation is summarized, its text goes to the model chosen under *Summarize with*
+**CAD Copilot asks before it sends anything to a model service outside your computer**, also for
+**Fetch** and **Test connection**: a dialog in the app and in the FreeCAD add-on names the service and
+everything it would receive, and nothing is sent until you allow it. It asks once per service, and again
+if you point a profile at another host or a new version sends other kinds of data. Local servers
+(`localhost`, such as Ollama or LM Studio) are not asked about. Withdraw a permission under **Settings →
+Behaviour → Model services you allowed** (**Privacy** in the add-on). On the command line, `chat`,
+`models` and `bench` take `--allow-remote` (this run only), or allow a service once with
+`cad-copilot consent --grant PROFILE`. Details: [docs/addon-index.md](docs/addon-index.md).
+
+What the service receives: your messages, a short summary of the active document (object names, types, sizes and materials) and
+your selection, plus tool results (geometry data and, if used, screenshots) and the images and PDFs you
+attach to a message. Your FCStd files are not uploaded. When a long conversation is summarized, its text goes to the model chosen under *Summarize with*
 (by default the one you are using). Switch off the document summary under **Behaviour** if you prefer.
 Files you add to a project stay on your computer (or, with `serve`, on the server running the app);
 the model provider sees the same kind of summaries plus the names of the project's files, the faces
@@ -262,8 +378,19 @@ How you work in the app:
    scroll to zoom; **Fit** and the standard views (Iso, Front, Top, Right, Back, Bottom, Left, or the
    keys 0 to 6 and F, as in FreeCAD) are in the view's toolbar. **Edges** shows or hides the edges, and
    **Objects** hides objects in the view only (the model and downloads don't change). The view updates
-   while the copilot works and after uploads and **Undo turn**; what changed is tinted for a moment.
+   while the copilot works and after uploads and **Undo**; what changed is tinted for a moment.
    **⟩** hides the view; the slim **3D view** bar brings it back.
+   The **view cube** in the corner turns the view: click a face, an edge or a corner (or drag it to
+   orbit). **Grid** (G) shows a grid on the XY plane, labelled with its spacing in mm, and the triad
+   shows the axes. **Perspective** (P) switches from the default orthographic view; scrolling zooms
+   towards the pointer in both. **Section** cuts the model across X, Y, Z or the plane of a selected
+   face: drag the slider or type the offset, **Flip** keeps the other side, and the cut faces of solids
+   are hatched. **Measure** (M): click two points, vertices, edges or faces for the distance with ΔX,
+   ΔY, ΔZ (or the angle between two faces), or one edge for its length and radius. Clicks snap to
+   vertices, edge midpoints and circle centres, and Esc clears. Exact values come from FreeCAD; values
+   worked out from the displayed mesh are labelled approximate. Drag the bar between the chat and the
+   view (or focus it and use the arrow keys) to share the width; the button beside the app name hides
+   the sidebar, and the slim **Projects** bar brings it back.
 4. **Pick faces and edges.** Click a face or edge to select it, Shift+click to add more, Esc to clear.
    The selection shows above the message box (for example `bracket: Face6, Edge3`) and is sent with
    your next message, so *"fillet these edges by 1 mm"* or *"what is the area of this face?"* works.
@@ -275,6 +402,14 @@ How you work in the app:
    Clicking an object in the design tree shows its properties too, also for objects the 3D view does
    not draw, such as sketches (with their constraints and whether they are fully constrained). The
    panel follows the copilot's changes; its header folds it away.
+   **Change values there:** click a value, type `12`, `12 mm`, `0.5 in`, `30 deg` or an expression such
+   as `=Params.thickness * 2`, and press Enter (Esc cancels). Yes/no properties are checkboxes and
+   choices are menus. A sketch's dimensions are listed under *Dimensions* and change the same way;
+   click the object's name to rename it. ✕ next to an expression removes it and keeps the value.
+   Read-only properties (a one-sided Pad's second length) cannot be changed, and a value the model
+   cannot take (a fillet too large for its edge) is rolled back with FreeCAD's message under the field.
+   In the design tree, the selected feature of a Body has buttons to move it up or down in the history
+   and to suppress it (suppressed features are struck through). See [docs/editing.md](docs/editing.md).
 5. **Use the commands for the selection.** The ribbon under the project's title shows what you picked
    and the commands that suit it:
    - **Edges:** Fillet and Chamfer (edges of one part).
@@ -283,6 +418,9 @@ How you work in the app:
      part, leaving the selected faces open).
    - **Sketch:** Extrude (along the sketch's normal, reversed or both sides) and Pocket (sketches in a
      Body).
+   - **Feature:** Suppress or Unsuppress, Move (before or after another feature of its Body) and Set
+     tip for PartDesign features; Re-attach for sketches (to XY, XZ, YZ or a face picked with the
+     sketch, with an offset).
    - **Part:** Material (from the materials table), Colour, Mass (with the material's density) and
      Delete (asks first, and again if other features use the object).
    - **Inspect:** Measure one face or edge (area, length, radius), or the distance and angle between
@@ -292,7 +430,7 @@ How you work in the app:
 
    A command that needs something else says why in its tooltip (for example *"Holes go into flat
    faces"*). Each change works like a copilot change: it runs in one undo step, a change FreeCAD cannot
-   make is rolled back with its error shown, **Undo turn** reverts the last one, and the copilot is told
+   make is rolled back with its error shown, **Undo** reverts the last one, and the copilot is told
    about your changes with your next message. While the copilot is working, the commands that change or
    measure the model are off.
 6. **Download the changed model** with **Download**. The default is the format you uploaded, saved
@@ -301,10 +439,19 @@ How you work in the app:
    list for download too, including DXF and SVG cutting files ("export the top face as DXF") and
    engineering drawings (PDF, SVG, DXF). SVG files have a preview button.
 
+![Two edges picked in the 3D view and the ribbon's Fillet form for them](docs/images/ribbon.png)
+
+![The Properties panel for a picked face: a cylinder of 40 mm diameter, then the part's size, volume,
+material and mass](docs/images/properties.png)
+
+![The drawing the copilot made and exported in the conversation above: front, top, right and iso views
+with dimensions and hole callouts on an A3 sheet](docs/images/drawing.png)
+
 **Search** with **Ctrl+K** (**⌘K** on a Mac) or the search field at the top of the sidebar. One box
 finds:
 
-- **commands**: new project, upload, download in any format, undo, stop, new or compacted conversation,
+- **commands**: new project, upload, download in any format, undo, redo, version history, stop, new,
+  earlier or compacted conversations,
   the standard views, edges, panels, settings, switching the project's model;
 - **what you can ask the copilot to do**, in your words: "round edges", "m5", "laser cut", "weight",
   "collision", "bom". Choosing one writes an example request into the message box ("Fillet the selected
@@ -318,6 +465,8 @@ labels (`pocket sk`: PocketSketch) and typos (`filet`, `chamfre`). Before you ty
 what you used recently. If nothing fits, the last entry puts your words in the message box as a request
 to the copilot. ↑ and ↓ choose, Enter runs, Esc closes.
 
+![Search: "countersunk" finds the hole feature](docs/images/search.png)
+
 How it behaves:
 
 - Every turn is saved: the model (`model.FCStd`), the uploaded files and the conversation stay in the
@@ -325,8 +474,16 @@ How it behaves:
 - If FreeCAD crashes, the app starts it again and tells you; the project is as it was after the last
   finished turn. If it crashes a fourth time within two minutes, the app stops and shows the engine's
   last output.
-- **Undo turn** reverts the copilot's last request, or the last change from the ribbon if you made one
-  after it (colours are kept). **Stop** cancels the current request.
+- **Every change is a version.** Each request, ribbon command, added file and restore saves a version
+  of the model. **↶ Undo** and **↷ Redo** (**Ctrl+Z**, **Ctrl+Y** or **Ctrl+Shift+Z**, ⌘ on a Mac, when
+  you are not typing) step through them. **History** lists every version with its time, what made it
+  and a thumbnail, and restores (as a new version) or downloads any of them. The copilot is told with
+  your next message. Old versions are pruned past `history_max_versions` (100) or `history_max_mb`
+  (1024) in `config.json`; see [docs/history.md](docs/history.md).
+- **Conversations are kept.** **⋯ → New conversation** archives the current one; **⋯ → Conversations**
+  lists them to reopen, rename or delete. Reopening brings back the chat and its compaction for the
+  copilot; the model is the project's and stays as it is (restore a version for an earlier model).
+- **Stop** cancels the current request.
 - Long conversations are compacted for the model automatically (see
   [Long conversations](#long-conversations)); **⋯ → Compact conversation** does it on request.
 - When the copilot wants to run Python, the page asks you first (**Run**, **Always allow in this chat**,
@@ -334,7 +491,15 @@ How it behaves:
 - With a vision model, the copilot checks its work with `capture_view`: FreeCAD runs without its 3D
   view, so the picture is rendered from the model's triangles (shaded faces and edges, like
   FreeCAD). The "current" view is the camera of your 3D view when you sent the message. `set_view`
-  turns your 3D view, and colours from `set_appearance` show in it.
+  turns your 3D view, and colours from `set_appearance` show in it. The pictures show in the chat
+  under their step; click one to see it full size. They are kept as files in the project's `images/`
+  folder, so they are still there when you come back.
+- **Retry** (under the last reply, or on an error) puts the model back to the version from before the
+  last request and asks again; **Edit** (on any of your messages) does the same for that message and
+  sends it changed, dropping the requests after it. The restore is a version of its own, so **Undo**
+  brings the later model back. If the version from before the request is no longer in the history, the
+  page asks whether to go on with the model as it is. The replaced conversation is kept in the
+  project's `branches/` folder. Errors and **Stop** stay in the conversation after a reload.
 - Very large models (over 2 million triangles at normal quality) are shown with a coarser
   tessellation; the view says so. Colours saved by FreeCAD itself come along when you upload an
   FCStd file; STEP colours are not read, so those parts get colours from a palette.
@@ -342,8 +507,9 @@ How it behaves:
 - Assemblies download with their structure: in STEP each part is a component, and repeated parts are
   instances of one shape. Bills of materials the copilot writes appear in the file list.
 - STEP, IGES and BREP can't hold meshes. If the model has meshes (from STL uploads, for example), those
-  downloads leave them out and the page says so. Download STL, OBJ or 3MF to include them, or ask the
-  copilot to convert them to solids.
+  downloads leave them out and the page says so. Download STL, OBJ, 3MF or PLY to include them, or
+  convert them to solids first: select the mesh and use **Convert to solid**, or ask the copilot
+  (see [Meshes](docs/meshes.md)).
 
 **Security.** The engine listens only on `127.0.0.1`, on a port chosen at start, and answers only
 requests that carry the session token the app made for this start, so other users and programs on the
@@ -383,6 +549,8 @@ proxy in front of it and list the public name with `--allow-host`.
 If you would rather work in FreeCAD's own window, CAD Copilot is also a FreeCAD add-on: a chat panel
 docked beside FreeCAD's 3D view that works on your open document and your selection there.
 
+![The CAD Copilot chat panel docked in FreeCAD after building the mounting plate](docs/images/freecad-addon.png)
+
 ### Install, option 1: Addon Manager (custom repository)
 
 1. In FreeCAD, open **Preferences → Addon Manager**.
@@ -412,10 +580,31 @@ If you're unsure, run `App.getUserAppDataDir()` in FreeCAD's Python console to s
    view to tell it what "these edges" are.
 
 In the panel, **Attach view** sends a screenshot of the 3D view with your message (vision models
-only), **Ctrl+Z** undoes one copilot step at a time, and the **☰** menu exports a transcript to
+only), **Image...** attaches photos, sketches or PDF drawings (you can also paste an image or drop files
+on the message box), **Ctrl+Z** undoes one copilot step at a time, **Undo turn** and **Redo turn** take back or bring
+back a whole request (up to 50 back), and the **☰** menu exports a transcript to
 Markdown, saves and loads conversations as JSON and compacts the conversation. The add-on keeps its
 settings in `<FreeCAD user data>/cad_copilot/config.json`; the desktop app copies them on its first
 start and keeps its own from then on.
+
+The panel also has the desktop app's main helpers:
+
+- **Projects.** The line at the top of the panel shows the project of the active document. Use
+  **Projects → Open a project…** to open one of the desktop app's projects (its `model.FCStd` and its
+  conversation), or **New project from this document…** to save the active document as a new
+  project. Each project has its own conversation, and the add-on saves the model and the
+  conversation after every copilot turn (the model also after every ribbon command). A project that is open in the desktop
+  app is locked: the add-on warns you before opening it, and the desktop app refuses to open a
+  project the add-on has open.
+- **Ribbon.** A row of buttons for what you have selected in FreeCAD's 3D view or tree: Fillet and
+  Chamfer for edges, Hole and Shell for faces, Extrude and Pocket for sketches, and Material,
+  Colour, Mass, Measure and Delete. Each command is one undo step and runs the same tool as the
+  desktop app's ribbon.
+- **Properties.** A collapsible, read-only list of the selected object's or face's properties.
+- **Search.** **Ctrl+K** (or the magnifier button) searches commands, things to ask the copilot,
+  projects and the document's objects. It forgives typos.
+
+See [docs/addon-panel.md](docs/addon-panel.md) for the details.
 
 
 ## Use from an MCP client
@@ -568,8 +757,10 @@ FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat --profile Ollama
 ```
 
 Interactive commands: `/new`, `/undo`, `/compact` (summarize the conversation so far for the model), `/usage`
-(tokens used and the size of the conversation), `/save file.FCStd`, `/export file.md|file.json`, `/quit`.
-`--yes` auto-approves `run_python`. `--resume conversation.json` continues a saved chat.
+(tokens used, estimated cost and the size of the conversation), `/image file` (attach an image or PDF to
+the next message), `/save file.FCStd`, `/export file.md|file.json`, `/quit`.
+`--image drawing.pdf` (repeatable) attaches images or PDF drawings to the first request.
+`--yes` auto-approves `run_python`; `--max-steps N` and `--budget USD` limit each request. `--resume conversation.json` continues a saved chat.
 Without the GUI, `capture_view` renders the model in software, so vision models can check their work
 here too. `serve` starts the [web server](#run-it-as-a-web-server-instead), and `mcp` starts the
 [MCP server](#use-from-an-mcp-client).
@@ -584,6 +775,8 @@ exported files and numeric answers. It needs FreeCAD, like `chat`:
 python -m cad_copilot bench --profile anthropic --profile openai --repeat 3 --out bench-results
 python -m cad_copilot bench --profile anthropic=claude-haiku-5-5 --category holes   # another model, some tasks
 python -m cad_copilot bench --list                                                   # the tasks (no FreeCAD needed)
+python -m cad_copilot bench --profile anthropic --tier advanced --repeat 3          # only the advanced tier
+python -m cad_copilot bench --table bench-results --update docs/results.md          # publish the pass-rate table
 ```
 
 Each run gets a fresh document and agent, in its own process with a time limit, so one failing or hanging
@@ -593,9 +786,14 @@ per category, steps, tool calls and errors, `run_python` use, tokens, time, and 
 final `.FCStd`, the exported files and what the checks measured. `--python deny` or `--python off` tests
 the models without `run_python`.
 
-The 33 tasks in `bench/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets and
-chamfers on specific edges, shells, revolve, loft and sweep, spreadsheet parameters, edits to an imported
-STEP file, measurement questions, export and a follow-up turn. To add one:
+The 33 basic tasks in `bench/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets
+and chamfers on specific edges, shells, revolve, loft and sweep, spreadsheet parameters, edits to an imported
+STEP file, measurement questions, export and a follow-up turn. The 14 advanced tasks are realistic parts with
+several features each (an enclosure with bosses and a lid lip, a flange, a keyed shaft, a gear, a sheet-metal
+bracket, an assembly with a clearance check, ISO fits, multi-change STEP edits, a three-turn redesign); reports
+split pass rates by tier. `--table` turns result folders into the model x tier table published in
+[docs/results.md](docs/results.md), and `--cadgenbench DIR` runs the external
+[CADGenBench](docs/cadgenbench.md) samples and packages a submission. To add a task:
 
 1. Write `bench/tasks/<id>.json`: the request in `turns`, and `checks` such as
    `{"type": "volume", "value": 23528.76}` or `{"type": "cyl_faces", "radius": 2.5, "count": 4, "through": true}`.
@@ -648,6 +846,7 @@ of the recorded benchmark cassettes, and a GUI smoke test. The smoke test drives
 Xvfb, exports a drawing through TechDraw's GUI, then lets an MCP client drive the same window, and uploads
 screenshots as artifacts. The MCP Inspector checks `cad-copilot mcp` as a reference client.
 `.github/workflows/bench.yml` runs the benchmark against real models when started by hand.
+`.github/workflows/release.yml` publishes a tagged version to PyPI; see [docs/releasing.md](docs/releasing.md).
 
 ## License
 

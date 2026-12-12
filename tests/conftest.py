@@ -8,6 +8,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+# Never touch the real keyring, also in the processes the tests start (the app, the engine, workers).
+os.environ["CAD_COPILOT_KEYRING"] = "off"
+
+
+@pytest.fixture(autouse=True)
+def _consent_and_keys():
+    """Tests talk to fake or scripted model servers: every service counts as allowed, and keys stay in
+    the settings file. tests/test_consent.py and tests/test_keystore.py set up their own."""
+    from cad_copilot import keystore
+    from cad_copilot.llm import consent
+
+    previous = consent.set_store(consent.ConsentStore(None, assume_all=True))
+    previous_backend = keystore.set_backend(None)
+    yield
+    consent.set_store(previous)
+    keystore.set_backend(previous_backend)
+
 
 class FakeHttp:
     """Stands in for HttpClient: records requests and replays canned responses."""

@@ -1,0 +1,21 @@
+{
+  "id": "ribbed-bracket-cbore",
+  "category": "holes",
+  "tier": "advanced",
+  "difficulty": 2,
+  "start": null,
+  "turns": [
+    "Model a ribbed angle bracket: a base plate 80 (X) x 50 (Y) x 8 mm (Z) with a corner at the origin, and an upright wall 8 mm thick (x = 0 to 8), 50 mm wide and 60 mm tall overall (z = 0 to 60). Stiffen it with two triangular ribs 6 mm thick at the side edges (y = 0 to 6 and y = 44 to 50), each filling the inside corner with legs of 40 mm along the base (x = 8 to 48) and 40 mm up the wall (z = 8 to 48). Drill two counterbored holes for M6 cap screws through the base at (62, 15) and (62, 35): 6.6 mm through, with an 11 mm counterbore 4 mm deep from the top. Drill two 6.6 mm through holes along X through the wall at y = 15 and y = 35, z = 40."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [80, 50, 60]},
+    {"type": "volume", "value": 60818.6479},
+    {"type": "cyl_faces", "label": "two 6.6 mm holes in the base", "radius": 3.3, "count": 2, "through": true, "axis": "z"},
+    {"type": "cyl_faces", "label": "two 6.6 mm holes in the wall", "radius": 3.3, "count": 2, "through": true, "axis": "x"},
+    {"type": "cyl_faces", "label": "two 11 mm counterbores", "radius": 5.5, "count": 2, "hole": true, "through": false, "axis": "z"},
+    {"type": "python", "label": "base holes at (62, 15) and (62, 35)", "function": "hole_positions", "args": {"radius": 3.3, "positions": [[62, 15], [62, 35]]}},
+    {"type": "python", "label": "counterbore floor 4 mm deep", "function": "planar_face", "args": {"normal": "+z", "area": 60.821, "center": [62, 15, 4]}}
+  ]
+}

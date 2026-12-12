@@ -14,6 +14,7 @@ without losing anything.
 
 from __future__ import annotations
 
+import base64
 import gzip
 import json
 import math
@@ -29,29 +30,43 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .. import __version__
 from ..agent.agent import Agent, AgentEvent
+from ..agent.compaction import Checkpoint
 from ..agent.context import document_context, freecad_version
 from ..agent.prompts import build_system_prompt
-from ..agent.session import agent_to_json, load_agent, messages_from_json
+from ..agent.session import agent_to_json, load_agent, messages_from_json, read_session
+from ..agent.guard import NUDGE_PREFIX as LOOP_GUARD_PREFIX
+from ..agent.usage import CostMeter, UsageLedger
 from ..config import Settings, load_settings
+from ..llm import attachments as llm_attachments
 from ..llm.http import CancelToken
-from ..llm.types import Message, TextBlock, ToolCall, ToolResult
+from . import consent_api
+from . import project_lock
+from ..llm.types import DocumentBlock, ImageBlock, Message, TextBlock, ToolResult
+from ..scene.ribbon import COMMAND_TOOLS, NO_UNDO_COMMANDS, CommandError, describe_command, execute_command, prepare_command
 from ..tools import standards
 from ..tools.materials import MATERIALS
-from ..tools.registry import ToolError, ToolOutput, truncate
+from ..tools.registry import ToolError, truncate
+from .attachments import AttachmentStore, block_meta
+from .conversations import ConversationArchive, user_texts
+from .conversation import (IMAGE_REF, changed_model, clean_notices, image_ref, make_notice, notices_before,
+                           truncate as truncate_messages, user_turns)
+from . import demos as demo_files
 from .features import features_public
+from .history import HistoryError, ModelHistory, public
 from .settings import apply_update, profile_from_json, public_settings
-from .store import MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
+from .store import MODEL_FILE, MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
+from .templates import find_template, templates_public
 
 # One project is one document, which the server opens and saves itself.
 WEB_DISABLED_TOOLS = ("manage_document",)
 
-# Tools the page's command ribbon runs directly for the selection, without the copilot (run_command).
-# Nothing here writes files or runs code.
-COMMAND_TOOLS = ("fillet", "chamfer", "shell", "hole", "extrude", "pocket", "measure", "mass_properties",
-                 "set_material", "set_appearance", "delete_objects")
-# toolbar commands that change the model outside an undo step (a colour is kept on the object)
-NO_UNDO_COMMANDS = ("set_appearance",)
+# The page's command ribbon runs COMMAND_TOOLS directly for the selection, without the copilot
+# (run_command); they are shared with the FreeCAD add-on's ribbon in scene/ribbon.py.
+_REEXPORTED = (NO_UNDO_COMMANDS, describe_command)  # importable from here too, as before
 COMMANDS_PREFIX = "Changes the user made with the toolbar since your last turn: "
+HISTORY_PREFIX = "Changes to the model's version history since your last turn: "
+THUMBNAIL_SIZE = (192, 144)
+THUMBNAIL_TIME_LIMIT = 1.5  # seconds; a version without a thumbnail is fine
 MAX_COMMAND_LOG = 20
 
 _INTRO_WEB = """\
@@ -268,6 +283,45 @@ class FreeCADBackend:
     def describe(self, ctx: Any) -> str:
         return document_context(ctx)
 
+    def geometry_signature(self, ctx: Any) -> bytes:
+        """The shapes of the model as numbers that survive saving and opening it again (the version
+        history's fingerprint uses them instead of the BREP files, which also hold triangulations)."""
+        def r(x: float) -> float:
+            return round(float(x), 6) + 0.0  # (no -0.0)
+
+        lines = []
+        for obj in self.App.ActiveDocument.Objects:
+            try:
+                shape = getattr(obj, "Shape", None)
+                if shape is None or shape.isNull():
+                    continue
+                bb = shape.BoundBox
+                points = sorted((r(v.X), r(v.Y), r(v.Z)) for v in shape.Vertexes)
+                try:
+                    measures = (r(shape.Volume), r(shape.Area), r(shape.Length))
+                except Exception:
+                    measures = ()
+                lines.append(repr((obj.Name, shape.ShapeType, len(shape.Solids), len(shape.Faces), len(shape.Edges),
+                                   len(points), measures, tuple(r(x) for x in (bb.XMin, bb.YMin, bb.ZMin, bb.XMax,
+                                                                               bb.YMax, bb.ZMax)), points)))
+            except Exception as exc:
+                lines.append(repr((obj.Name, type(exc).__name__)))
+        return "\n".join(lines).encode("utf-8")
+
+    def thumbnail(self, ctx: Any) -> Optional[bytes]:
+        """A small PNG of the model for the version history (None when there is nothing to show)."""
+        from ..scene.raster import Camera, RenderTimeout, render_png
+        from ..scene.tessellate import get_scene
+
+        scene = get_scene(ctx)
+        if not scene.objects:
+            return None
+        try:
+            return render_png(scene, Camera.standard("iso"), THUMBNAIL_SIZE[0], THUMBNAIL_SIZE[1],
+                              time_limit=THUMBNAIL_TIME_LIMIT)
+        except RenderTimeout:
+            return None
+
     def import_file(self, ctx: Any, path: str) -> Dict[str, Any]:
         from ..tools.io_tools import import_path
 
@@ -286,8 +340,9 @@ class FreeCADBackend:
                                                    if o.TypeId.startswith("Mesh::")]
         if not objs:
             if meshes:
-                raise ToolError("the model is a mesh, which can only be downloaded as STL, OBJ, 3MF or PLY. "
-                                "Ask the copilot to convert it to a solid for STEP, IGES or BREP.")
+                raise ToolError("the model is a mesh, which can only be downloaded as STL, OBJ, 3MF or PLY. For "
+                                "STEP, IGES or BREP, convert it to a solid first: select it and use Convert to "
+                                "solid, or ask the copilot.")
             if any(_is_2d(o) for o in self.App.ActiveDocument.Objects):
                 raise ToolError("the model has only 2D geometry (sketches or wires). Ask the copilot to extrude it "
                                 "into a solid, or to export it as DXF or SVG with export_2d.")
@@ -327,11 +382,15 @@ class Turn:
         self.id = uuid.uuid4().hex[:10]
         self.text = text
         self.selection = selection or []
+        self.attachments: List[Any] = []  # ImageBlock / DocumentBlock the user attached
         self.started = time.time()
         self.cancel = CancelToken()
         self.events: List[Dict[str, Any]] = []
         self.done = False
         self.approvals: Dict[str, _Approval] = {}
+        # {conversation, turn, before}: where the turn sits in the conversation, and the model version
+        # it started from (see ProjectService.restore_before_turn)
+        self.mark: Optional[Dict[str, Any]] = None
         self._cond = threading.Condition()
 
     def emit(self, event: Dict[str, Any]) -> None:
@@ -380,8 +439,16 @@ def event_json(ev: AgentEvent) -> Optional[Dict[str, Any]]:
         return {"kind": k, "text": d["message"].text, "stop_reason": d.get("stop_reason")}
     if k == "usage":
         total = d["total"]
-        return {"kind": k, "input": total.input_tokens + total.cache_write_tokens, "cached": total.cache_read_tokens,
-                "output": total.output_tokens, "model": d.get("model") or ""}
+        out = {"kind": k, "input": total.input_tokens + total.cache_write_tokens, "cached": total.cache_read_tokens,
+               "output": total.output_tokens, "model": d.get("model") or ""}
+        if d.get("cost"):
+            out["cost"] = d["cost"]
+        return out
+    if k == "budget":
+        return {"kind": k, "level": d.get("level") or "warn", "scope": d.get("scope") or "", "unit": d.get("unit") or "",
+                "limit": d.get("limit") or 0, "used": d.get("used") or 0, "message": d.get("message") or ""}
+    if k == "loop_guard":
+        return {"kind": k, "guard": d.get("kind") or "", "action": d.get("action") or "", "message": d.get("message") or ""}
     if k in ("retry", "error"):
         return {"kind": k, "message": d.get("message", "")}
     if k == "turn_end":
@@ -391,28 +458,62 @@ def event_json(ev: AgentEvent) -> Optional[Dict[str, Any]]:
     return None
 
 
-def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
-    """A saved conversation as the entries the web page shows (user, assistant and tool rows)."""
+def transcript_entries(messages: List[Message], notices: Optional[List[Dict[str, Any]]] = None,
+                       image_data: Optional[Callable[[str], str]] = None) -> List[Dict[str, Any]]:
+    """A saved conversation as the entries the web page shows (user, assistant and tool rows, and the
+    errors and notices of ``notices``, see web/conversation.py). User rows carry their turn's number
+    (``turn``), tool rows the file names of their images (``images``)."""
     out: List[Dict[str, Any]] = []
     tools: Dict[str, Dict[str, Any]] = {}
-    for m in messages:
+    pending = sorted(notices or [], key=lambda n: tuple(n["at"]))
+    turn = 0
+
+    def show_notices(upto: Tuple[int, int]) -> None:
+        while pending and tuple(pending[0]["at"]) <= upto:
+            n = pending.pop(0)
+            out.append({"kind": n["kind"], "text": n["text"]})
+
+    for mi, m in enumerate(messages):
         if m.role == "user":
             selection: List[Dict[str, Any]] = []
-            for b in m.content:
+            attached: List[Dict[str, Any]] = []  # attachments come before the text they go with
+            for bi, b in enumerate(m.content):
+                show_notices((mi, bi))
                 if isinstance(b, TextBlock) and b.text.startswith("<freecad_context>"):
                     selection = parse_selection_line(b.text)
+                elif isinstance(b, TextBlock) and b.text.startswith(LOOP_GUARD_PREFIX):
+                    out.append({"kind": "notice", "text": "Loop guard: " + b.text[len(LOOP_GUARD_PREFIX):].strip()})
+                elif llm_attachments.is_attachment_note(b):
+                    continue
                 elif isinstance(b, TextBlock):
-                    entry = {"kind": "user", "text": b.text}
+                    entry = {"kind": "user", "text": b.text, "turn": turn}
+                    turn += 1
                     if selection:
                         entry["selection"] = selection
                         selection = []
+                    if attached:
+                        entry["attachments"], attached = attached, []
                     out.append(entry)
+                elif isinstance(b, (ImageBlock, DocumentBlock)):
+                    if isinstance(b, ImageBlock) and b.data.startswith(IMAGE_REF) and image_data is not None:
+                        try:  # loaded as a reference to its file (see web/conversation.py): its id needs the data
+                            b = ImageBlock(image_data(b.data[len(IMAGE_REF):]), b.media_type)
+                        except (OSError, ValueError, NotFound):
+                            continue
+                    attached.append(block_meta(b))
                 elif isinstance(b, ToolResult):
                     entry = tools.get(b.tool_call_id)
                     if entry is not None:
                         entry["result"] = truncate(b.text, 8000)
                         declined = b.is_error and b.text.startswith("The user did not approve")
                         entry["state"] = "declined" if declined else ("error" if b.is_error else "ok")
+                        if b.images:
+                            entry["images"] = [image_ref(img) for img in b.images]
+            if attached:  # a message with attachments and no text
+                entry = {"kind": "user", "text": "", "attachments": attached}
+                if selection:
+                    entry["selection"] = selection
+                out.append(entry)
         else:
             if m.text:
                 out.append({"kind": "assistant", "text": m.text})
@@ -420,6 +521,8 @@ def transcript_entries(messages: List[Message]) -> List[Dict[str, Any]]:
                 entry = {"kind": "tool", "id": c.id, "name": c.name, "args": c.arguments, "state": "ok", "result": ""}
                 tools[c.id] = entry
                 out.append(entry)
+        show_notices((mi, len(m.content)))
+    show_notices((len(messages), 0))
     return out
 
 
@@ -458,8 +561,13 @@ class _Runtime:
         self.mesh_lock = threading.Lock()
         # toolbar commands that changed the model since the copilot's last turn (it hears of them in the next)
         self.commands: List[str] = []
-        # the note in 'commands' of the toolbar command "Undo turn" now reverts (instead of a turn)
-        self.undo_note: Optional[str] = None
+        self.history: Optional[ModelHistory] = None  # versions of the model (see history.py)
+        # version id -> note of a toolbar command undone before the copilot heard of it (Redo tells it again)
+        self.unheard: Dict[int, str] = {}
+        self.conversations: Optional[ConversationArchive] = None
+        # errors and notices shown in the conversation, saved with it (web/conversation.py)
+        self.notices: List[Dict[str, Any]] = []
+        self.ledger: Optional[UsageLedger] = None  # tokens and cost of the project (usage.json)
 
     @property
     def busy(self) -> bool:
@@ -492,6 +600,10 @@ def _busy_error() -> StoreError:
 
 
 class ProjectService:
+    # recorded demos (web/demos.py) and how fast they play (1: at a pace people can follow, 0: at once)
+    demo_dir: str = demo_files.DEMOS_DIR
+    demo_pace: float = 1.0
+
     def __init__(
         self,
         store: ProjectStore,
@@ -512,6 +624,7 @@ class ProjectService:
         from ..tools import build_registry
 
         self.store = store
+        self.attachments = AttachmentStore(store)
         self.backend = backend
         self.worker = worker
         self.load_settings = settings_loader or load_settings
@@ -542,12 +655,21 @@ class ProjectService:
         """Run ``fn`` on the FreeCAD thread with the project's document open and active."""
 
         def job() -> Any:
+            opened = fresh = False
             if rt.doc_name is None or not self.backend.is_open(rt.doc_name):
                 project = self.store.get(rt.pid)
+                try:  # not while FreeCAD (the add-on) has the project open: both would save the model
+                    project_lock.acquire(self.store.project_dir(rt.pid), "desktop" if self.desktop else "web")
+                except project_lock.ProjectLocked as exc:
+                    raise StoreError(str(exc), 423)
+                fresh = not os.path.exists(self.store.model_path(rt.pid))
                 rt.doc_name = self.backend.open_document(self.store.model_path(rt.pid), project.name)
+                opened = True
             self.backend.activate(rt.doc_name)
             if rt.ctx is None:
                 rt.ctx = self.backend.tool_context(self.store.files_dir(rt.pid))
+            if opened:
+                self._history_baseline(rt, fresh)
             return fn()
 
         return self.worker.call(job)
@@ -566,6 +688,11 @@ class ProjectService:
         for rt in runtimes:
             if rt.busy:
                 rt.turn.cancel.cancel()
+            if rt.doc_name is not None:
+                try:
+                    project_lock.release(self.store.project_dir(rt.pid))
+                except Exception:  # e.g. the project was deleted
+                    pass
 
     def any_busy(self) -> bool:
         """True while a turn is running (or still saving) in any project."""
@@ -583,9 +710,11 @@ class ProjectService:
             "settings_writable": self.save_settings is not None,
             "data_dir": self.store.root,
             "upload_extensions": UPLOAD_EXTENSIONS,
+            "attachments": llm_attachments.limits(),
             "formats": [{"id": f, "label": label, "ext": ext} for f, label, ext in DOWNLOAD_FORMATS],
             # for the command ribbon's forms
             "commands": {"tools": list(COMMAND_TOOLS), "hole_sizes": list(standards.SIZES),
+                         "hole_sizes_inch": list(standards.INCH_SIZES),
                          "materials": [m.name for m in MATERIALS]},
         }
 
@@ -595,8 +724,9 @@ class ProjectService:
         return {
             "default": active.id if active is not None else "",
             "profiles": [
-                {"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
-                 "ready": bool(p.has_key or not p.needs_key), "key_env": p.api_key_env}
+                dict({"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
+                      "ready": bool(p.has_key or not p.needs_key or p.env_key_pending), "key_env": p.api_key_env},
+                     **llm_attachments.capabilities(p.kind, p.model, p.base_url, p.options))
                 for p in settings.profiles
             ],
         }
@@ -631,8 +761,18 @@ class ProjectService:
         saved = {p.id: p for p in self.load_settings().profiles}
         return profile_from_json(draft, saved.get(draft.get("id")))
 
+    def consent(self) -> Dict[str, Any]:
+        return consent_api.public()
+
+    def grant_consent(self, data: Any) -> Dict[str, Any]:
+        return consent_api.grant(data)
+
+    def revoke_consent(self, data: Any) -> Dict[str, Any]:
+        return consent_api.revoke(data)
+
     def list_models(self, data: Any) -> Dict[str, Any]:
         profile = self._draft_profile(data)
+        consent_api.require(profile)  # even listing models sends the key to the service
         try:
             models = [str(m) for m in self.probe_factory(profile).list_models()]
         except Exception as exc:
@@ -644,6 +784,7 @@ class ProjectService:
         from ..llm.types import ChatRequest
 
         profile = self._draft_profile(data)
+        consent_api.require(profile)
         try:
             resp = self.probe_factory(profile).generate(
                 ChatRequest("", [Message.user("Reply with the single word OK.")], [], 1024))
@@ -658,7 +799,8 @@ class ProjectService:
     def _summary(self, p: Project) -> Dict[str, Any]:
         rt = self._runtimes.get(p.id)
         return {"id": p.id, "name": p.name, "description": p.description, "profile": p.profile,
-                "created": p.created, "updated": p.updated, "busy": bool(rt is not None and rt.busy)}
+                "created": p.created, "updated": p.updated, "busy": bool(rt is not None and rt.busy),
+                "demo": p.demo}
 
     def list_projects(self) -> List[Dict[str, Any]]:
         return [self._summary(p) for p in self.store.list()]
@@ -679,6 +821,9 @@ class ProjectService:
             "turn": {"id": rt.turn.id} if rt is not None and rt.busy else None,
             "default_format": default_format(p),
         })
+        rt = self._rt(pid)
+        data["history"] = self._hist(rt).summary()
+        data["conversation"] = self._convs(rt).active()
         return data
 
     def update_project(self, pid: str, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -731,6 +876,27 @@ class ProjectService:
         result["files"] = self.store.list_files(pid)
         return result
 
+    def upload_attachment(self, pid: str, filename: str, stream: Any, length: int) -> Dict[str, Any]:
+        """Store an image or PDF for the next chat message (see ``web/attachments.py``)."""
+        return self.attachments.add(pid, filename, stream, length)
+
+    def attachment_file(self, pid: str, aid: str) -> Tuple[str, str]:
+        """(path, media type) of an attachment, written back from the conversation if its file is missing."""
+        try:
+            return self.attachments.find(pid, aid)
+        except NotFound:
+            text = self.store.load_conversation(pid)
+            found = None
+            if text:
+                try:
+                    blocks = [b for m in messages_from_json(text) for b in m.attachments]
+                except (ValueError, KeyError, TypeError):
+                    blocks = []
+                found = self.attachments.restore(pid, aid, blocks)
+            if found is None:
+                raise
+            return found
+
     def import_file(self, pid: str, name: str) -> Dict[str, Any]:
         """Add a project file to the model. Problems with the file itself are reported, not raised."""
         rt = self._rt(pid)
@@ -744,6 +910,7 @@ class ProjectService:
             def job() -> Dict[str, Any]:
                 info = self.backend.import_file(rt.ctx, path)
                 self.backend.save()
+                self._record_version(rt, "import", "Added %s to the model" % rel)
                 return info
 
             try:
@@ -844,45 +1011,30 @@ class ProjectService:
     def run_command(self, pid: str, tool: Any, args: Any) -> Dict[str, Any]:
         """Run one of COMMAND_TOOLS for the page's command ribbon (fillet the selected edges, measure a
         face, ...). It runs like a copilot tool call (validated arguments, an undo transaction, rolled back
-        if it fails), but needs no model. A change becomes the step "Undo turn" reverts, the model is saved
+        if it fails), but needs no model. A change is saved as a version of the model (which Undo reverts),
         as after a turn, and the copilot hears of it at the start of its next turn.
 
         Returns {tool, changed, result}; a tool error is a 422 with the tool's message."""
-        name = str(tool or "")
-        if name not in COMMAND_TOOLS:
-            raise StoreError("%r is not a toolbar command" % name[:80])
-        if args is None:
-            args = {}
-        if not isinstance(args, dict):
-            raise StoreError("args must be an object")
-        registry = self._command_registry()
-        t = registry.get(name)
-        if t is None:
-            raise StoreError("the %s command is not available" % name, 404)
         try:
-            checked = registry.prepare(ToolCall("command", name, args))
-        except ToolError as exc:
-            raise StoreError(str(exc))
-        changes = t.mutates or name in NO_UNDO_COMMANDS
+            t, checked = prepare_command(self._command_registry(), tool, args)
+        except CommandError as exc:
+            raise StoreError(str(exc), exc.status)
         rt = self._rt(pid)
         with rt.lock:
             if rt.busy:
                 raise _busy_error()
 
             def job() -> Any:
-                result = rt.ctx.run_command(t, checked)
-                if changes:
+                changed, result, note = execute_command(rt.ctx, t, checked)
+                if changed:
                     self.backend.save()
-                    data = result.data if isinstance(result, ToolOutput) else result
-                    note = describe_command(name, checked, data)
                     rt.commands.append(note)
                     del rt.commands[:-MAX_COMMAND_LOG]
-                    if t.mutates:
-                        rt.undo_note = note
-                return result
+                    self._record_version(rt, "command", note, note=note)
+                return changed, result
 
             try:
-                result = self.in_project(rt, job)
+                changes, result = self.in_project(rt, job)
             except StoreError:
                 raise
             except ToolError as exc:
@@ -891,28 +1043,37 @@ class ProjectService:
                 raise StoreError("%s: %s" % (type(exc).__name__, exc), 422)
         if changes:
             self.store.update(pid, lambda p: None)  # bumps 'updated'
-        if isinstance(result, ToolOutput):
-            result = result.data
-        return {"tool": name, "changed": changes, "result": json.loads(json.dumps(result, default=str))}
+        return {"tool": t.name, "changed": changes, "result": result}
 
     # ------------------------------------------------------------------
     # chat
     # ------------------------------------------------------------------
     def transcript(self, pid: str) -> List[Dict[str, Any]]:
-        text = self.store.load_conversation(pid)
+        text = self.store.load_conversation(pid, image_refs=True)
         if not text:
             return []
         try:
-            return transcript_entries(messages_from_json(text))
+            session = read_session(text)
+            return transcript_entries(session.messages, clean_notices(session.meta.get("notices")),
+                                      image_data=lambda name: self._image_data(pid, name))
         except (ValueError, KeyError, TypeError):
             return [{"kind": "error", "text": "The saved conversation could not be read."}]
 
-    def start_turn(self, pid: str, text: Any, selection: Any = None, camera: Any = None) -> str:
+    def _image_data(self, pid: str, name: str) -> str:
+        with open(self.store.image_path(pid, name), "rb") as fh:
+            return base64.b64encode(fh.read()).decode("ascii")
+
+    def start_turn(self, pid: str, text: Any, selection: Any = None, camera: Any = None,
+                   attachments: Any = None, blocks: Any = None, over_budget: bool = False) -> str:
         """Start a chat turn. ``selection`` is what the user picked in the viewer
-        (``[{"object": "Pad", "elements": ["Edge3"]}]``) and ``camera`` the viewer's camera
-        (``{"direction", "up", "center", "height"}``); both are optional."""
+        (``[{"object": "Pad", "elements": ["Edge3"]}]``), ``camera`` the viewer's camera
+        (``{"direction", "up", "center", "height"}``) and ``attachments`` the ids of images and PDFs
+        uploaded with :meth:`upload_attachment`; all are optional. ``blocks`` (for Retry and Edit) are
+        attachment blocks of an earlier request, sent again. ``over_budget`` lets this turn run past the
+        day and project budgets (the user chose to continue)."""
         text = str(text or "").strip()
-        if not text:
+        blocks = list(blocks or ()) + list(self.attachments.blocks(pid, attachments))
+        if not text and not blocks:
             raise StoreError("the message is empty")
         if len(text) > MAX_MESSAGE_CHARS:
             raise StoreError("the message is too long (%d characters; the limit is %d)" % (len(text), MAX_MESSAGE_CHARS))
@@ -923,6 +1084,11 @@ class ProjectService:
             if rt.busy:
                 raise _busy_error()
             agent = self._prepare_agent(rt, self.store.get(pid))
+            problem = llm_attachments.provider_reason(agent.provider, blocks)
+            if problem:
+                raise StoreError(problem, 422)
+            if over_budget:
+                agent.meter.allow_over_budget_once()
 
             def use_view() -> List[Dict[str, Any]]:
                 checked = self.backend.check_selection(rt.ctx, items) if items else []
@@ -937,7 +1103,8 @@ class ProjectService:
                 raise StoreError("The selection does not match the model any more (%s). Pick the faces or "
                                  "edges again." % exc, 409)
             turn = rt.turn = Turn(text, checked)
-            rt.undo_note = None
+            turn.attachments = blocks
+            self._mark_turn(rt, agent, turn)
         threading.Thread(target=self._run_turn, args=(rt, agent, turn), name="cad-copilot-turn", daemon=True).start()
         return turn.id
 
@@ -965,20 +1132,47 @@ class ProjectService:
             if turn.cancel.cancelled:
                 status = "cancelled"
             elif changed:
-                self.store.save_conversation(rt.pid, agent_to_json(agent, meta={"project": rt.pid}))
+                self.store.save_conversation(rt.pid, self._conversation_json(rt, agent))
         except Exception as exc:
             status = "error"
             turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
         turn.emit({"kind": "done", "status": status})
         turn.finish()
 
+    def _ledger(self, rt: _Runtime) -> UsageLedger:
+        if rt.ledger is None:
+            rt.ledger = UsageLedger(os.path.join(self.store.project_dir(rt.pid), "usage.json"))
+        return rt.ledger
+
+    def usage(self, pid: str) -> Dict[str, Any]:
+        """The project's tokens and estimated cost (this conversation, all time, today, recent turns),
+        the price of its model and its budgets."""
+        from ..copilot import budget_from
+        from ..llm.pricing import PRICES_CHECKED, profile_price
+
+        rt = self._rt(pid)
+        project = self.store.get(pid)
+        settings = self.load_settings()
+        profile = (settings.get_profile(project.profile) if project.profile else None) or settings.active()
+        ledger = self._ledger(rt)
+        if rt.agent is not None:
+            meter = rt.agent.meter
+        else:
+            meter = CostMeter(profile_price(profile) if profile else None, budget_from(settings), ledger,
+                              profile.model if profile else "")
+        data = meter.snapshot()
+        data.update({"turns": list(ledger.turns[-20:]), "since": ledger.since, "prices_checked": PRICES_CHECKED,
+                     "profile": profile.name if profile else ""})
+        return data
+
     def _prepare_agent(self, rt: _Runtime, project: Project) -> Agent:
-        from ..copilot import agent_settings, summary_provider
+        from ..copilot import agent_settings, configure_meter, summary_provider
 
         settings = self.load_settings()
         profile = (settings.get_profile(project.profile) if project.profile else None) or settings.active()
         if profile is None:
             raise StoreError("No model is set up yet. Add one in Settings.")
+        consent_api.require(profile)  # before the key: an environment key is read only after consent
         if profile.needs_key and not profile.has_key:
             hint = (" (or set %s before starting CAD Copilot)" % profile.api_key_env) if profile.api_key_env else ""
             raise StoreError("The model profile '%s' has no API key. Add the key in Settings%s."
@@ -993,9 +1187,10 @@ class ProjectService:
                           executor=_ProjectExecutor(self, rt), approver=self._approver(rt),
                           context_builder=lambda: self._context(rt))
             saved = self.store.load_conversation(rt.pid)
+            rt.notices = []
             if saved:
                 try:
-                    load_agent(agent, saved)
+                    rt.notices = clean_notices(load_agent(agent, saved).meta.get("notices"))
                 except (ValueError, KeyError, TypeError):
                     pass  # unreadable history: start afresh rather than fail every turn
             rt.agent = agent
@@ -1004,6 +1199,7 @@ class ProjectService:
             agent.provider, agent.registry, agent.system_prompt = provider, registry, system
             agent.settings = agent_settings(settings, profile)
         agent.summary_provider, agent.summary_window = summary_provider(settings, self.provider_factory)
+        configure_meter(agent, settings, profile, self._ledger(rt))
         return agent
 
     def _context(self, rt: _Runtime) -> str:
@@ -1024,6 +1220,9 @@ class ProjectService:
         if rt.commands:  # told once, in the turn after the commands
             lines.append(COMMANDS_PREFIX + "; ".join(rt.commands))
             rt.commands = []
+        notes = self._hist(rt).take_notes()  # undo, redo and restores: told once too
+        if notes:
+            lines.append(HISTORY_PREFIX + "; ".join(notes))
         extra = "\n".join(lines)
         if "</freecad_context>" in text:
             return text.replace("</freecad_context>", extra + "\n</freecad_context>")
@@ -1058,19 +1257,26 @@ class ProjectService:
         def forward(ev: AgentEvent) -> None:
             data = event_json(ev)
             if data is not None:
+                self._keep(rt, agent, ev, data)
                 turn.emit(data)
 
         user: Dict[str, Any] = {"kind": "user", "text": turn.text}
+        if turn.text:  # a message of attachments only is not a request that can be edited
+            user["turn"] = len(user_turns(agent.messages))
         if turn.selection:
             user["selection"] = turn.selection
+        if turn.attachments:
+            user["attachments"] = [block_meta(b) for b in turn.attachments]
         turn.emit(user)
         try:
-            status = agent.run(turn.text, on_event=forward, cancel=turn.cancel).status
+            status = agent.run(turn.text, images=turn.attachments, on_event=forward, cancel=turn.cancel).status
         except Exception as exc:  # never let a turn die silently
-            turn.emit({"kind": "error", "message": "%s: %s" % (type(exc).__name__, exc)})
+            message = "%s: %s" % (type(exc).__name__, exc)
+            rt.notices.append(make_notice(agent.messages, "error", message))
+            turn.emit({"kind": "error", "message": message})
             turn.emit({"kind": "turn_end", "status": "error", "error": str(exc)})
         try:
-            self._persist(rt)
+            self._persist(rt, turn)
         except Exception as exc:
             turn.emit({"kind": "error", "message": "Could not save the project: %s" % exc})
         try:
@@ -1080,11 +1286,38 @@ class ProjectService:
         turn.emit({"kind": "done", "status": status, "files": files})
         turn.finish()
 
-    def _persist(self, rt: _Runtime) -> None:
-        self.in_project(rt, self.backend.save)
+    def _persist(self, rt: _Runtime, turn: Optional[Turn] = None) -> None:
+        def save() -> None:
+            self.backend.save()
+            if turn is not None:
+                mark = turn.mark or {}
+                self._record_version(rt, "turn", turn.text, conversation=mark.get("conversation"),
+                                     turn=mark.get("turn"))
+
+        self.in_project(rt, save)
         if rt.agent is not None:
-            self.store.save_conversation(rt.pid, agent_to_json(rt.agent, meta={"project": rt.pid}))
+            self.store.save_conversation(rt.pid, self._conversation_json(rt, rt.agent))
         self.store.update(rt.pid, lambda p: None)  # bumps 'updated'
+
+    def _conversation_json(self, rt: _Runtime, agent: Agent) -> str:
+        return agent_to_json(agent, meta={"project": rt.pid, "notices": rt.notices})
+
+    def _keep(self, rt: _Runtime, agent: Agent, ev: AgentEvent, data: Dict[str, Any]) -> None:
+        """What the transcript keeps of an event besides the messages: a tool's images as files
+        (``data["images"]``: their names, see image_path), errors and "Stopped." as notices."""
+        if ev.kind == "tool_end":
+            names = []
+            for img in ev.data["result"].images:
+                try:
+                    names.append(self.store.save_image(rt.pid, img.data, img.media_type))
+                except (ValueError, OSError):
+                    continue
+            if names:
+                data["images"] = names
+        elif ev.kind == "error":
+            rt.notices.append(make_notice(agent.messages, "error", data.get("message") or "error"))
+        elif ev.kind == "turn_end" and data.get("status") == "cancelled":
+            rt.notices.append(make_notice(agent.messages, "notice", "Stopped."))
 
     def turn(self, pid: str, turn_id: str) -> Turn:
         rt = self._rt(pid)
@@ -1110,32 +1343,459 @@ class ProjectService:
         a.always = decision == "always"
         a.event.set()
 
-    def undo_turn(self, pid: str) -> int:
-        """Undo the copilot's last turn, or the last toolbar command if one came after it."""
+    # ------------------------------------------------------------------
+    # version history: undo, redo, restore (see history.py)
+    # ------------------------------------------------------------------
+    def _hist(self, rt: _Runtime) -> ModelHistory:
+        if rt.history is None:
+            rt.history = ModelHistory(self.store.project_dir(rt.pid), MODEL_FILE)
+        return rt.history
+
+    def _history_limits(self) -> Dict[str, int]:
+        try:
+            s = self.load_settings()
+        except Exception:
+            return {}
+        return {"max_versions": int(getattr(s, "history_max_versions", 0) or 0),
+                "max_bytes": int(getattr(s, "history_max_mb", 0) or 0) * 1024 * 1024}
+
+    def _record_version(self, rt: _Runtime, source: str, label: str, **extra: Any) -> Optional[Dict[str, Any]]:
+        """Record the saved model as a version if it changed. Runs on the FreeCAD thread (the thumbnail
+        is rendered from the open document); a failure here never fails the change itself."""
+        render = getattr(self.backend, "thumbnail", None)
+        thumbnail = (lambda: render(rt.ctx)) if render is not None else None
+        signature = getattr(self.backend, "geometry_signature", None)
+        geometry = (lambda: signature(rt.ctx)) if signature is not None else None
+        try:
+            return self._hist(rt).record(source, label, thumbnail, limits=self._history_limits(), geometry=geometry,
+                                         **extra)
+        except OSError:
+            return None
+
+    def _history_baseline(self, rt: _Runtime, fresh: bool) -> None:
+        """The first version of a project: its new, empty model, or (``fresh`` false: projects made
+        before there was a history) the model as it was the first time it was opened since. On the
+        FreeCAD thread, right after the document was opened."""
+        if self._hist(rt).empty():
+            self._record_version(rt, "initial", "New project" if fresh else "The model when its history began")
+
+    def _mark_turn(self, rt: _Runtime, agent: Agent, turn: Turn) -> None:
+        """Remember the turn's place in the conversation and the version it starts from."""
+        try:
+            hist = self._hist(rt)
+            current = hist.current()
+            mark = {"conversation": self._convs(rt).active_id(), "turn": len(user_texts(agent.messages)),
+                    "before": current["id"] if current else 0}
+            turn.mark = mark
+            if current is not None:
+                hist.mark_turn(mark["conversation"], mark["turn"], current["id"])
+        except OSError:
+            pass
+
+    def _load_version(self, rt: _Runtime, vid: int) -> None:
+        """Replace the open document with a version of the model (closed, file copied, opened again).
+        The tool context starts afresh: nothing in it may point at objects of the old document."""
+        hist = self._hist(rt)
+
+        def job() -> None:
+            if rt.doc_name is not None and self.backend.is_open(rt.doc_name):
+                self.backend.close_document(rt.doc_name)
+            rt.doc_name = None
+            hist.write_model(vid)
+            project = self.store.get(rt.pid)
+            rt.doc_name = self.backend.open_document(self.store.model_path(rt.pid), project.name)
+            self.backend.activate(rt.doc_name)
+            camera = rt.ctx.state.get("camera") if rt.ctx is not None else None
+            rt.ctx = self.backend.tool_context(self.store.files_dir(rt.pid))
+            if camera is not None:
+                rt.ctx.state["camera"] = camera
+            if rt.agent is not None:
+                rt.agent.ctx = rt.ctx
+
+        self.worker.call(job)
+
+    def _history_ready(self, rt: _Runtime) -> ModelHistory:
+        """The history, with any change not recorded yet saved as a version first (FreeCAD thread)."""
+
+        def job() -> None:
+            self.backend.save()
+            self._record_version(rt, "command", "Changes not yet in the history")
+
+        self.in_project(rt, job)
+        return self._hist(rt)
+
+    def history(self, pid: str) -> Dict[str, Any]:
+        """The model's versions for the history panel: {current, count, can_undo, can_redo, undo_label,
+        redo_label, versions: [{id, time, source, label, parent, size, thumbnail, current, undone, on_line,
+        conversation?, turn?, restored_from?}]} (newest first)."""
+        rt = self._rt(pid)
+        if self._hist(rt).empty():
+            self.in_project(rt, lambda: None)  # opening the model records its first version
+        return self._hist(rt).listing()
+
+    def _after_move(self, pid: str, rt: _Runtime, result: Dict[str, Any]) -> Dict[str, Any]:
+        self.store.update(pid, lambda p: None)  # bumps 'updated'
+        result["history"] = self._hist(rt).summary()
+        return result
+
+    def undo(self, pid: str) -> Dict[str, Any]:
+        """Step the model back one version: {undone: 1, version, from, history}, or {undone: 0} when
+        there is nothing to undo."""
         rt = self._rt(pid)
         with rt.lock:
             if rt.busy:
                 raise _busy_error()
-            if rt.ctx is None:  # nothing ran since the project was opened
-                return 0
-            count = self.in_project(rt, rt.ctx.undo_turn)
-            if count:
-                self.in_project(rt, self.backend.save)
-                if rt.undo_note in rt.commands:  # undone before the copilot heard of it
-                    del rt.commands[len(rt.commands) - 1 - rt.commands[::-1].index(rt.undo_note)]
-            rt.undo_note = None
-            return count
+            hist = self._history_ready(rt)
+            if not hist.can_undo():
+                return {"undone": 0, "history": hist.summary()}
+            current = hist.current() or {}
+            target = hist.undo_target()
+            self._load_version(rt, target["id"])
+            hist.moved(target["id"], "undo")
+            note = current.get("note")
+            if note and note in rt.commands:  # a toolbar command the copilot has not heard of yet
+                del rt.commands[len(rt.commands) - 1 - rt.commands[::-1].index(note)]
+                rt.unheard[current["id"]] = note
+            else:
+                hist.add_note('the user undid "%s" (version %d); the model is back at version %d ("%s")'
+                              % (current.get("label", ""), current.get("id", 0), target["id"], target["label"]))
+        return self._after_move(pid, rt, {"undone": 1, "version": public(target), "from": public(current)})
+
+    def undo_turn(self, pid: str) -> int:
+        """Undo the last change (kept for callers of the one-step "Undo turn"). Returns 1 or 0."""
+        return self.undo(pid)["undone"]
+
+    def redo(self, pid: str) -> Dict[str, Any]:
+        """Step forward again to the version the last undo left: {redone: 1, version, history} or {redone: 0}."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            hist = self._history_ready(rt)
+            if not hist.can_redo():
+                return {"redone": 0, "history": hist.summary()}
+            target = hist.redo_target()
+            self._load_version(rt, target["id"])
+            hist.moved(target["id"], "redo")
+            if target["id"] in rt.unheard:
+                rt.commands.append(rt.unheard.pop(target["id"]))
+            else:
+                hist.add_note('the user redid "%s"; the model is at version %d again' % (target["label"], target["id"]))
+        return self._after_move(pid, rt, {"redone": 1, "version": public(target)})
+
+    def restore_version(self, pid: str, vid: Any, label: str = "") -> Dict[str, Any]:
+        """Make an earlier version the model again. The restore is a new version (whose parent is the
+        version that was current), so Undo goes back and nothing is lost. Returns {restored: bool,
+        version, history}; restored is false when the model already is that version."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            hist = self._history_ready(rt)
+            old = hist.get(vid)
+            current = hist.current() or {}
+            if old["hash"] == current.get("hash"):
+                return self._after_move(pid, rt, {"restored": False, "version": public(current)})
+            self._load_version(rt, old["id"])
+            label = label or 'Restored version %d: %s' % (old["id"], old["label"])
+            new = self.in_project(rt, lambda: self._record_version(rt, "restore", label, restored_from=old["id"]))
+            if new is None:  # cannot happen unless the disk failed
+                raise StoreError("could not record the restored version", 500)
+            hist.add_note('the user restored version %d ("%s"), so the model is as it was then; it is now version %d'
+                          % (old["id"], old["label"], new["id"]))
+        return self._after_move(pid, rt, {"restored": True, "version": public(new)})
+
+    def version_before_turn(self, pid: str, turn: int, conversation: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """The model version that was current when request number ``turn`` (0-based, counting the
+        user's messages as the transcript shows them) of a conversation (default: the open one) started.
+        None when unknown (a turn from before the history began) or pruned."""
+        rt = self._rt(pid)
+        return self._hist(rt).version_before_turn(conversation or self._convs(rt).active_id(), int(turn))
+
+    def restore_before_turn(self, pid: str, turn: int, conversation: Optional[str] = None) -> Dict[str, Any]:
+        """Put the model back as it was before request number ``turn`` of the open conversation (e.g. to
+        retry or edit that request). Like restore_version (a new version; {restored: false} when the model
+        already is that version). 404 when that version is not in the history."""
+        before = self.version_before_turn(pid, turn, conversation)
+        if before is None:
+            raise HistoryError("The model from before that request is not in the version history.", 404)
+        return self.restore_version(pid, before["id"], "Restored the model from before request %d" % (int(turn) + 1))
+
+    def version_file(self, pid: str, vid: Any) -> Tuple[str, str]:
+        """(path, download name) of a version's FreeCAD file."""
+        rt = self._rt(pid)
+        v = self._hist(rt).get(vid)
+        stem = os.path.splitext(download_name(self.store.get(pid), "fcstd"))[0]
+        return self._hist(rt).blob_path(v["hash"]), "%s-v%d%s" % (stem, v["id"], _FORMAT_EXT["fcstd"])
+
+    def version_thumbnail(self, pid: str, vid: Any) -> str:
+        rt = self._rt(pid)
+        path = self._hist(rt).thumb_path(self._hist(rt).get(vid)["hash"])
+        if not os.path.isfile(path):
+            raise NotFound("version %s has no thumbnail" % vid)
+        return path
+
+    # ------------------------------------------------------------------
+    # conversations (see conversations.py): the model is the project's, shared by all of them
+    # ------------------------------------------------------------------
+    def _convs(self, rt: _Runtime) -> ConversationArchive:
+        if rt.conversations is None:
+            rt.conversations = ConversationArchive(self.store.project_dir(rt.pid))
+        return rt.conversations
+
+    def _forget_chat(self, rt: _Runtime) -> None:
+        """The open conversation changed on disk: the next turn loads it afresh."""
+        if rt.agent is not None:
+            rt.agent.reset()
+        rt.agent = None
+        rt.auto_approve = False
+        rt.turn = None
+        rt.notices = []
+
+    def conversations(self, pid: str) -> Dict[str, Any]:
+        """{conversations: [{id, title, renamed, active, created, updated, turns}]}: the open one first."""
+        rt = self._rt(pid)
+        return {"conversations": self._convs(rt).listing()}
+
+    def open_conversation(self, pid: str, cid: str) -> Dict[str, Any]:
+        """Continue an archived conversation: its chat history and compaction come back, the open one is
+        archived. The model stays as it is."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            conv = self._convs(rt).open(cid)
+            self._forget_chat(rt)
+        return {"conversation": conv, "transcript": self.transcript(pid),
+                "conversations": self._convs(rt).listing()}
+
+    def rename_conversation(self, pid: str, cid: str, title: Any) -> Dict[str, Any]:
+        rt = self._rt(pid)
+        return {"conversation": self._convs(rt).rename(cid, title), "conversations": self._convs(rt).listing()}
+
+    def delete_conversation(self, pid: str, cid: str) -> Dict[str, Any]:
+        rt = self._rt(pid)
+        with rt.lock:
+            convs = self._convs(rt)
+            if rt.busy and convs.active_id() == cid:
+                raise _busy_error()
+            if convs.delete(cid):
+                self._forget_chat(rt)
+            self._hist(rt).forget_conversation(cid)
+        return {"deleted": cid, "conversations": self._convs(rt).listing()}
 
     def reset_chat(self, pid: str) -> None:
+        """New conversation: the open one is archived (when it has anything in it), not deleted."""
         rt = self._rt(pid)
         with rt.lock:
             if rt.busy:
                 raise _busy_error()
-            if rt.agent is not None:
-                rt.agent.reset()
-            rt.auto_approve = False
-            rt.turn = None
-            self.store.save_conversation(pid, None)
+            if rt.agent is None:  # agent.reset() starts the conversation's usage afresh otherwise
+                self._ledger(rt).reset_conversation()
+            self._convs(rt).start_new()
+            self._forget_chat(rt)
+
+    # ------------------------------------------------------------------
+    # screenshots, retry and edit
+    # ------------------------------------------------------------------
+    def image_path(self, pid: str, name: str) -> str:
+        """An image of the conversation (a tool's screenshot), by the name its transcript entry gives."""
+        return self.store.image_path(pid, name)
+
+    def rerun_turn(self, pid: str, index: Any = None, text: Any = None, force: bool = False) -> Dict[str, Any]:
+        """Run a request again: request ``index`` (default: the last) with its own text (retry) or with
+        ``text`` (an edited message). The model goes back to the version it was when that request started
+        (see restore_before_turn: the restore is itself a version, so Undo brings the later model back),
+        the conversation is cut there (the replaced one is kept in the project's branches/ folder), and
+        the request runs as a new turn, with the selection it had.
+
+        When the version from before the request is not in the history (a request from before the
+        history began, or one whose version was pruned) and requests from there on changed the model,
+        nothing happens and the answer is ``{"confirm": reason, "index": n}``; with ``force`` the request
+        runs on the model as it is.
+
+        Returns ``{"turn": id, "index": n, "discarded": later requests dropped, "reverted": 1 if the
+        model was restored, else 0}``."""
+        rt = self._rt(pid)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            agent = self._prepare_agent(rt, self.store.get(pid))
+            turns = user_turns(agent.messages)
+            if not turns:
+                raise StoreError("there is no request to run again", 404)
+            last = len(turns) - 1
+            k = last if index is None else index
+            if isinstance(k, bool) or not isinstance(k, int) or not 0 <= k <= last:
+                raise StoreError("there is no request %r in this conversation" % (index,), 404)
+            new_text = turns[k].text if text is None else clean_message(text)
+            before, blocked = self._rewind_plan(rt, agent, turns, k)
+            if blocked and not force:
+                return {"confirm": blocked, "index": k}
+            self.store.archive_conversation(pid, self._conversation_json(rt, agent))
+            reverted = 0
+            if before is not None:
+                reverted = 1 if self.restore_version(
+                    pid, before["id"], "Restored the model from before request %d" % (k + 1))["restored"] else 0
+            pos = turns[k].pos
+            messages = truncate_messages(agent.messages, pos)
+            checkpoint = agent.checkpoint if agent.checkpoint.upto <= pos[0] else Checkpoint()
+            agent.restore(messages, Checkpoint.from_dict(checkpoint.to_dict(), messages))
+            rt.notices = notices_before(rt.notices, pos)
+            # toolbar commands the dropped requests told the copilot about: those told with request k
+            # came before it, so the restored model has them; those told later are undone by the restore
+            # (when the model was not restored, all of them still shaped it)
+            told_in = turns[k:k + 1] if before is not None else turns[k:]
+            told = [note for t in told_in for line in t.context.splitlines() if line.startswith(COMMANDS_PREFIX)
+                    for note in line[len(COMMANDS_PREFIX):].split("; ") if note]
+            rt.commands = (told + rt.commands)[-MAX_COMMAND_LOG:]
+            self.store.save_conversation(pid, self._conversation_json(rt, agent))
+            items = [{"object": s["object"], "elements": s["elements"]} for s in parse_selection_line(turns[k].context)]
+            again = list(turns[k].attachments)  # the request's images and PDFs go with it again
+            try:
+                turn_id = self.start_turn(pid, new_text, items, blocks=again)
+            except StoreError as exc:  # the picked faces are gone: run it without them
+                if exc.status != 409 or not items:
+                    raise
+                turn_id = self.start_turn(pid, new_text, blocks=again)
+        return {"turn": turn_id, "index": k, "discarded": last - k, "reverted": reverted}
+
+    def _rewind_plan(self, rt: _Runtime, agent: Agent, turns: List[Any], k: int) -> Tuple[Optional[Dict[str, Any]], str]:
+        """The version to restore before running request ``k`` again (None: none), and why going back is
+        not possible ("" if it is)."""
+        before = self._hist(rt).version_before_turn(self._convs(rt).active_id(), k)
+        if before is not None:
+            return before, ""
+
+        def mutates(name: str) -> bool:
+            tool = agent.registry.get(name)
+            return bool(tool is not None and tool.mutates)
+
+        if not changed_model(agent.messages, turns[k].pos, None, mutates):
+            return None, ""
+        return None, ("The model from before this request is no longer in the version history, so its changes "
+                      "cannot be undone. Run it again on the model as it is now?")
+
+    # ------------------------------------------------------------------
+    # first run: template cards and recorded demos (web/templates.py, web/demos.py)
+    # ------------------------------------------------------------------
+    def welcome(self) -> Dict[str, Any]:
+        """The welcome screen: template cards, and the demos with the project each was last played in."""
+        played: Dict[str, str] = {}
+        for p in sorted(self.store.list(), key=lambda p: p.created):
+            if p.demo:
+                played[p.demo] = p.id
+        demos = []
+        for demo in demo_files.list_demos(self.demo_dir):
+            item = demo.public()
+            item["project"] = played.get(demo.id)
+            demos.append(item)
+        tools = [t.name for t in self._tools()]
+        return {"templates": templates_public(tools, self.load_settings().disabled_tools), "demos": demos}
+
+    def _add_sample(self, pid: str, name: str) -> Dict[str, Any]:
+        """Add a sample file that ships with CAD Copilot to the project and its model."""
+        try:
+            path = demo_files.sample_path(name)
+        except ValueError as exc:
+            raise StoreError(str(exc), 404)
+        with open(path, "rb") as fh:
+            return self.upload(pid, name, fh, os.path.getsize(path))
+
+    def start_template(self, template_id: Any, sample: Any = False) -> Dict[str, Any]:
+        """A new project for a template card: {project, prompt, upload}. The page puts ``prompt`` in the
+        message box; ``upload`` is the kind of file the user should add first ("" when none, or when the
+        template's sample file was added because ``sample`` is true)."""
+        try:
+            t = find_template(str(template_id or ""))
+        except KeyError:
+            raise NotFound("no template %r" % str(template_id)[:80])
+        p = self.store.create(t.title, t.summary, "")
+        upload = t.upload
+        if sample and t.sample:
+            self._add_sample(p.id, t.sample)
+            upload = ""
+        return {"project": self.project(p.id), "prompt": t.prompt, "upload": upload}
+
+    def start_demo(self, demo_id: Any) -> Dict[str, Any]:
+        """Play a recorded demo in a new project: {project, turn}. The turn streams like a chat turn; its
+        tool calls run for real, only the model's replies come from the recording, so no API key is needed."""
+        demo = demo_files.find_demo(str(demo_id or ""), self.demo_dir)
+        if demo is None:
+            raise NotFound("no demo %r" % str(demo_id)[:80])
+        p = self.store.create(_one_line(demo.project), clean_text(demo.summary, 2000), "")
+
+        def mark(project: Project) -> None:
+            project.demo = demo.id
+
+        self.store.update(p.id, mark)
+        for name in demo.samples:
+            self._add_sample(p.id, name)
+        rt = self._rt(p.id)
+        with rt.lock:
+            if rt.busy:
+                raise _busy_error()
+            agent = self._demo_agent(rt, demo)
+            turn = rt.turn = Turn(demo.prompts[0])
+        threading.Thread(target=self._run_demo, args=(rt, agent, turn, demo), name="cad-copilot-demo",
+                         daemon=True).start()
+        return {"project": self.project(p.id), "turn": turn.id}
+
+    def _demo_agent(self, rt: _Runtime, demo: Any) -> Agent:
+        """The project's agent with the demo's replaying provider. Every tool is offered as when it was
+        recorded; the user's next turn gets their own model, tools and settings (_prepare_agent)."""
+        from ..copilot import agent_settings
+
+        settings = self.load_settings()
+        registry = self.registry_factory(list(WEB_DISABLED_TOOLS))
+        system = build_system_prompt(self.freecad_version(), settings.custom_instructions,
+                                     DESKTOP_PROMPT if self.desktop else ENVIRONMENT_PROMPT)
+        options = agent_settings(settings)
+        options.max_steps = max(options.max_steps, len(demo.cassette.interactions) + 1)
+        options.context_management = False  # a summary request would not be in the recording
+        options.disabled_tools = ()
+        ctx = self.in_project(rt, lambda: rt.ctx)
+        agent = Agent(demo_files.demo_provider(demo, self.demo_pace), registry, ctx, system, options,
+                      executor=_ProjectExecutor(self, rt), approver=self._approver(rt),
+                      context_builder=lambda: self._context(rt))
+        rt.agent = agent
+        return agent
+
+    def _run_demo(self, rt: _Runtime, agent: Agent, turn: Turn, demo: Any) -> None:
+        """Like _run_turn, for each of the demo's prompts in turn."""
+        status = "error"
+
+        def forward(ev: AgentEvent) -> None:
+            data = event_json(ev)
+            if data is None or (data["kind"] == "usage" and demo.label == "scripted"):
+                return  # a script's replies used no tokens: show no counts
+            self._keep(rt, agent, ev, data)
+            turn.emit(data)
+
+        for prompt in demo.prompts:
+            turn.text = prompt
+            self._mark_turn(rt, agent, turn)  # each prompt is a request with its own version
+            turn.emit({"kind": "user", "text": prompt, "turn": len(user_turns(agent.messages))})
+            try:
+                status = agent.run(prompt, on_event=forward, cancel=turn.cancel).status
+            except Exception as exc:  # never let a turn die silently
+                status = "error"
+                message = "%s: %s" % (type(exc).__name__, exc)
+                rt.notices.append(make_notice(agent.messages, "error", message))
+                turn.emit({"kind": "error", "message": message})
+                turn.emit({"kind": "turn_end", "status": "error", "error": str(exc)})
+            try:
+                self._persist(rt, turn)
+            except Exception as exc:
+                turn.emit({"kind": "error", "message": "Could not save the project: %s" % exc})
+            if status != "done":
+                break
+        try:
+            files = self.store.list_files(rt.pid)
+        except Exception:
+            files = []
+        turn.emit({"kind": "done", "status": status, "files": files})
+        turn.finish()
 
 
 # ----------------------------------------------------------------------
@@ -1162,6 +1822,15 @@ def _slug(name: str) -> str:
     s = re.sub(r"[^\w\- ]+", "", name, flags=re.UNICODE).strip()
     s = re.sub(r"\s+", "-", s)
     return s[:80] or "model"
+
+
+def clean_message(text: Any) -> str:
+    text = str(text or "").strip()
+    if not text:
+        raise StoreError("the message is empty")
+    if len(text) > MAX_MESSAGE_CHARS:
+        raise StoreError("the message is too long (%d characters; the limit is %d)" % (len(text), MAX_MESSAGE_CHARS))
+    return text
 
 
 def _one_line(text: Any) -> str:
@@ -1249,27 +1918,6 @@ def format_selection(selection: List[Dict[str, Any]]) -> str:
         elements = item.get("elements") or []
         parts.append(name + (": " + ", ".join(elements) if elements else ""))
     return "; ".join(parts)
-
-
-def describe_command(tool: str, args: Dict[str, Any], result: Any) -> str:
-    """A toolbar command for the copilot's context, like 'fillet(object=Box, edges=["Edge1"], radius=2) ->
-    created Fillet'. Arguments left at false or unset are left out."""
-    parts = []
-    for key, value in args.items():
-        if value is None or value is False or value == []:
-            continue
-        shown = json.dumps(value, ensure_ascii=False, separators=(", ", ":")) if isinstance(value, list) else value
-        parts.append("%s=%s" % (key, shown))
-    text = "%s(%s)" % (tool, ", ".join(parts))
-    if isinstance(result, dict):
-        created = result.get("created")
-        if isinstance(created, dict):
-            created = created.get("name")
-        if created and isinstance(created, str):
-            text += " -> created %s" % created
-        elif result.get("deleted"):
-            text += " -> deleted %s" % ", ".join(str(n) for n in result["deleted"])
-    return " ".join(clean_text(text, 400).split())
 
 
 _SELECTED = re.compile(r'^(?P<object>[^\s":;]+)(?: "(?P<label>[^"]*)")?(?:: (?P<elements>.*))?$')

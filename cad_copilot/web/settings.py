@@ -1,9 +1,10 @@
 """Settings over HTTP: what the page's Settings dialog reads and writes.
 
 The page never receives an API key. A profile says only whether a key is saved
-(``has_saved_key``) or comes from the environment (``env_key``). When the page
-sends a profile without ``api_key``, the saved key stays; an empty string
-removes it.
+(``has_saved_key``) or comes from the environment (``env_key``; the environment
+is read only once the user allowed the profile's service, until then
+``env_pending``). When the page sends a profile without ``api_key``, the saved
+key stays; an empty string removes it.
 
 Nothing here imports FreeCAD.
 """
@@ -12,14 +13,15 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import re
 from dataclasses import fields
 from typing import Any, Dict, Iterable, List, Optional
 
+from .. import keystore
 from ..config import Profile, Settings
-from ..llm import PROVIDER_KINDS
+from ..llm import PROVIDER_KINDS, consent
 from ..llm.presets import PRESETS, PRESETS_BY_ID
+from . import consent_api
 from .store import StoreError
 
 _PROFILE_ID = re.compile(r"^[0-9a-f]{8}$")
@@ -30,7 +32,16 @@ MAX_JSON_FIELD = 20000
 MAX_INSTRUCTIONS = 20000
 
 # Settings the page edits; the others (the FreeCAD panel's own) keep their values.
-_BOOLS = ("auto_approve_python", "include_context", "context_management")
+_BOOLS = ("auto_approve_python", "include_context", "context_management", "loop_guard")
+# Budgets (docs/cost.md): name -> (what the page calls it, largest value, whole number)
+_BUDGETS = {
+    "budget_turn_usd": ("the budget per request", 100000.0, False),
+    "budget_turn_tokens": ("the token budget per request", 1e10, True),
+    "budget_day_usd": ("the daily budget", 100000.0, False),
+    "budget_day_tokens": ("the daily token budget", 1e11, True),
+    "budget_project_usd": ("the project budget", 1000000.0, False),
+    "budget_project_tokens": ("the project token budget", 1e12, True),
+}
 _PROFILE_FIELDS = [f.name for f in fields(Profile) if f.name != "api_key"]
 
 
@@ -39,10 +50,14 @@ def profile_public(p: Profile) -> Dict[str, Any]:
     data = {name: copy.deepcopy(getattr(p, name)) for name in _PROFILE_FIELDS}
     data.update({
         "has_saved_key": bool(p.api_key),
-        "env_key": bool(p.api_key_env and os.environ.get(p.api_key_env)),
+        "env_key": bool(not p.api_key and p.has_key),  # has_key reads the environment only after consent
+        "env_pending": p.env_key_pending,
         "needs_key": p.needs_key,
-        "ready": bool(p.has_key or not p.needs_key),
+        "ready": bool(p.has_key or not p.needs_key or p.env_key_pending),
         "note": preset.note if preset else "",
+        "remote": p.is_remote,
+        "service": consent.origin(p.service_url),
+        "allowed": not p.is_remote or consent.allowed(p.service_url),
     })
     return data
 
@@ -51,7 +66,7 @@ def public_settings(settings: Settings, tools: Iterable[Any] = (), path: str = "
     """The settings as the page sees them (no API keys)."""
     active = settings.active()
     threshold = float(settings.compact_threshold or 0.7)
-    return {
+    out = {
         "path": path,
         "writable": writable,
         "active_profile": active.id if active is not None else "",
@@ -65,6 +80,11 @@ def public_settings(settings: Settings, tools: Iterable[Any] = (), path: str = "
         "keep_recent_turns": int(settings.keep_recent_turns),
         "compact_threshold": threshold / 100.0 if threshold > 1 else threshold,
         "summary_profile": settings.summary_profile,
+        "key_storage": dict(keystore.status(), problems=list(getattr(settings, "key_notes", None) or [])),
+        "consent": consent_api.public(),
+        "loop_guard": bool(settings.loop_guard),
+        "tool_set": settings.tool_set if settings.tool_set in ("full", "lean") else "full",
+        "budget_warn_at": float(settings.budget_warn_at or 0.8),
         "kinds": list(PROVIDER_KINDS),
         "presets": [
             {"id": p.id, "label": p.label, "kind": p.kind, "base_url": p.base_url, "model": p.model,
@@ -77,6 +97,9 @@ def public_settings(settings: Settings, tools: Iterable[Any] = (), path: str = "
             for t in tools
         ],
     }
+    for name in _BUDGETS:
+        out[name] = getattr(settings, name) or 0
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -214,6 +237,17 @@ def apply_update(settings: Settings, data: Any, tool_names: Iterable[str] = ()) 
         if not 0.2 <= value <= 0.95:
             raise StoreError("the compaction threshold must be between 20% and 95%")
         new.compact_threshold = value
+    for name, (what, high, integer) in _BUDGETS.items():
+        if name in data:
+            setattr(new, name, _number(data[name] or 0, what, 0, high, integer=integer))
+    if "budget_warn_at" in data:
+        value = _number(data["budget_warn_at"], "the budget warning level", 0.1, 100, integer=False)
+        value = value / 100.0 if value > 1 else value
+        new.budget_warn_at = min(max(value, 0.1), 1.0)
+    if "tool_set" in data:
+        if data["tool_set"] not in ("full", "lean"):
+            raise StoreError("the tool set must be full or lean")
+        new.tool_set = data["tool_set"]
     if "custom_instructions" in data:
         value = data["custom_instructions"]
         if not isinstance(value, str) or len(value) > MAX_INSTRUCTIONS:

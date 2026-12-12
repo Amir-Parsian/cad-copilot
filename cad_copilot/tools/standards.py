@@ -1,12 +1,15 @@
-"""Standard sizes for metric screws and the holes made for them.
+"""Standard sizes for metric and inch screws and the holes made for them, ISO 286 fits and ISO
+2768 general tolerances.
 
 Pure data plus small lookup helpers: no FreeCAD, standard library only, so the tables can be unit
-tested and shared (the ``hole`` tool today; standard parts and drawing callouts later).
+tested and shared (the ``hole`` tool, drawing callouts and the page's Hole dialog).
 
-All dimensions are in millimetres, angles in degrees. Sizes are ISO metric coarse threads M1.6 to
-M24 (ISO 261 first and second choice). Fine and inch (UNC/UNF) threads are not covered yet.
+The lookup functions return millimetres (FreeCAD's unit) for every size, angles in degrees. Metric
+sizes are ISO coarse threads M1.6 to M24 (ISO 261 first and second choice); inch sizes are Unified
+threads #0 to 1 in, UNC, UNF and UNEF (ASME B1.1), whose tables below are kept in inches as
+published. Fine metric threads are not covered yet.
 
-Sources:
+Metric sources:
 
 * Coarse pitch: ISO 261 / ISO 262.
 * Tap drill: ISO 2306 for the 6H tolerance class, which for coarse threads is the workshop rule
@@ -20,11 +23,17 @@ Sources:
 * Countersinks: for countersunk socket head screws ISO 10642 (90 degrees, M3 to M20). Diameter is
   the theoretical maximum head diameter dk plus 0.2 mm, rounded up to 0.1 mm, so the head sits
   flush or just below the surface.
+
+The second half holds the ISO 286 limits and fits (tolerance classes such as H7 / g6 on drawings) and
+the ISO 2768-1 general tolerances, with their sources next to the tables.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Dict, List, Optional, Tuple
+
+from .units import MM_PER_INCH
 
 # size: (nominal diameter d, coarse pitch P) - ISO 261 / ISO 262
 METRIC_COARSE: Dict[str, Tuple[float, float]] = {
@@ -171,13 +180,135 @@ INTERNAL_THREAD_CLASS = "6H"  # ISO 965-1 default tolerance class for nuts and t
 DRILL_POINT_ANGLE = 118.0  # standard twist drill point angle
 
 
+# --------------------------------------------------------------------------
+# Inch (Unified) screws. Values in inches, as published; the lookups below return millimetres.
+#
+# Sources:
+#
+# * Threads: ASME B1.1 (Unified Inch Screw Threads), coarse UNC, fine UNF and extra-fine UNEF series,
+#   #0 to 1 in. Internal threads get class 2B (the general-purpose class). The 8-UN series starts at
+#   1 in, where 1-8 UN is the same thread as 1-8 UNC.
+# * Tap drills: the stock drill for about 75 % thread engagement, as tabulated in Machinery's
+#   Handbook ("Tap drill sizes for Unified threads"); about major diameter minus 1/TPI.
+# * Clearance holes: ASME B18.2.8-1999 (R2017), Table 1, close / normal / loose fit (the drill sizes
+#   the table names). ASME B18.2.8 has no #12.
+# * Counterbores: for hexagon socket head cap screws, ASME B18.3 (head diameter A max, head height
+#   H max). Counterbore diameter from the drill and counterbore table for socket head cap screws in
+#   Machinery's Handbook; depth is H max plus an allowance so the head sits just below the surface
+#   (.010 in up to #10, 1/64 in 1/4 to 1/2, 1/32 in above).
+# * Countersinks: for flat countersunk head socket cap screws, ASME B18.3, 82 degrees. Diameter is the
+#   theoretical sharp head diameter D max plus .010 in, so the head sits flush or just below.
+# --------------------------------------------------------------------------
+
+INCH_STANDARD_THREADS = "ASME B1.1"
+INCH_THREAD_CLASS = "2B"
+INCH_SERIES: List[str] = ["UNC", "UNF", "UNEF"]
+
+# size: nominal (major) diameter in inches
+INCH_NOMINAL: Dict[str, float] = {
+    "#0": 0.060, "#1": 0.073, "#2": 0.086, "#3": 0.099, "#4": 0.112, "#5": 0.125, "#6": 0.138, "#8": 0.164,
+    "#10": 0.190, "#12": 0.216, "1/4": 0.250, "5/16": 0.3125, "3/8": 0.375, "7/16": 0.4375, "1/2": 0.500,
+    "9/16": 0.5625, "5/8": 0.625, "3/4": 0.750, "7/8": 0.875, "1": 1.000,
+}
+
+# series: {size: threads per inch} - ASME B1.1
+INCH_TPI: Dict[str, Dict[str, int]] = {
+    "UNC": {"#1": 64, "#2": 56, "#3": 48, "#4": 40, "#5": 40, "#6": 32, "#8": 32, "#10": 24, "#12": 24, "1/4": 20,
+            "5/16": 18, "3/8": 16, "7/16": 14, "1/2": 13, "9/16": 12, "5/8": 11, "3/4": 10, "7/8": 9, "1": 8},
+    "UNF": {"#0": 80, "#1": 72, "#2": 64, "#3": 56, "#4": 48, "#5": 44, "#6": 40, "#8": 36, "#10": 32, "#12": 28,
+            "1/4": 28, "5/16": 24, "3/8": 24, "7/16": 20, "1/2": 20, "9/16": 18, "5/8": 18, "3/4": 16, "7/8": 14,
+            "1": 12},
+    "UNEF": {"#12": 32, "1/4": 32, "5/16": 32, "3/8": 32, "7/16": 28, "1/2": 28, "9/16": 24, "5/8": 24, "3/4": 20,
+             "7/8": 20, "1": 20},
+}
+
+# designation: (drill, diameter in inches) - 75 % thread tap drills (Machinery's Handbook)
+INCH_TAP_DRILL: Dict[str, Tuple[str, float]] = {
+    "#1-64 UNC": ("#53", 0.0595), "#2-56 UNC": ("#50", 0.0700), "#3-48 UNC": ("#47", 0.0785),
+    "#4-40 UNC": ("#43", 0.0890), "#5-40 UNC": ("#38", 0.1015), "#6-32 UNC": ("#36", 0.1065),
+    "#8-32 UNC": ("#29", 0.1360), "#10-24 UNC": ("#25", 0.1495), "#12-24 UNC": ("#16", 0.1770),
+    "1/4-20 UNC": ("#7", 0.2010), "5/16-18 UNC": ("F", 0.2570), "3/8-16 UNC": ("5/16", 0.3125),
+    "7/16-14 UNC": ("U", 0.3680), "1/2-13 UNC": ("27/64", 0.4219), "9/16-12 UNC": ("31/64", 0.4844),
+    "5/8-11 UNC": ("17/32", 0.5312), "3/4-10 UNC": ("21/32", 0.6562), "7/8-9 UNC": ("49/64", 0.7656),
+    "1-8 UNC": ("7/8", 0.8750),
+    "#0-80 UNF": ("3/64", 0.0469), "#1-72 UNF": ("#53", 0.0595), "#2-64 UNF": ("#50", 0.0700),
+    "#3-56 UNF": ("#45", 0.0820), "#4-48 UNF": ("#42", 0.0935), "#5-44 UNF": ("#37", 0.1040),
+    "#6-40 UNF": ("#33", 0.1130), "#8-36 UNF": ("#29", 0.1360), "#10-32 UNF": ("#21", 0.1590),
+    "#12-28 UNF": ("#14", 0.1820), "1/4-28 UNF": ("#3", 0.2130), "5/16-24 UNF": ("I", 0.2720),
+    "3/8-24 UNF": ("Q", 0.3320), "7/16-20 UNF": ("25/64", 0.3906), "1/2-20 UNF": ("29/64", 0.4531),
+    "9/16-18 UNF": ("33/64", 0.5156), "5/8-18 UNF": ("37/64", 0.5781), "3/4-16 UNF": ("11/16", 0.6875),
+    "7/8-14 UNF": ("13/16", 0.8125), "1-12 UNF": ("59/64", 0.9219),
+    "#12-32 UNEF": ("#13", 0.1850), "1/4-32 UNEF": ("7/32", 0.2188), "5/16-32 UNEF": ("9/32", 0.2812),
+    "3/8-32 UNEF": ("11/32", 0.3438), "7/16-28 UNEF": ("13/32", 0.4062), "1/2-28 UNEF": ("15/32", 0.4688),
+    "9/16-24 UNEF": ("33/64", 0.5156), "5/8-24 UNEF": ("37/64", 0.5781), "3/4-20 UNEF": ("45/64", 0.7031),
+    "7/8-20 UNEF": ("53/64", 0.8281), "1-20 UNEF": ("61/64", 0.9531),
+}
+
+# size: ((drill, dia) close, normal, loose) in inches - ASME B18.2.8 Table 1
+INCH_CLEARANCE: Dict[str, Tuple[Tuple[str, float], Tuple[str, float], Tuple[str, float]]] = {
+    "#0": (("#51", 0.067), ("#48", 0.076), ("3/32", 0.094)),
+    "#1": (("#46", 0.081), ("#43", 0.089), ("#37", 0.104)),
+    "#2": (("3/32", 0.094), ("#38", 0.102), ("#32", 0.116)),
+    "#3": (("#36", 0.106), ("#32", 0.116), ("#30", 0.128)),
+    "#4": (("#31", 0.120), ("#30", 0.128), ("#27", 0.144)),
+    "#5": (("9/64", 0.141), ("5/32", 0.156), ("11/64", 0.172)),
+    "#6": (("#23", 0.154), ("#18", 0.170), ("#13", 0.185)),
+    "#8": (("#15", 0.180), ("#9", 0.196), ("#3", 0.213)),
+    "#10": (("#5", 0.206), ("#2", 0.221), ("B", 0.238)),
+    "1/4": (("17/64", 0.266), ("9/32", 0.281), ("19/64", 0.297)),
+    "5/16": (("21/64", 0.328), ("11/32", 0.344), ("23/64", 0.359)),
+    "3/8": (("25/64", 0.391), ("13/32", 0.406), ("27/64", 0.422)),
+    "7/16": (("29/64", 0.453), ("15/32", 0.469), ("31/64", 0.484)),
+    "1/2": (("17/32", 0.531), ("9/16", 0.562), ("39/64", 0.609)),
+    "5/8": (("21/32", 0.656), ("11/16", 0.688), ("47/64", 0.734)),
+    "3/4": (("25/32", 0.781), ("13/16", 0.812), ("29/32", 0.906)),
+    "7/8": (("29/32", 0.906), ("15/16", 0.938), ("1-1/32", 1.031)),
+    "1": (("1-1/32", 1.031), ("1-3/32", 1.094), ("1-5/32", 1.156)),
+}
+
+INCH_COUNTERBORE_STANDARD = "ASME B18.3 socket head cap screw"
+INCH_COUNTERSINK_STANDARD = "ASME B18.3 flat head socket cap screw"
+INCH_COUNTERSINK_ANGLE = 82.0
+
+# size: (head diameter A max, head height H max) in inches - ASME B18.3 socket head cap screws
+INCH_SOCKET_HEAD: Dict[str, Tuple[float, float]] = {
+    "#0": (0.096, 0.060), "#1": (0.118, 0.073), "#2": (0.140, 0.086), "#3": (0.161, 0.099), "#4": (0.183, 0.112),
+    "#5": (0.205, 0.125), "#6": (0.226, 0.138), "#8": (0.270, 0.164), "#10": (0.312, 0.190), "1/4": (0.375, 0.250),
+    "5/16": (0.469, 0.312), "3/8": (0.562, 0.375), "7/16": (0.656, 0.438), "1/2": (0.750, 0.500),
+    "5/8": (0.938, 0.625), "3/4": (1.125, 0.750), "7/8": (1.312, 0.875), "1": (1.500, 1.000),
+}
+
+# size: (counterbore diameter, counterbore depth) in inches for ASME B18.3 socket head cap screws
+INCH_COUNTERBORE: Dict[str, Tuple[float, float]] = {
+    "#0": (0.125, 0.070), "#1": (0.156, 0.083), "#2": (0.188, 0.096), "#3": (0.219, 0.109), "#4": (0.219, 0.122),
+    "#5": (0.250, 0.135), "#6": (0.281, 0.148), "#8": (0.312, 0.174), "#10": (0.375, 0.200), "1/4": (0.438, 0.266),
+    "5/16": (0.531, 0.328), "3/8": (0.625, 0.391), "7/16": (0.719, 0.454), "1/2": (0.812, 0.516),
+    "5/8": (1.000, 0.656), "3/4": (1.188, 0.781), "7/8": (1.375, 0.906), "1": (1.625, 1.031),
+}
+
+# size: theoretical sharp head diameter D max in inches - ASME B18.3 flat countersunk head cap screws (82 deg)
+INCH_FLAT_HEAD: Dict[str, float] = {
+    "#0": 0.138, "#1": 0.168, "#2": 0.197, "#3": 0.226, "#4": 0.255, "#5": 0.281, "#6": 0.307, "#8": 0.359,
+    "#10": 0.411, "1/4": 0.531, "5/16": 0.656, "3/8": 0.781, "7/16": 0.844, "1/2": 0.938, "5/8": 1.188,
+    "3/4": 1.438, "7/8": 1.688, "1": 1.938,
+}
+
+# size: countersink diameter at the surface in inches (D max + .010)
+INCH_COUNTERSINK: Dict[str, float] = {s: round(d + 0.010, 3) for s, d in INCH_FLAT_HEAD.items()}
+
+# every inch designation, by diameter, then UNC, UNF, UNEF: "#0-80 UNF", "#1-64 UNC", ..., "1-20 UNEF"
+INCH_SIZES: List[str] = ["%s-%d %s" % (size, INCH_TPI[series][size], series)
+                         for size in INCH_NOMINAL for series in INCH_SERIES if size in INCH_TPI[series]]
+ALL_SIZES: List[str] = SIZES + INCH_SIZES
+
+_INCH_DESIGNATION = re.compile(r"^(#\d+|\d+/\d+|\d+)-(\d+) (UNC|UNF|UNEF)$")
+
+
 def _format_number(value: float) -> str:
     return ("%.3f" % value).rstrip("0").rstrip(".")
 
 
-def normalize_size(text: str) -> str:
-    """'m3', ' M3 ', 'M3x0.5', 'M3.0' -> 'M3'. Raises ValueError for unknown sizes or fine pitches."""
-    raw = str(text or "").strip()
+def _normalize_metric(raw: str) -> str:
     s = raw.upper().replace(" ", "").replace("×", "X")
     pitch: Optional[float] = None
     if "X" in s:
@@ -186,8 +317,6 @@ def normalize_size(text: str) -> str:
             pitch = float(p)
         except ValueError:
             raise ValueError("bad thread size %r; use a metric size like M3 or M3x0.5" % raw)
-    if not s.startswith("M"):
-        raise ValueError("unknown size %r; use one of %s" % (raw, ", ".join(SIZES)))
     try:
         size = "M" + _format_number(float(s[1:]))
     except ValueError:
@@ -203,37 +332,465 @@ def normalize_size(text: str) -> str:
     return size
 
 
+# '#10', 'No. 10', '10', '1/4', '1 1/4', '0.25', '.190' then optional '-20' TPI, series, class
+_INCH_INPUT = re.compile(
+    r"^(?P<size>#\s*\d+|NO\.?\s*\d+|\d+\s*/\s*\d+|\d*\.\d+|\d+)\s*(?P<unit>\"|INCH|IN)?"
+    r"(?:\s*-\s*(?P<tpi>\d+))?"
+    r"(?:\s*-?\s*(?P<series>UNEF|UNC|UNF|UN))?"
+    r"(?:\s*-?\s*(?P<cls>[123][AB]))?$"
+)
+
+INCH_SIZE_HELP = "inch sizes #0 to 1 in, such as #4-40, #10-32 UNF, 1/4-20 UNC or 1/2-13"
+
+
+def _inch_size_key(text: str, tpi: Optional[int]) -> Optional[str]:
+    """The INCH_NOMINAL key for '#10', 'NO.10', '10', '1/4', '.25' (None if not a size)."""
+    t = text.replace(" ", "")
+    if t.startswith("NO"):
+        t = "#" + t[2:].lstrip(".")
+    if t.startswith("#"):
+        key = "#" + str(int(t[1:]))
+        return key if key in INCH_NOMINAL else None
+    if "/" in t:
+        num, den = t.split("/")
+        value = int(num) / float(int(den)) if int(den) else -1.0
+    elif "." in t:
+        value = float(t)
+    else:
+        n = int(t)
+        # a bare integer is a screw number (#0..#12), except 1 inch: '1-8', '1-12', '1-20' (but #1-64, #1-72)
+        if n == 1 and (tpi is None or tpi < 32):
+            return "1"
+        key = "#%d" % n
+        return key if key in INCH_NOMINAL else None
+    for key, d in INCH_NOMINAL.items():
+        if abs(d - value) < 0.0006:
+            return key
+    return None
+
+
+def _normalize_inch(raw: str) -> str:
+    s = raw.upper().replace("”", '"').replace("″", '"')
+    s = re.sub(r"\s+", " ", s).strip()
+    m = _INCH_INPUT.match(s)
+    if not m:
+        raise ValueError("unknown size %r; use a metric size (M1.6 to M24) or %s" % (raw, INCH_SIZE_HELP))
+    tpi = int(m.group("tpi")) if m.group("tpi") else None
+    if re.match(r"^\d+$", m.group("size")) and tpi is None and not m.group("series") \
+            and not m.group("unit"):
+        n = m.group("size")
+        raise ValueError("ambiguous size %r; write M%s for metric, #%s for a numbered inch screw (with its "
+                         "threads per inch, e.g. #10-32) or %s in" % (raw, n, n, n))
+    size = _inch_size_key(m.group("size"), tpi)
+    if size is None:
+        raise ValueError("unknown size %r; use a metric size (M1.6 to M24) or %s" % (raw, INCH_SIZE_HELP))
+    series = m.group("series")
+    offered = ", ".join("%d (%s)" % (INCH_TPI[sr][size], sr) for sr in INCH_SERIES if size in INCH_TPI[sr])
+    if series in INCH_TPI:
+        if size not in INCH_TPI[series]:
+            raise ValueError("there is no %s %s thread; %s comes with %s threads per inch" % (size, series, size, offered))
+        if tpi is not None and tpi != INCH_TPI[series][size]:
+            raise ValueError("%s %s has %d threads per inch, not %d; %s comes with %s"
+                             % (size, series, INCH_TPI[series][size], tpi, size, offered))
+    elif tpi is not None:  # find the series from the pitch ('UN' too: 1-8 UN is 1-8 UNC)
+        found = [sr for sr in INCH_SERIES if INCH_TPI[sr].get(size) == tpi]
+        if not found:
+            raise ValueError("%s-%d is not a UNC, UNF or UNEF thread; %s comes with %s threads per inch"
+                             % (size, tpi, size, offered))
+        series = found[0]
+    else:  # coarse by default, as for metric sizes
+        series = "UNC" if size in INCH_TPI["UNC"] else "UNF"
+    return "%s-%d %s" % (size, INCH_TPI[series][size], series)
+
+
+def normalize_size(text: str) -> str:
+    """Canonical size: 'm3', 'M3x0.5' -> 'M3'; '1/4-20', '1/4-20 UNC-2B', '1/4 UNC', '.25-20' -> '1/4-20 UNC';
+    '#10-32', '10-32 UNF', 'No. 10-32' -> '#10-32 UNF'; '1/4' -> '1/4-20 UNC' (coarse by default).
+    Raises ValueError for unknown sizes and non-standard pitches."""
+    raw = str(text or "").strip()
+    if raw in INCH_SIZES or raw in METRIC_COARSE:
+        return raw
+    if raw.upper().startswith("M"):
+        return _normalize_metric(raw)
+    if not raw:
+        raise ValueError("unknown size %r; use a metric size (M1.6 to M24) or %s" % (raw, INCH_SIZE_HELP))
+    return _normalize_inch(raw)
+
+
+def is_inch(size: str) -> bool:
+    return not normalize_size(size).startswith("M")
+
+
+def _inch_parts(size: str) -> Tuple[str, int, str]:
+    """'1/4-20 UNC' -> ('1/4', 20, 'UNC')."""
+    m = _INCH_DESIGNATION.match(normalize_size(size))
+    if not m:
+        raise ValueError("%s is not an inch size" % size)
+    return m.group(1), int(m.group(2)), m.group(3)
+
+
+def nominal_size(size: str) -> str:
+    """The screw size without the thread: 'M5' -> 'M5'; '#10-32 UNF' -> '#10'."""
+    s = normalize_size(size)
+    return s if s.startswith("M") else _inch_parts(s)[0]
+
+
+def thread_series(size: str) -> str:
+    """'ISO metric coarse', 'UNC', 'UNF' or 'UNEF'."""
+    s = normalize_size(size)
+    return "ISO metric coarse" if s.startswith("M") else _inch_parts(s)[2]
+
+
+def threads_per_inch(size: str) -> Optional[int]:
+    s = normalize_size(size)
+    return None if s.startswith("M") else _inch_parts(s)[1]
+
+
 def nominal_diameter(size: str) -> float:
-    return METRIC_COARSE[normalize_size(size)][0]
+    s = normalize_size(size)
+    if s.startswith("M"):
+        return METRIC_COARSE[s][0]
+    return INCH_NOMINAL[_inch_parts(s)[0]] * MM_PER_INCH
 
 
 def pitch(size: str) -> float:
-    return METRIC_COARSE[normalize_size(size)][1]
+    """Thread pitch in mm (25.4 / TPI for inch threads)."""
+    s = normalize_size(size)
+    if s.startswith("M"):
+        return METRIC_COARSE[s][1]
+    return MM_PER_INCH / _inch_parts(s)[1]
 
 
 def tap_drill(size: str) -> float:
-    return TAP_DRILL[normalize_size(size)]
+    s = normalize_size(size)
+    if s.startswith("M"):
+        return TAP_DRILL[s]
+    return INCH_TAP_DRILL[s][1] * MM_PER_INCH
 
 
-def clearance(size: str, fit: str = "normal") -> float:
-    """ISO 273 clearance hole diameter for ``fit`` in close / normal / loose."""
+def tap_drill_name(size: str) -> Optional[str]:
+    """The stock drill for an inch tap drill, e.g. '#7' for 1/4-20 UNC (None for metric sizes)."""
+    s = normalize_size(size)
+    return None if s.startswith("M") else INCH_TAP_DRILL[s][0]
+
+
+def tap_drill_standard(size: str) -> str:
+    return "ISO 2306 tap drill" if not is_inch(size) else "75% thread tap drill"
+
+
+def _check_fit(fit: str) -> str:
     f = str(fit or "normal").strip().lower()
     if f not in FITS:
         raise ValueError("unknown fit %r; use one of %s" % (fit, ", ".join(FITS)))
-    return CLEARANCE[normalize_size(size)][FITS.index(f)]
+    return f
+
+
+def clearance(size: str, fit: str = "normal") -> float:
+    """Clearance hole diameter (mm) for ``fit`` in close / normal / loose: ISO 273 or ASME B18.2.8."""
+    f = _check_fit(fit)
+    s = normalize_size(size)
+    if s.startswith("M"):
+        return CLEARANCE[s][FITS.index(f)]
+    row = INCH_CLEARANCE.get(_inch_parts(s)[0])
+    if row is None:
+        raise ValueError("ASME B18.2.8 has no clearance hole for %s; use kind='plain' with a diameter" % s)
+    return row[FITS.index(f)][1] * MM_PER_INCH
+
+
+def clearance_drill_name(size: str, fit: str = "normal") -> Optional[str]:
+    s = normalize_size(size)
+    if s.startswith("M"):
+        return None
+    row = INCH_CLEARANCE.get(_inch_parts(s)[0])
+    return None if row is None else row[FITS.index(_check_fit(fit))][0]
+
+
+def has_clearance(size: str) -> bool:
+    s = normalize_size(size)
+    return s.startswith("M") or _inch_parts(s)[0] in INCH_CLEARANCE
+
+
+def clearance_standard(size: str, fit: str = "normal") -> str:
+    return ("ISO 273 %s" if not is_inch(size) else "ASME B18.2.8 %s") % _check_fit(fit)
 
 
 def counterbore(size: str) -> Optional[Tuple[float, float]]:
-    """(diameter, depth) of the counterbore for an ISO 4762 screw, or None if the size has none."""
-    return COUNTERBORE.get(normalize_size(size))
+    """(diameter, depth) in mm of the counterbore for a socket head cap screw (ISO 4762 or ASME B18.3),
+    or None if the size has none."""
+    s = normalize_size(size)
+    if s.startswith("M"):
+        return COUNTERBORE.get(s)
+    row = INCH_COUNTERBORE.get(_inch_parts(s)[0])
+    return None if row is None else (row[0] * MM_PER_INCH, row[1] * MM_PER_INCH)
+
+
+def counterbore_standard(size: str) -> str:
+    return COUNTERBORE_STANDARD if not is_inch(size) else INCH_COUNTERBORE_STANDARD
 
 
 def countersink(size: str) -> Optional[Tuple[float, float]]:
-    """(diameter, angle) of the countersink for an ISO 10642 screw, or None if the size has none."""
-    d = COUNTERSINK.get(normalize_size(size))
-    return None if d is None else (d, COUNTERSINK_ANGLE)
+    """(diameter in mm, angle) of the countersink for a countersunk socket head screw (ISO 10642, 90 deg;
+    ASME B18.3 flat head, 82 deg), or None if the size has none."""
+    s = normalize_size(size)
+    if s.startswith("M"):
+        d = COUNTERSINK.get(s)
+        return None if d is None else (d, COUNTERSINK_ANGLE)
+    d = INCH_COUNTERSINK.get(_inch_parts(s)[0])
+    return None if d is None else (d * MM_PER_INCH, INCH_COUNTERSINK_ANGLE)
+
+
+def countersink_standard(size: str) -> str:
+    return COUNTERSINK_STANDARD if not is_inch(size) else INCH_COUNTERSINK_STANDARD
+
+
+def thread_class(size: str) -> str:
+    return INTERNAL_THREAD_CLASS if not is_inch(size) else INCH_THREAD_CLASS
 
 
 def thread_designation(size: str) -> str:
-    """ISO designation of an internal coarse thread, e.g. 'M5-6H' (the coarse pitch is not written)."""
-    return "%s-%s" % (normalize_size(size), INTERNAL_THREAD_CLASS)
+    """Designation of the internal thread: 'M5-6H' (ISO, the coarse pitch is not written),
+    '1/4-20 UNC-2B' (ASME B1.1)."""
+    return "%s-%s" % (normalize_size(size), thread_class(size))
+
+
+# Stock twist drills (the metric jobber series of DIN 338 / ISO 235 as commonly stocked): 0.1 mm steps
+# from 0.5 to 13 mm, 0.5 mm steps to 20 mm. Larger holes are usually bored or helically milled, so no
+# size is "non-standard" above MAX_DRILL.
+MAX_DRILL = 20.0
+STOCK_DRILLS: List[float] = [round(0.5 + 0.1 * i, 1) for i in range(126)] + [13.5 + 0.5 * i for i in range(14)]
+
+
+def standard_hole(diameter: float, tol: float = 0.005) -> Optional[str]:
+    """What a hole diameter is in the tables: 'M5 tap drill', 'M5 clearance (normal)', 'M5 counterbore',
+    '5.5 mm drill', or None if it matches nothing (within ``tol`` mm)."""
+    d = float(diameter)
+    for size in SIZES:
+        if abs(TAP_DRILL[size] - d) <= tol:
+            return "%s tap drill" % size
+    for size in SIZES:
+        for fit, value in zip(FITS, CLEARANCE[size]):
+            if abs(value - d) <= tol:
+                return "%s clearance (%s)" % (size, fit)
+    for size, (cb, _depth) in COUNTERBORE.items():
+        if abs(cb - d) <= tol:
+            return "%s counterbore" % size
+    for x in STOCK_DRILLS:
+        if abs(x - d) <= tol:
+            return "%s mm drill" % _format_number(x)
+    return None
+
+
+def nearest_drills(diameter: float) -> List[float]:
+    """The standard sizes just below and just above ``diameter`` (stock drills and tap drills)."""
+    d = float(diameter)
+    sizes = sorted(set(STOCK_DRILLS) | set(TAP_DRILL.values()))
+    below = [x for x in sizes if x < d]
+    above = [x for x in sizes if x > d]
+    return ([below[-1]] if below else []) + ([above[0]] if above else [])
+
+
+def freecad_thread(size: str) -> Tuple[str, str]:
+    """(ThreadType, ThreadSize) of FreeCAD's PartDesign::Hole: ('ISOMetricProfile', 'M5'), ('UNC', '1/4'),
+    ('UNF', '#10'). FreeCAD's metric sizes carry the pitch ('M5x0.8'): match them by prefix."""
+    s = normalize_size(size)
+    if s.startswith("M"):
+        return "ISOMetricProfile", s
+    base, _tpi, series = _inch_parts(s)
+    return series, base
+
+
+def from_freecad_thread(thread_type: str, thread_size: str) -> Optional[str]:
+    """The designation for a PartDesign::Hole's ThreadType / ThreadSize: ('UNC', '1/4') -> '1/4-20 UNC'.
+    None for types this module does not know."""
+    t = str(thread_type or "")
+    if t in INCH_TPI:
+        tpi = INCH_TPI[t].get(str(thread_size or "").strip())
+        return None if tpi is None else "%s-%d %s" % (str(thread_size).strip(), tpi, t)
+    return None
+
+
+# ----------------------------------------------------------------------
+# ISO 286 limits and fits, ISO 2768 general tolerances
+# ----------------------------------------------------------------------
+#
+# Sources:
+#
+# * Standard tolerance grades IT1 to IT16: ISO 286-1:2010, Table 1 (nominal sizes up to 500 mm).
+# * Fundamental deviations: ISO 286-1:2010, Table 2 (shafts: upper deviation es for c to h, lower
+#   deviation ei for k to s) and Table 3 (holes). Holes C to H mirror the shafts (EI = -es). For K, M
+#   and N up to IT8 and P to S up to IT7, ES = -ei + delta, where delta = IT(n) - IT(n-1) of the size
+#   range (ISO 286-1, 5.3.2.3 "special rule"); for sizes up to 3 mm delta is 0.
+# * js / JS: +-IT/2 (ISO 286-1:2010, without the rounding of the 1988 edition).
+# * The resulting limit deviations agree with ISO 286-2:2010 (for example 10 H7 = +0.015 / 0,
+#   25 s6 = +0.048 / +0.035, 10 K7 = +0.005 / -0.010) and with FreeCAD TechDraw's own ISO 286 table
+#   (TechDrawTools/TaskHoleShaftFit.py), which tests/freecad cross-checks.
+# * General tolerances for linear sizes: ISO 2768-1:1989, Table 1 (classes f, m, c, v).
+
+# Upper limits (inclusive) of the size ranges of ISO 286-1 Table 1: a size belongs to the first range
+# whose limit it does not exceed ("over 3 up to and including 6").
+IT_RANGES: List[float] = [3, 6, 10, 18, 30, 50, 80, 120, 180, 250, 315, 400, 500]
+
+# grade: tolerance in micrometres per range of IT_RANGES - ISO 286-1 Table 1
+IT_GRADES: Dict[int, List[float]] = {
+    1: [0.8, 1, 1, 1.2, 1.5, 1.5, 2, 2.5, 3.5, 4.5, 6, 7, 8],
+    2: [1.2, 1.5, 1.5, 2, 2.5, 2.5, 3, 4, 5, 7, 8, 9, 10],
+    3: [2, 2.5, 2.5, 3, 4, 4, 5, 6, 8, 10, 12, 13, 15],
+    4: [3, 4, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20],
+    5: [4, 5, 6, 8, 9, 11, 13, 15, 18, 20, 23, 25, 27],
+    6: [6, 8, 9, 11, 13, 16, 19, 22, 25, 29, 32, 36, 40],
+    7: [10, 12, 15, 18, 21, 25, 30, 35, 40, 46, 52, 57, 63],
+    8: [14, 18, 22, 27, 33, 39, 46, 54, 63, 72, 81, 89, 97],
+    9: [25, 30, 36, 43, 52, 62, 74, 87, 100, 115, 130, 140, 155],
+    10: [40, 48, 58, 70, 84, 100, 120, 140, 160, 185, 210, 230, 250],
+    11: [60, 75, 90, 110, 130, 160, 190, 220, 250, 290, 320, 360, 400],
+    12: [100, 120, 150, 180, 210, 250, 300, 350, 400, 460, 520, 570, 630],
+    13: [140, 180, 220, 270, 330, 390, 460, 540, 630, 720, 810, 890, 970],
+    14: [250, 300, 360, 430, 520, 620, 740, 870, 1000, 1150, 1300, 1400, 1550],
+    15: [400, 480, 580, 700, 840, 1000, 1200, 1400, 1600, 1850, 2100, 2300, 2500],
+    16: [600, 750, 900, 1100, 1300, 1600, 1900, 2200, 2500, 2900, 3200, 3600, 4000],
+}
+
+# Some fundamental deviations change within a range of Table 1 (r and s above 50 mm, c above 30 mm):
+# these letters use the finer intermediate ranges of ISO 286-1 Tables 2 and 3.
+FINE_RANGES: List[float] = [3, 6, 10, 14, 18, 24, 30, 40, 50, 65, 80, 100, 120, 140, 160, 180, 200, 225, 250, 280,
+                            315, 355, 400, 450, 500]
+
+# shaft letter: fundamental deviation in micrometres (es for c-h, ei for k-s), per range - ISO 286-1 Table 2
+SHAFT_DEVIATIONS: Dict[str, List[float]] = {  # IT_RANGES
+    "d": [-20, -30, -40, -50, -65, -80, -100, -120, -145, -170, -190, -210, -230],
+    "e": [-14, -20, -25, -32, -40, -50, -60, -72, -85, -100, -110, -125, -135],
+    "f": [-6, -10, -13, -16, -20, -25, -30, -36, -43, -50, -56, -62, -68],
+    "g": [-2, -4, -5, -6, -7, -9, -10, -12, -14, -15, -17, -18, -20],
+    "h": [0] * 13,
+    "k": [0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5],  # IT4 to IT7; 0 for coarser and finer grades
+    "m": [2, 4, 6, 7, 8, 9, 11, 13, 15, 17, 20, 21, 23],
+    "n": [4, 8, 10, 12, 15, 17, 20, 23, 27, 31, 34, 37, 40],
+    "p": [6, 12, 15, 18, 22, 26, 32, 37, 43, 50, 56, 62, 68],
+}
+SHAFT_DEVIATIONS_FINE: Dict[str, List[float]] = {  # FINE_RANGES
+    "c": [-60, -70, -80, -95, -95, -110, -110, -120, -130, -140, -150, -170, -180, -200, -210, -230, -240, -260,
+          -280, -300, -330, -360, -400, -440, -480],
+    "r": [10, 15, 19, 23, 23, 28, 28, 34, 34, 41, 43, 51, 54, 63, 65, 68, 77, 80, 84, 94, 98, 108, 114, 126, 132],
+    "s": [14, 19, 23, 28, 28, 35, 35, 43, 43, 53, 59, 71, 79, 92, 100, 108, 122, 130, 140, 158, 170, 190, 208, 232,
+          252],
+}
+FIT_LETTERS = sorted(SHAFT_DEVIATIONS) + sorted(SHAFT_DEVIATIONS_FINE) + ["js"]
+
+# ISO 2768-1 Table 1: (upper size limit of the range, {class: permissible deviation +-mm}); sizes from 0.5 mm
+GENERAL_TOLERANCES: List[Tuple[float, Dict[str, Optional[float]]]] = [
+    (3, {"f": 0.05, "m": 0.1, "c": 0.2, "v": None}),
+    (6, {"f": 0.05, "m": 0.1, "c": 0.3, "v": 0.5}),
+    (30, {"f": 0.1, "m": 0.2, "c": 0.5, "v": 1.0}),
+    (120, {"f": 0.15, "m": 0.3, "c": 0.8, "v": 1.5}),
+    (400, {"f": 0.2, "m": 0.5, "c": 1.2, "v": 2.5}),
+    (1000, {"f": 0.3, "m": 0.8, "c": 2.0, "v": 4.0}),
+    (2000, {"f": 0.5, "m": 1.2, "c": 3.0, "v": 6.0}),
+    (4000, {"f": None, "m": 2.0, "c": 4.0, "v": 8.0}),
+]
+GENERAL_TOLERANCE_CLASSES = {"f": "fine", "m": "medium", "c": "coarse", "v": "very coarse"}
+
+
+def _range_index(size: float, limits: List[float]) -> int:
+    if not 0 < size <= limits[-1]:
+        raise ValueError("ISO 286 covers nominal sizes above 0 up to %g mm, not %s mm" % (limits[-1], _format_number(size)))
+    for i, limit in enumerate(limits):
+        if size <= limit + 1e-9:
+            return i
+    return len(limits) - 1  # pragma: no cover
+
+
+def it_tolerance(grade: int, size: float) -> float:
+    """Standard tolerance ITgrade for a nominal size, in micrometres (ISO 286-1 Table 1)."""
+    if grade not in IT_GRADES:
+        raise ValueError("tolerance grade IT%s is not covered; use IT1 to IT16" % grade)
+    return IT_GRADES[grade][_range_index(size, IT_RANGES)]
+
+
+def parse_fit(text: str) -> Tuple[str, int]:
+    """'H7' -> ('H', 7), 'g6' -> ('g', 6), 'JS9' -> ('JS', 9). Raises ValueError for unknown classes."""
+    s = str(text or "").strip().replace(" ", "")
+    letters = s.rstrip("0123456789")
+    digits = s[len(letters):]
+    if not letters or not digits or letters.lower() not in FIT_LETTERS or not (letters.isupper() or letters.islower()):
+        raise ValueError("unknown tolerance class %r; use a hole class such as H7, G7, K7, N7, P7 or a shaft class "
+                         "such as g6, h6, k6, p6 (letters %s)" % (text, ", ".join(FIT_LETTERS)))
+    if letters.lower() == "js":
+        letters = "JS" if letters[0].isupper() else "js"
+    return letters, int(digits)
+
+
+def _shaft_deviation(letter: str, size: float) -> float:
+    if letter in SHAFT_DEVIATIONS_FINE:
+        return SHAFT_DEVIATIONS_FINE[letter][_range_index(size, FINE_RANGES)]
+    return SHAFT_DEVIATIONS[letter][_range_index(size, IT_RANGES)]
+
+
+def fit_deviations(size: float, fit: str) -> Tuple[float, float]:
+    """(upper, lower) limit deviations in millimetres of a size with tolerance class ``fit`` (ISO 286).
+
+    Upper case letters are holes (H7), lower case shafts (h6). Covered: holes C D E F G H JS K M N P R S
+    and shafts c d e f g h js k m n p r s, grades IT1 to IT16 (K up to IT8), sizes up to 500 mm.
+    """
+    letters, grade = parse_fit(fit)
+    it = it_tolerance(grade, size)
+    hole = letters[0].isupper()
+    low = letters.lower()
+    if low == "js":
+        upper, lower = it / 2.0, -it / 2.0
+    elif not hole:
+        if low in ("c", "d", "e", "f", "g", "h"):
+            upper = _shaft_deviation(low, size)
+            lower = upper - it
+        else:
+            ei = _shaft_deviation(low, size)
+            if low == "k" and not 4 <= grade <= 7:
+                ei = 0.0
+            lower, upper = ei, ei + it
+    else:
+        if low in ("c", "d", "e", "f", "g", "h"):
+            lower = -_shaft_deviation(low, size)
+            upper = lower + it
+        else:
+            if low == "k" and grade > 8:
+                raise ValueError("ISO 286 defines K only up to K8")
+            # delta = IT(n) - IT(n-1), defined for IT3 to IT8; 0 up to 3 mm (ISO 286-1 Table 3)
+            delta = it - it_tolerance(grade - 1, size) if size > 3 and 3 <= grade <= 8 else 0.0
+            ei = _shaft_deviation(low, size)
+            if low == "k":
+                upper = 0.0 if size <= 3 else -ei + delta
+            elif low == "m":
+                upper = -ei + (delta if grade <= 8 else 0.0)
+            elif low == "n":
+                upper = -ei + delta if grade <= 8 or size <= 3 else 0.0
+            else:  # p, r, s
+                upper = -ei + (delta if grade <= 7 else 0.0)
+            lower = upper - it
+    return round(upper / 1000.0, 6), round(lower / 1000.0, 6)
+
+
+def parse_general_tolerance(text: str) -> Optional[Tuple[str, str]]:
+    """'ISO 2768-m' or 'ISO 2768-mK' -> ('m', 'K'); None if the text names no ISO 2768 class."""
+    s = str(text or "").replace(" ", "").upper()
+    if not s.startswith("ISO2768-") and not s.startswith("ISO2768"):
+        return None
+    rest = s[len("ISO2768"):].lstrip("-")
+    if not rest or rest[0].lower() not in GENERAL_TOLERANCE_CLASSES:
+        return None
+    geo = rest[1:]
+    if geo and geo not in ("H", "K", "L"):
+        return None
+    return rest[0].lower(), geo
+
+
+def general_tolerance(size: float, cls: str = "m") -> Optional[float]:
+    """Permissible deviation (+-mm) of a linear size under ISO 2768-1 class f, m, c or v; None if the
+    class gives none for that size (below 0.5 mm, or f above 2000 mm, v below 3 mm)."""
+    c = str(cls).strip().lower()
+    if c not in GENERAL_TOLERANCE_CLASSES:
+        raise ValueError("unknown ISO 2768-1 class %r; use f, m, c or v" % cls)
+    if size < 0.5:
+        return None
+    for limit, values in GENERAL_TOLERANCES:
+        if size <= limit + 1e-9:
+            return values[c]
+    return None

@@ -141,8 +141,9 @@ def test_tool_images(fake_http):
     assert dropped == [{"type": "function_call_output", "call_id": "c1", "output": "ok"}]
     blind = provider(fake_http(), vision=False).convert_messages(
         [Message("user", [ToolResult("c1", "make_box", [ImageBlock("X")]), TextBlock("look"), ImageBlock("Y")])])
+    # the user's own image is replaced by a note, so the model can say it did not see it
     assert blind == [{"type": "function_call_output", "call_id": "c1", "output": "(image omitted)"},
-                     {"role": "user", "content": "look"}]
+                     {"role": "user", "content": "look\n\n[image omitted: the current model does not accept images]"}]
 
 
 def test_user_images(fake_http):

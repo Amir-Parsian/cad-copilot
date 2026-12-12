@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional
 
 from .base import _TOO_LONG, ContextLengthError, ProviderError, StreamCallback
 from .http import CancelToken, HTTPStatusError
+from .attachments import omitted_note
 from .openai_compat import OpenAICompatProvider
 from .types import (
     STOP_END,
@@ -39,6 +40,7 @@ from .types import (
     STOP_TOOL_USE,
     ChatRequest,
     ChatResponse,
+    DocumentBlock,
     ImageBlock,
     Message,
     StreamEvent,
@@ -101,6 +103,7 @@ class OpenAIResponsesProvider(OpenAICompatProvider):
     def convert_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         vision = self.supports_images
+        documents = self.supports_documents
         tool_images = self.config.options.get("tool_images", "inline")
         store = bool(self.config.options.get("store", False))
         for msg in messages:
@@ -129,8 +132,10 @@ class OpenAIResponsesProvider(OpenAICompatProvider):
                 elif isinstance(b, TextBlock):
                     if b.text:
                         parts.append({"type": "input_text", "text": b.text})
-                elif isinstance(b, ImageBlock) and vision:
-                    parts.append(_image_part(b))
+                elif isinstance(b, ImageBlock):  # attached by the user
+                    parts.append(_image_part(b) if vision else {"type": "input_text", "text": omitted_note(b)})
+                elif isinstance(b, DocumentBlock):
+                    parts.append(_file_part(b) if documents else {"type": "input_text", "text": omitted_note(b)})
             if pending_images and vision:
                 img_parts: List[Dict[str, Any]] = [{"type": "input_text", "text": "Images returned by the tool calls above:"}]
                 img_parts.extend(_image_part(i) for i in pending_images)
@@ -326,3 +331,8 @@ def _error(err: Any) -> ProviderError:
 
 def _image_part(b: ImageBlock) -> Dict[str, Any]:
     return {"type": "input_image", "image_url": "data:%s;base64,%s" % (b.media_type, b.data)}
+
+
+def _file_part(b: DocumentBlock) -> Dict[str, Any]:
+    return {"type": "input_file", "filename": b.name or "document.pdf",
+            "file_data": "data:%s;base64,%s" % (b.media_type, b.data)}

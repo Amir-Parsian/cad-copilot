@@ -11,7 +11,12 @@ Everything is returned as display text (lengths in mm, as the model is), so the 
 only lays it out::
 
     {"object", "label", "type", "icon", "element", "error",
-     "sections": [{"id", "title", "rows": [{"name", "value", "detail"?, "expression"?}]}]}
+     "sections": [{"id", "title", "rows": [{"name", "value", "detail"?, "expression"?, "prop"?, "edit"?}]}],
+     "rename", "feature"?}
+
+A row the user can change carries ``prop``, the path ``set_property`` takes (``Length``,
+``Constraints.width``), and ``edit``: ``{"kind", "value", "options"?, "expression"?}``, the editor
+(length, angle, number, bool, enum, text, vector, placement, ...) and the text it starts with.
 
 Faces and edges are measured on the shape in document coordinates, the one the 3D
 view draws, so the numbers match what was clicked. Objects are duck-typed (``Name``,
@@ -26,6 +31,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ..tools import property_edit
 from ..tools.fc import document_shape, global_placement, in_container, is_link
 from ..tools.materials import mass_g, object_material
 from ..tools.registry import ToolError
@@ -366,6 +372,9 @@ def sketch_rows(sketch: Any) -> List[Dict[str, str]]:
     return rows
 
 
+MESH_CHECK_FACETS = 200000  # the self-intersection test takes about a second at this size
+
+
 def mesh_rows(obj: Any) -> List[Dict[str, str]]:
     m = obj.Mesh
     rows = [_row("Points", str(m.CountPoints)), _row("Facets", str(m.CountFacets))]
@@ -379,6 +388,12 @@ def mesh_rows(obj: Any) -> List[Dict[str, str]]:
         _try(rows, lambda: _row("Volume", volume(abs(m.Volume))))
     if solid is not None:
         rows.append(_row("Closed", _yes(solid)))
+    # defects that matter for printing and for converting the mesh to a solid (methods of FreeCAD's mesh)
+    _try(rows, lambda: _row("Manifold", _yes(not m.hasNonManifolds())))
+    _try(rows, lambda: _row("Normals", "Consistent" if not m.countNonUniformOrientedFacets()
+                            else "%d flipped" % m.countNonUniformOrientedFacets()))
+    if int(m.CountFacets) <= MESH_CHECK_FACETS:
+        _try(rows, lambda: _row("Self-intersections", _yes(m.hasSelfIntersections())))
     return rows
 
 
@@ -509,6 +524,67 @@ def _expressions(obj: Any) -> Dict[str, List[str]]:
     return out
 
 
+def _editable(row: Dict[str, Any], obj: Any, prop: str, ptype: str, value: Any) -> None:
+    """Give the row an editor when the property can be set from the panel (see tools/property_edit.py)."""
+    try:
+        edit = property_edit.edit_info(obj, prop, ptype, value)
+    except Exception:
+        edit = None
+    if edit is None:
+        return
+    expr = property_edit.expression_for(obj, [prop])
+    if expr is not None:
+        edit["expression"] = expr
+    row["prop"] = prop
+    row["edit"] = edit
+
+
+def dimension_rows(sketch: Any) -> List[Dict[str, Any]]:
+    """A sketch's dimensional constraints, editable unless they are reference dimensions."""
+    rows: List[Dict[str, Any]] = []
+    try:
+        dims = property_edit.constraint_rows(sketch)
+    except Exception:
+        return rows
+    for d in dims[:MAX_ROWS]:
+        shown = angle(d["value"]) if d["kind"] == "angle" else length(d["value"])
+        name = d["name"] or "Constraint%d" % (d["index"] + 1)
+        detail = "%s, constraint %d (%s)" % (d["label"], d["index"] + 1, d["path"])
+        paths = [d["path"], "Constraints[%d]" % d["index"]]
+        expr = property_edit.expression_for(sketch, paths)
+        row = _row(name, shown if d["driving"] else shown + " (reference)", detail=detail,
+                   expression=("= " + expr) if expr else "")
+        if d["driving"]:
+            row["prop"] = d["path"]
+            row["edit"] = {"kind": d["kind"], "value": property_edit.value_text(d["kind"], d["value"])}
+            if expr is not None:
+                row["edit"]["expression"] = expr
+        rows.append(row)
+    return rows
+
+
+def feature_info(obj: Any) -> Optional[Dict[str, Any]]:
+    """For the panel's header: whether the object can be suppressed (and is), its Body, the Body's tip."""
+    props = list(getattr(obj, "PropertiesList", None) or [])
+    info: Dict[str, Any] = {}
+    if "Suppressed" in props:
+        info["suppressed"] = bool(getattr(obj, "Suppressed", False))
+    body = None
+    try:
+        parent = obj.getParentGeoFeatureGroup()
+        if parent is not None and _type(parent) == "PartDesign::Body":
+            body = parent
+    except Exception:
+        body = None
+    if body is not None:
+        info["body"] = body.Name
+        tip = getattr(body, "Tip", None)
+        info["tip"] = tip is obj
+    if "MapMode" in props:
+        info["attached"] = str(getattr(obj, "MapMode", "Deactivated")) != "Deactivated"
+    return info or None
+
+
 def property_sections(obj: Any) -> List[Dict[str, Any]]:
     """The object's editable properties, grouped as in FreeCAD's property view (hidden ones left out)."""
     groups: Dict[str, List[Dict[str, str]]] = {}
@@ -552,8 +628,9 @@ def property_sections(obj: Any) -> List[Dict[str, Any]]:
             doc = ""
         detail = prop + (": " + _clip(doc) if doc else "")
         name = "Description" if prop == "Label2" else property_label(prop)
-        groups.setdefault(group, []).append(_row(name, text, detail=detail,
-                                                 expression="; ".join(expressions.get(prop, []))))
+        row = _row(name, text, detail=detail, expression="; ".join(expressions.get(prop, [])))
+        _editable(row, obj, prop, ptype, value)
+        groups.setdefault(group, []).append(row)
         count += 1
     order = [g for g in groups if g not in GROUPS_LAST] + [g for g in GROUPS_LAST if g in groups]
     return [{"id": "group:" + g, "title": g, "rows": groups[g]} for g in order]
@@ -630,8 +707,12 @@ def object_properties(obj: Any, element: str = "", shape_of: Callable[[Any], Any
     summary = overview(obj, shape, measures)
     if summary is not None:
         sections.append(summary)
+    if _type(obj).startswith("Sketcher::"):
+        dims = dimension_rows(obj)
+        if dims:
+            sections.append({"id": "dimensions", "title": "Dimensions", "rows": dims})
     sections.extend(property_sections(obj))
-    return {
+    out = {
         "object": obj.Name,
         "label": _object_name(obj),
         "type": _type(obj),
@@ -639,4 +720,9 @@ def object_properties(obj: Any, element: str = "", shape_of: Callable[[Any], Any
         "element": element or None,
         "error": _status(obj),
         "sections": sections,
+        "rename": "Label" in list(getattr(obj, "PropertiesList", None) or []) and not property_edit.is_read_only(obj, "Label"),
     }
+    feature = feature_info(obj)
+    if feature is not None:
+        out["feature"] = feature
+    return out

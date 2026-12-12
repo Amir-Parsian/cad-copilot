@@ -6,7 +6,8 @@ derives from the log and a persisted :class:`Checkpoint`:
 
 - messages before ``upto`` are replaced by ``summary`` (a ``<conversation_summary>`` block that leads the
   first kept user message);
-- images in messages before ``images_upto`` are replaced by a short note;
+- images in messages before ``images_upto`` (screenshots in tool results, and photos, sketches and PDF
+  documents the user attached) are replaced by a short note;
 - ``<freecad_context>`` blocks in messages before ``context_upto`` are dropped;
 - tool results in messages before ``results_upto`` are shortened to a head and a tail;
 - assistant messages before ``raw_from`` are *detached*: sent without the provider's reasoning state
@@ -30,11 +31,12 @@ import re
 from dataclasses import asdict, dataclass, fields, replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from ..llm.types import ImageBlock, Message, TextBlock, ThinkingBlock, ToolCall, ToolResult, ToolSpec
+from ..llm.types import DocumentBlock, ImageBlock, Message, TextBlock, ThinkingBlock, ToolCall, ToolResult, ToolSpec
 
 DEFAULT_CONTEXT_WINDOW = 128000  # tokens, when neither the profile nor the model name tells
 CHARS_PER_TOKEN = 4.0
 IMAGE_TOKENS = 1500  # fixed estimate per image (a 1024 x 768 screenshot is about 800 to 1,100 tokens)
+PAGE_TOKENS = 2500  # per page of an attached PDF (its text plus an image of the page)
 BLOCK_TOKENS = 8  # framing of a message or a tool call / result
 SUMMARY_TOKENS = 1500  # planning estimate for a summary that is not written yet
 
@@ -45,6 +47,7 @@ SHORTEN_MIN = 1800  # results up to this long are left alone
 CONTEXT_PREFIX = "<freecad_context>"
 SCREENSHOT_REMOVED = "[screenshot removed to save context]"
 IMAGE_REMOVED = "[image removed to save context]"
+DOCUMENT_REMOVED = "[PDF document%s removed to save context]"
 INTERRUPTED_RESULT = "(no result: the tool call was interrupted)"
 
 # --------------------------------------------------------------------------
@@ -172,6 +175,10 @@ def estimate_block(b: Any) -> int:
         return estimate_text(b.text)
     if isinstance(b, ImageBlock):
         return IMAGE_TOKENS
+    if isinstance(b, DocumentBlock):
+        # the page count when known, else about one page per 100 kB
+        pages = b.pages or max(1, int(len(b.data) * 3 // 4 // 100000))
+        return PAGE_TOKENS * pages
     if isinstance(b, ToolCall):
         args = b.raw_arguments if b.parse_error and b.raw_arguments else json.dumps(b.arguments, ensure_ascii=False)
         return BLOCK_TOKENS + estimate_text(b.name) + estimate_text(args)
@@ -252,6 +259,9 @@ def _trim_user(m: Message, i: int, ck: Checkpoint) -> Message:
         elif drop_images and isinstance(b, ImageBlock):
             changed = True
             content.append(TextBlock(IMAGE_REMOVED))
+        elif drop_images and isinstance(b, DocumentBlock):
+            changed = True
+            content.append(TextBlock(DOCUMENT_REMOVED % (" " + b.name if b.name else "")))
         else:
             content.append(b)
     if not changed:
@@ -475,11 +485,14 @@ def render_message(m: Message) -> str:
     if m.role == "user":
         texts = [b.text for b in m.content if isinstance(b, TextBlock) and not is_context(b)]
         images = sum(1 for b in m.content if isinstance(b, ImageBlock))
-        if texts or images:
+        docs = [b.name or "document" for b in m.content if isinstance(b, DocumentBlock)]
+        if texts or images or docs:
             lines.append("### User")
             lines += [_clip(t, _SUMMARY_TEXT_CHARS) for t in texts]
             if images:
                 lines.append("[%d image(s) attached]" % images)
+            if docs:
+                lines.append("[PDF attached: %s]" % ", ".join(docs))
         for r in m.tool_results:
             state = "error" if r.is_error else "ok"
             extra = " [+%d image(s)]" % len(r.images) if r.images else ""

@@ -7,10 +7,16 @@
  *
  * Camera conventions match cad_copilot/scene/raster.py: "direction" points from the model towards
  * the eye, "height" is the visible height in mm, front looks along +Y, top down -Z, iso from (+X,-Y,+Z).
+ * In perspective the height is the visible height at the camera's centre (the eye is that far back).
+ *
+ * Tools on top of the view: a view cube (click a face, edge or corner to look from there), an axis
+ * triad, a grid on the XY plane, perspective or orthographic projection, a section plane (stencil-capped
+ * cut of closed solids) and on-screen measuring with snapping. Their geometry is in viewmath.js.
  */
 "use strict";
 
 (() => {
+  const VM = window.CopilotViewMath;
   const VIEWS = {
     iso: [[1, -1, 1], [0, 0, 1]],
     front: [[0, -1, 0], [0, 0, 1]],
@@ -28,12 +34,22 @@
     hover: [0.96, 0.85, 0.18], // FreeCAD's pre-selection yellow
     selected: [0.16, 0.72, 0.24], // and its selection green
     changed: [0.18, 0.44, 0.87],
-    light: { top: [0.87, 0.9, 0.94], bottom: [0.97, 0.98, 0.99] },
-    dark: { top: [0.1, 0.11, 0.14], bottom: [0.2, 0.22, 0.27] },
+    marked: [0.95, 0.33, 0.15], // faces and edges a manufacturability check points at (setMarks)
+    measure: [0.93, 0.4, 0.06], // measured edges and faces
+    inside: [0.82, 0.3, 0.26], // the inside of a cut part that cannot be capped (not a closed solid)
+    plane: [0.18, 0.44, 0.87], // the section plane's outline
+    light: { top: [0.87, 0.9, 0.94], bottom: [0.97, 0.98, 0.99], minor: [0.42, 0.46, 0.53, 0.16], major: [0.36, 0.4, 0.48, 0.34] },
+    dark: { top: [0.1, 0.11, 0.14], bottom: [0.2, 0.22, 0.27], minor: [0.62, 0.66, 0.74, 0.13], major: [0.7, 0.74, 0.82, 0.28] },
+    axisX: [0.86, 0.22, 0.22, 0.75],
+    axisY: [0.2, 0.62, 0.28, 0.75],
   };
   const NO_WEBGL = "The 3D view needs WebGL, which is not available or is turned off here. Everything else works.";
   const FLASH_MS = 2600;
   const PICK_RADIUS = 6; // CSS pixels around the cursor in which edges win over faces
+  const SNAP_RADIUS = 12; // CSS pixels around the cursor in which measuring snaps to vertices, midpoints, centres
+  const FOV = (30 * Math.PI) / 180; // vertical field of view in perspective
+  const GRID_PIXELS = 16; // the grid's smallest cells are at least this wide on screen
+  const SVG_NS = "http://www.w3.org/2000/svg";
 
   // ------------------------------------------------------------------ vector maths
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -85,51 +101,101 @@
   }
 
   // ------------------------------------------------------------------ shaders
+  // Every program that draws the model cuts it with the section plane: u_clip = (normal, offset), and
+  // fragments with dot(normal, position) > offset are dropped while u_clip_on is set.
+  const CLIP = `
+    uniform vec4 u_clip; uniform float u_clip_on;
+    bool clipped(vec3 p) { return u_clip_on > 0.5 && dot(u_clip.xyz, p) > u_clip.w; }`;
   const VS_SURFACE = `
     attribute vec3 a_pos; attribute vec3 a_nrm;
     uniform mat4 u_mvp; uniform mat4 u_view;
-    varying vec3 v_nrm; varying vec3 v_vpos;
+    varying vec3 v_nrm; varying vec3 v_vpos; varying vec3 v_world;
     void main() {
       gl_Position = u_mvp * vec4(a_pos, 1.0);
       v_nrm = mat3(u_view) * a_nrm;
       v_vpos = (u_view * vec4(a_pos, 1.0)).xyz;
+      v_world = a_pos;
     }`;
   const FS_SURFACE = (derivatives) => `
     ${derivatives ? "#extension GL_OES_standard_derivatives : enable" : ""}
     precision highp float;
     uniform vec3 u_color; uniform float u_opacity; uniform float u_flat;
-    uniform vec3 u_tint; uniform float u_tint_amount;
-    varying vec3 v_nrm; varying vec3 v_vpos;
+    uniform vec3 u_tint; uniform float u_tint_amount; uniform float u_persp; uniform vec3 u_inside;
+    varying vec3 v_nrm; varying vec3 v_vpos; varying vec3 v_world;
+    ${CLIP}
     void main() {
+      if (clipped(v_world)) discard;
       vec3 n = normalize(v_nrm);
       ${derivatives ? "if (u_flat > 0.5) n = normalize(cross(dFdx(v_vpos), dFdy(v_vpos)));" : ""}
-      if (n.z < 0.0) n = -n; // two-sided: light the side we see
+      vec3 eye = u_persp > 0.5 ? normalize(-v_vpos) : vec3(0.0, 0.0, 1.0);
+      if (dot(n, eye) < 0.0) n = -n; // two-sided: light the side we see
       vec3 l = normalize(vec3(-0.28, 0.42, 1.0));
       float diffuse = max(dot(n, l), 0.0);
-      float spec = pow(max(dot(n, normalize(l + vec3(0.0, 0.0, 1.0))), 0.0), 48.0) * 0.18;
-      vec3 c = u_color * (0.32 + 0.68 * diffuse) + vec3(spec);
+      float spec = pow(max(dot(n, normalize(l + eye)), 0.0), 48.0) * 0.18;
+      // through a cut, the inside of a part that is not a closed solid shows in its own colour
+      vec3 base = u_clip_on > 0.5 && !gl_FrontFacing ? u_inside : u_color;
+      vec3 c = base * (0.32 + 0.68 * diffuse) + vec3(spec);
       gl_FragColor = vec4(mix(c, u_tint, u_tint_amount), u_opacity);
     }`;
   const VS_LINE = `
     attribute vec3 a_pos;
     uniform mat4 u_mvp; uniform vec2 u_offset;
+    varying vec3 v_world;
     void main() {
       gl_Position = u_mvp * vec4(a_pos, 1.0);
       gl_Position.xy += u_offset * gl_Position.w;
+      v_world = a_pos;
     }`;
   const FS_COLOR = `
-    precision mediump float;
+    precision highp float;
     uniform vec3 u_color; uniform float u_opacity;
-    void main() { gl_FragColor = vec4(u_color, u_opacity); }`;
+    varying vec3 v_world;
+    ${CLIP}
+    void main() {
+      if (clipped(v_world)) discard;
+      gl_FragColor = vec4(u_color, u_opacity);
+    }`;
   const VS_ID = `
     attribute vec3 a_pos; attribute vec4 a_id;
     uniform mat4 u_mvp;
-    varying vec4 v_id;
-    void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); v_id = a_id; }`;
+    varying vec4 v_id; varying vec3 v_world;
+    void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); v_id = a_id; v_world = a_pos; }`;
   const FS_ID = `
+    precision highp float;
+    varying vec4 v_id; varying vec3 v_world;
+    ${CLIP}
+    void main() {
+      if (clipped(v_world)) discard;
+      gl_FragColor = v_id;
+    }`;
+  // the cut face of a capped solid: the part's colour, darker, with section hatching
+  const VS_CAP = `
+    attribute vec3 a_pos;
+    uniform mat4 u_mvp;
+    void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); }`;
+  const FS_CAP = `
     precision mediump float;
-    varying vec4 v_id;
-    void main() { gl_FragColor = v_id; }`;
+    uniform vec3 u_color; uniform float u_hatch;
+    void main() {
+      float s = mod(gl_FragCoord.x + gl_FragCoord.y, u_hatch);
+      vec3 c = u_color * 0.78;
+      gl_FragColor = vec4(s < u_hatch * 0.18 ? c * 0.6 : c, 1.0);
+    }`;
+  // the grid: lines with their own colour, fading out towards the edge of the grid
+  const VS_GRID = `
+    attribute vec3 a_pos; attribute vec4 a_rgba;
+    uniform mat4 u_mvp;
+    varying vec4 v_rgba; varying vec3 v_world;
+    void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); v_rgba = a_rgba; v_world = a_pos; }`;
+  const FS_GRID = `
+    precision highp float;
+    uniform vec3 u_center; uniform float u_radius; uniform float u_fade;
+    varying vec4 v_rgba; varying vec3 v_world;
+    void main() {
+      float d = length(v_world.xy - u_center.xy);
+      float a = v_rgba.a * u_fade * (1.0 - smoothstep(u_radius * 0.55, u_radius, d));
+      gl_FragColor = vec4(v_rgba.rgb, a);
+    }`;
   const VS_BACKGROUND = `
     attribute vec2 a_xy; varying float v_t;
     void main() { gl_Position = vec4(a_xy, 0.0, 1.0); v_t = a_xy.y * 0.5 + 0.5; }`;
@@ -138,13 +204,14 @@
     uniform vec3 u_top; uniform vec3 u_bottom; varying float v_t;
     void main() { gl_FragColor = vec4(mix(u_bottom, u_top, v_t), 1.0); }`;
 
-  const ATTR = { a_pos: 0, a_nrm: 1, a_id: 2, a_xy: 0 };
+  const ATTR = { a_pos: 0, a_nrm: 1, a_id: 2, a_xy: 0, a_rgba: 1 };
 
   // ------------------------------------------------------------------ the viewer
   class Viewer {
     constructor(container, options = {}) {
       this.container = container;
       this.options = options;
+      container.copilotViewer = this; // for tests and the browser console
       this.objects = [];
       this.hidden = new Set();
       this.showEdges = true;
@@ -153,19 +220,26 @@
       this.picks = []; // [object name, element or null] in the order they were picked (see current())
       this.hover = 0;
       this.hoverName = null; // an object highlighted from outside the view (the design tree)
+      this.marks = new Map(); // object name -> Set of faces / edges shown in COLORS.marked (none: the whole object)
       this.flash = new Map(); // object name -> start time
       this.camera = null;
       this.anim = null;
       this.pickDirty = true;
       this.frame = 0;
       this.data = null;
+      // the view's tools (see setProjection, setGrid, setSection, setMeasure)
+      this.projection = "orthographic";
+      this.gridOn = true;
+      this.grid = null; // what the grid shows: {minor, major, center, radius}
+      this.section = { on: false, mode: "x", normal: [1, 0, 0], offset: 0, flip: false, base: 0, face: null };
+      this.measure = { on: false, picks: [], result: null, hover: null, seq: 0, pending: false, error: "" };
 
       this.canvas = document.createElement("canvas");
       this.canvas.className = "viewer-canvas";
       this.canvas.tabIndex = 0;
       this.canvas.setAttribute("aria-label",
         "3D view of the model. Drag to orbit, right-drag to pan, scroll to zoom, click to select faces and edges "
-        + "and see their properties.");
+        + "and see their properties. Keys: 0 to 6 standard views, F fit, M measure, G grid, P perspective.");
       this.message = document.createElement("div");
       this.message.className = "viewer-message";
       this.message.hidden = true;
@@ -175,7 +249,14 @@
       this.note = document.createElement("div");
       this.note.className = "viewer-note";
       this.note.hidden = true;
-      container.append(this.canvas, this.message, this.label, this.note);
+      this.overlay = svg("svg", { class: "viewer-overlay", "aria-hidden": "true" });
+      this.hud = el("div", { class: "viewer-hud" });
+      this.hud.append(this.note);
+      container.append(this.canvas, this.overlay, this.message, this.label, this.hud);
+      this.buildCube();
+      this.buildTriad();
+      this.buildSectionPanel();
+      this.buildMeasurePanel();
 
       this.dark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
       if (this.dark && this.dark.addEventListener) this.dark.addEventListener("change", () => this.render());
@@ -189,8 +270,8 @@
 
     // -------------------------------------------------------------- WebGL setup
     initGL() {
-      const gl = this.canvas.getContext("webgl", { antialias: true, alpha: false, premultipliedAlpha: false })
-        || this.canvas.getContext("experimental-webgl", { antialias: true, alpha: false });
+      const gl = this.canvas.getContext("webgl", { antialias: true, alpha: false, premultipliedAlpha: false, stencil: true })
+        || this.canvas.getContext("experimental-webgl", { antialias: true, alpha: false, stencil: true });
       this.gl = gl;
       if (!gl) {
         this.showMessage(NO_WEBGL);
@@ -198,13 +279,17 @@
       }
       this.uint32 = !!gl.getExtension("OES_element_index_uint");
       this.derivatives = !!gl.getExtension("OES_standard_derivatives");
+      this.stencil = (gl.getContextAttributes() || {}).stencil && gl.getParameter(gl.STENCIL_BITS) > 0;
       this.programs = {
         surface: this.program(VS_SURFACE, FS_SURFACE(this.derivatives)),
         line: this.program(VS_LINE, FS_COLOR),
         id: this.program(VS_ID, FS_ID),
         background: this.program(VS_BACKGROUND, FS_BACKGROUND),
+        cap: this.program(VS_CAP, FS_CAP),
+        grid: this.program(VS_GRID, FS_GRID),
       };
       this.quad = this.buffer(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]));
+      this.dynamic = { grid: gl.createBuffer(), cap: gl.createBuffer(), plane: gl.createBuffer() };
       this.pick = null;
       if (!this.listeningForLoss) {
         this.listeningForLoss = true;
@@ -269,11 +354,13 @@
         const o = {
           name: src.name, label: src.label, type: src.type, kind: src.kind, key: src.key,
           color: src.color, opacity: src.opacity, faces: src.faces, edges: src.edges,
+          closed: !!src.closed, edgeInfo: [],
         };
         const pos = decode(src.positions, Float32Array);
         const idx = decode(src.indices, Uint32Array);
         o.faceTris = decode(src.face_tris, Uint32Array);
         const faceVerts = decode(src.face_verts, Uint32Array);
+        o.faceVerts = faceVerts;
         const edgePos = decode(src.edge_positions, Float32Array);
         const edgeVerts = decode(src.edge_verts, Uint32Array);
         o.positions = pos;
@@ -368,6 +455,11 @@
         this.camera = this.fitted(VIEWS.iso[0], VIEWS.iso[1]);
         this.fitPending = this.canvas.clientWidth < 16 || this.canvas.clientHeight < 16; // hidden: fit when shown
       }
+      // a measurement of something that changed is stale
+      if (this.measure.picks.some((p) => !byName.has(p.object) || previous.get(p.object) !== byName.get(p.object).key)) {
+        this.clearMeasure();
+      }
+      if (this.section.on) this.updateSectionPanel();
       this.pickDirty = true;
       if (selectionChanged) this.emitSelection();
       this.render();
@@ -381,9 +473,12 @@
       this.picks = [];
       this.hidden.clear();
       this.flash.clear();
+      this.marks.clear();
       this.hoverName = null;
       this.note.hidden = true;
       this.label.hidden = true;
+      this.bounds = null;
+      this.clearMeasure();
       this.render();
     }
 
@@ -452,15 +547,30 @@
       // a single edge or a small face still shows some of what is around it
       const floor = points && this.bounds ? len(sub(this.bounds.max, this.bounds.min)) * 0.08 : 1e-3;
       cam.height = Math.max(y1 - y0, (x1 - x0) / a, floor) * 1.12;
+      if (this.projection === "perspective") {
+        // nearer points look bigger: widen the view until they fit too (a few rounds settle it)
+        const toward = cam.direction;
+        for (let round = 0; round < 4; round++) {
+          const d = cam.height / 2 / Math.tan(FOV / 2);
+          let need = 0;
+          each((pts, i) => {
+            const rel = [pts[i] - cam.center[0], pts[i + 1] - cam.center[1], pts[i + 2] - cam.center[2]];
+            const s = d / Math.max(d - dot(rel, toward), d * 0.05);
+            need = Math.max(need, Math.abs(dot(rel, u)) * s * 2, (Math.abs(dot(rel, r)) * s * 2) / a);
+          });
+          cam.height = Math.max(need * 1.12, floor);
+        }
+      }
       return cam;
     }
 
-    /** Zoom to the selected objects, faces and edges that are shown. False when none of them is. */
-    fitSelection() {
+    /** Zoom to the selected objects, faces and edges that are shown (or to ``items``, a Map like
+     *  ``selected``, seen from ``direction``). False when none of them is. */
+    fitSelection(items, direction) {
       if (!this.camera) return false;
       const byName = new Map(this.objects.map((o) => [o.name, o]));
       const parts = [];
-      for (const [name, s] of this.selected) {
+      for (const [name, s] of items || this.selected) {
         const o = byName.get(name);
         if (!o || this.hidden.has(name)) continue;
         if (!s.elements.size) { parts.push([o.positions, 0, o.positions.length / 3], [o.edgePositions, 0, o.edgePositions.length / 3]); continue; }
@@ -473,7 +583,7 @@
           }
         }
       }
-      const cam = this.fitted(this.camera.direction, basis(this.camera)[1], null, (fn) => {
+      const cam = this.fitted(direction || this.camera.direction, basis(this.camera)[1], null, (fn) => {
         for (const [pts, from, to] of parts) for (let v = from; v < to; v++) fn(pts, v * 3);
       });
       if (!cam) return false;
@@ -542,19 +652,84 @@
         mid = scale(add(this.bounds.min, this.bounds.max), 0.5);
         radius = Math.max(len(sub(this.bounds.max, this.bounds.min)) / 2, 1e-3);
       }
-      const dist = radius * 4 + Math.abs(dot(sub(mid, c.center), f));
+      if (this.gridOn && this.grid) { // the depth range takes in the grid too
+        const g = this.grid;
+        const reach = len(sub(g.center, mid)) + g.radius;
+        if (reach > radius) radius = reach;
+      }
+      const persp = this.projection === "perspective";
+      const dist = persp ? c.height / 2 / Math.tan(FOV / 2) : radius * 4 + Math.abs(dot(sub(mid, c.center), f));
       const eye = add(c.center, scale(f, -dist));
       const view = new Float32Array([
         r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0,
         -dot(r, eye), -dot(u, eye), dot(f, eye), 1]);
       const halfH = c.height / 2;
-      const halfW = halfH * this.aspect();
+      const aspect = this.aspect();
+      const halfW = halfH * aspect;
       const depth = dot(sub(mid, eye), f);
-      const near = depth - radius * 1.05;
-      const far = depth + radius * 1.05;
-      const proj = new Float32Array([
-        1 / halfW, 0, 0, 0, 0, 1 / halfH, 0, 0, 0, 0, -2 / (far - near), 0, 0, 0, -(far + near) / (far - near), 1]);
-      return { view, mvp: multiply(proj, view), r, u, f };
+      let near = depth - radius * 1.05;
+      let far = depth + radius * 1.05;
+      let proj;
+      if (persp) {
+        far = Math.max(far, 1e-3);
+        near = Math.max(near, far * 2e-4, 1e-4);
+        const k = 1 / Math.tan(FOV / 2);
+        proj = new Float32Array([
+          k / aspect, 0, 0, 0, 0, k, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, (2 * far * near) / (near - far), 0]);
+      } else {
+        proj = new Float32Array([
+          1 / halfW, 0, 0, 0, 0, 1 / halfH, 0, 0, 0, 0, -2 / (far - near), 0, 0, 0, -(far + near) / (far - near), 1]);
+      }
+      return { view, mvp: multiply(proj, view), r, u, f, eye, persp, dist };
+    }
+
+    /** The line of sight through a canvas point (CSS pixels): {origin (the eye), dir (unit)}. */
+    ray(cssX, cssY, m = this.matrices()) {
+      const c = this.camera;
+      const mm = c.height / (this.canvas.clientHeight || 1);
+      const onPlane = add(c.center, add(scale(m.r, (cssX - this.canvas.clientWidth / 2) * mm),
+        scale(m.u, -(cssY - this.canvas.clientHeight / 2) * mm)));
+      if (m.persp) return { origin: m.eye, dir: norm(sub(onPlane, m.eye)) };
+      return { origin: sub(onPlane, scale(m.f, m.dist)), dir: m.f };
+    }
+
+    /** Where a model point is on the canvas (CSS pixels), or null behind the eye. */
+    project(p, m = this.matrices()) {
+      const q = m.mvp;
+      const w = q[3] * p[0] + q[7] * p[1] + q[11] * p[2] + q[15];
+      if (w <= 1e-9) return null;
+      const x = (q[0] * p[0] + q[4] * p[1] + q[8] * p[2] + q[12]) / w;
+      const y = (q[1] * p[0] + q[5] * p[1] + q[9] * p[2] + q[13]) / w;
+      return [(x + 1) / 2 * this.canvas.clientWidth, (1 - y) / 2 * this.canvas.clientHeight];
+    }
+
+    /** Orthographic or perspective ("orthographic" | "perspective"); the picture at the camera's centre keeps its size. */
+    setProjection(mode) {
+      const next = mode === "perspective" ? "perspective" : "orthographic";
+      if (next === this.projection) return;
+      this.projection = next;
+      this.anim = null;
+      this.pickDirty = true;
+      this.toolsChanged();
+      this.render();
+    }
+
+    /** Move the camera's centre (its orbit point and, in perspective, its focus) to the model point under a
+     *  canvas point, keeping the picture as it is: zooming and orbiting then happen around that point. */
+    focusAt(cssX, cssY) {
+      const hit = this.surfacePoint(cssX, cssY);
+      if (!hit || !this.camera) return false;
+      const m = this.matrices();
+      const c = this.camera;
+      const t = dot(sub(hit, c.center), m.f);
+      if (m.persp) {
+        const d = m.dist + t;
+        if (d <= m.dist * 0.02) return false;
+        this.camera = { ...c, center: add(c.center, scale(m.f, t)), height: c.height * (d / m.dist) };
+      } else {
+        this.camera = { ...c, center: add(c.center, scale(m.f, t)) };
+      }
+      return true;
     }
 
     orbit(dx, dy) {
@@ -627,13 +802,14 @@
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      if (!this.objects.length || !this.camera) return;
+      if (!this.objects.length || !this.camera) { this.drawOverlays(null); return; }
 
+      this.updateGrid();
       const m = this.matrices();
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
       gl.depthMask(true);
-      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.clear(gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
       gl.disable(gl.BLEND);
       gl.enable(gl.POLYGON_OFFSET_FILL);
       gl.polygonOffset(1, 1);
@@ -643,10 +819,15 @@
       const transparent = visible.filter((o) => o.opacity < 0.999);
       let flashing = false;
       const hit = this.pickTable[this.hover];
+      const clip = this.clipPlane();
+      const measured = this.measuredElements();
 
       gl.useProgram(P.surface.p);
       gl.uniformMatrix4fv(P.surface.u.u_mvp, false, m.mvp);
       gl.uniformMatrix4fv(P.surface.u.u_view, false, m.view);
+      gl.uniform1f(P.surface.u.u_persp, m.persp ? 1 : 0);
+      gl.uniform3fv(P.surface.u.u_inside, COLORS.inside);
+      this.setClip(P.surface, clip);
       const surfaces = (list) => {
         for (const o of list) {
           let tint = 0;
@@ -666,6 +847,17 @@
               if (f >= 0 && f < o.faces) this.drawSurface(o, o.faceTris[f], o.faceTris[f + 1], COLORS.selected, 0.6);
             }
           }
+          const mark = this.marks.get(o.name);
+          if (mark) {
+            if (!mark.size) this.drawSurface(o, 0, o.triCount, COLORS.marked, 0.5);
+            for (const el of mark) {
+              const f = el.startsWith("Face") ? Number(el.slice(4)) - 1 : -1;
+              if (f >= 0 && f < o.faces) this.drawSurface(o, o.faceTris[f], o.faceTris[f + 1], COLORS.marked, 0.7);
+            }
+          }
+          for (const f of measured.faces.get(o.name) || []) {
+            if (f >= 0 && f < o.faces) this.drawSurface(o, o.faceTris[f], o.faceTris[f + 1], COLORS.measure, 0.55);
+          }
           if (hit && hit.obj === o && hit.kind !== "edge") {
             if (hit.kind === "face") this.drawSurface(o, o.faceTris[hit.index], o.faceTris[hit.index + 1], COLORS.hover, 0.45);
             else this.drawSurface(o, 0, o.triCount, COLORS.hover, 0.35);
@@ -676,13 +868,15 @@
       };
       surfaces(opaque);
       gl.disable(gl.POLYGON_OFFSET_FILL);
+      if (clip) this.drawCaps(opaque, m, clip, false);
 
       // edges
-      if (this.showEdges || this.selected.size || (hit && hit.kind === "edge")) {
+      if (this.showEdges || this.selected.size || this.marks.size || measured.edges.size || (hit && hit.kind === "edge")) {
         gl.useProgram(P.line.p);
         gl.uniformMatrix4fv(P.line.u.u_mvp, false, m.mvp);
         gl.uniform1f(P.line.u.u_opacity, 1);
         gl.uniform2f(P.line.u.u_offset, 0, 0);
+        this.setClip(P.line, clip);
         if (this.showEdges) {
           gl.uniform3fv(P.line.u.u_color, dark ? [0.05, 0.05, 0.07] : COLORS.edge);
           for (const o of visible) this.drawEdges(o, 0, o.edges);
@@ -706,20 +900,209 @@
             if (e >= 0 && e < o.edges) thick(o, e, COLORS.selected);
           }
         }
+        for (const o of visible) {
+          for (const el of this.marks.get(o.name) || []) {
+            const e = el.startsWith("Edge") ? Number(el.slice(4)) - 1 : -1;
+            if (e >= 0 && e < o.edges) thick(o, e, COLORS.marked);
+          }
+        }
+        for (const o of visible) for (const e of measured.edges.get(o.name) || []) if (e >= 0 && e < o.edges) thick(o, e, COLORS.measure);
         if (hit && hit.kind === "edge" && !this.hidden.has(hit.obj.name)) thick(hit.obj, hit.index, COLORS.hover);
       }
 
+      // the grid and the section plane's outline: see-through, behind the model where it is in front
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      if (this.gridOn && this.grid) this.drawGrid(m, dark);
+      if (clip) this.drawPlaneOutline(m);
+
       // see-through objects last, without writing depth
       if (transparent.length) {
-        gl.enable(gl.BLEND);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-        gl.depthMask(false);
         gl.useProgram(P.surface.p);
         surfaces(transparent);
-        gl.depthMask(true);
-        gl.disable(gl.BLEND);
       }
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+      this.lastMatrices = m;
+      this.drawOverlays(m);
       if (this.anim || flashing) this.render();
+    }
+
+    /** The section plane as [nx, ny, nz, d] (points with n·p > d are cut away), or null when off. */
+    clipPlane() {
+      const s = this.section;
+      if (!s.on || !this.bounds) return null;
+      return VM.clipPlane(s.normal, s.offset, s.flip);
+    }
+
+    setClip(program, clip) {
+      const gl = this.gl;
+      gl.uniform1f(program.u.u_clip_on, clip ? 1 : 0);
+      if (clip) gl.uniform4fv(program.u.u_clip, clip);
+    }
+
+    /** A square on the section plane, large enough to cover the model (for caps and the outline). */
+    planeCorners(clip, grow) {
+      const n = clip.slice(0, 3);
+      const mid = scale(add(this.bounds.min, this.bounds.max), 0.5);
+      const origin = sub(mid, scale(n, dot(n, mid) - clip[3]));
+      const [a, b] = VM.planeAxes(n);
+      let a0 = Infinity; let a1 = -Infinity; let b0 = Infinity; let b1 = -Infinity;
+      for (const x of [this.bounds.min[0], this.bounds.max[0]]) {
+        for (const y of [this.bounds.min[1], this.bounds.max[1]]) {
+          for (const z of [this.bounds.min[2], this.bounds.max[2]]) {
+            const rel = sub([x, y, z], origin);
+            a0 = Math.min(a0, dot(rel, a)); a1 = Math.max(a1, dot(rel, a));
+            b0 = Math.min(b0, dot(rel, b)); b1 = Math.max(b1, dot(rel, b));
+          }
+        }
+      }
+      const pad = Math.max(a1 - a0, b1 - b0, 1e-3) * grow;
+      a0 -= pad; a1 += pad; b0 -= pad; b1 += pad;
+      const at = (s, t) => add(origin, add(scale(a, s), scale(b, t)));
+      return [at(a0, b0), at(a1, b0), at(a1, b1), at(a0, b1)];
+    }
+
+    /** Cap the cut of every closed solid: count the cut part's surfaces in front of and behind each pixel of
+     *  the plane in the stencil buffer (odd: the plane is inside the solid there), then fill those pixels
+     *  of the plane. ``pick``: in the ID buffer, only block what lies behind the caps. */
+    drawCaps(list, m, clip, pick) {
+      const gl = this.gl;
+      if (!this.stencil && !pick) return;
+      if (pick && !this.pick.stencil) return;
+      const closed = list.filter((o) => o.closed && o.kind !== "mesh");
+      if (!closed.length) return;
+      const corners = this.planeCorners(clip, 0.1);
+      const quad = new Float32Array([...corners[0], ...corners[1], ...corners[2], ...corners[0], ...corners[2], ...corners[3]]);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamic.cap);
+      gl.bufferData(gl.ARRAY_BUFFER, quad, gl.DYNAMIC_DRAW);
+      gl.enable(gl.STENCIL_TEST);
+      for (const o of closed) {
+        gl.clear(gl.STENCIL_BUFFER_BIT);
+        // 1. parity of the cut part's surfaces along each line of sight
+        gl.colorMask(false, false, false, false);
+        gl.depthMask(false);
+        gl.disable(gl.DEPTH_TEST);
+        gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
+        const prog = pick ? this.programs.id : this.programs.surface;
+        gl.useProgram(prog.p);
+        gl.uniformMatrix4fv(prog.u.u_mvp, false, m.mvp);
+        this.setClip(prog, clip);
+        gl.bindBuffer(gl.ARRAY_BUFFER, o.gl.pos);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+        if (pick) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, o.gl.id);
+          gl.enableVertexAttribArray(2);
+          gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+        } else {
+          gl.bindBuffer(gl.ARRAY_BUFFER, o.gl.nrm);
+          gl.enableVertexAttribArray(1);
+          gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+        }
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.gl.idx);
+        gl.drawElements(gl.TRIANGLES, o.triCount * 3, o.indexType, 0);
+        gl.disableVertexAttribArray(pick ? 2 : 1);
+        // 2. the cap where the count is odd, in front of what is behind it (id 0 when picking: the cut picks nothing)
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(true);
+        gl.enable(gl.DEPTH_TEST);
+        gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+        const cap = this.programs.cap;
+        gl.useProgram(cap.p);
+        gl.uniformMatrix4fv(cap.u.u_mvp, false, m.mvp);
+        gl.uniform3fv(cap.u.u_color, pick ? [0, 0, 0] : o.color);
+        gl.uniform1f(cap.u.u_hatch, 9 * Math.min(window.devicePixelRatio || 1, 2));
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamic.cap);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+      gl.colorMask(true, true, true, true);
+      gl.disable(gl.STENCIL_TEST);
+      if (pick) gl.enableVertexAttribArray(2);
+    }
+
+    drawPlaneOutline(m) {
+      const gl = this.gl;
+      const P = this.programs.line;
+      const c = this.planeCorners(this.clipPlane(), 0.04);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamic.plane);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...c[0], ...c[1], ...c[2], ...c[3]]), gl.DYNAMIC_DRAW);
+      gl.useProgram(P.p);
+      gl.uniformMatrix4fv(P.u.u_mvp, false, m.mvp);
+      gl.uniform2f(P.u.u_offset, 0, 0);
+      gl.uniform1f(P.u.u_clip_on, 0);
+      gl.uniform3fv(P.u.u_color, COLORS.plane);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform1f(P.u.u_opacity, 0.9);
+      gl.drawArrays(gl.LINE_LOOP, 0, 4);
+      gl.disable(gl.DEPTH_TEST); // and faintly where the model hides it
+      gl.uniform1f(P.u.u_opacity, 0.25);
+      gl.drawArrays(gl.LINE_LOOP, 0, 4);
+      gl.enable(gl.DEPTH_TEST);
+    }
+
+    // -------------------------------------------------------------- grid
+    /** The grid's cells and extent for the current camera: lines every ``minor`` mm (at least GRID_PIXELS
+     *  apart on screen), darker every ``major`` mm, around the point of the XY plane in the middle of the view. */
+    updateGrid() {
+      if (!this.gridOn || !this.camera) { this.grid = null; return; }
+      const c = this.camera;
+      const h = this.canvas.clientHeight || 1;
+      const w = this.canvas.clientWidth || 1;
+      const mmPerPixel = c.height / h;
+      let { minor, major } = VM.gridSpacing(mmPerPixel, GRID_PIXELS);
+      const dir = norm(c.direction);
+      const steep = Math.max(Math.abs(dir[2]), 0.2);
+      let radius = (Math.max(w, h) * mmPerPixel * 0.75) / steep;
+      if (this.projection === "perspective") radius *= 1.6;
+      // keep the number of lines sane when the plane is seen at a low angle
+      while (radius / minor > 200) ({ minor, major } = VM.gridSpacing(minor * 1.001, 1));
+      // the middle of the view on the plane z = 0 (or the camera's centre when the view is edge on)
+      let center = [c.center[0], c.center[1], 0];
+      if (Math.abs(dir[2]) > 0.05) center = sub(c.center, scale(dir, c.center[2] / dir[2]));
+      center = [Math.round(center[0] / major) * major, Math.round(center[1] / major) * major, 0];
+      radius = Math.ceil(radius / major) * major;
+      // fade out as the plane turns edge on
+      const fade = Math.min(1, Math.max(0, (Math.abs(dir[2]) - 0.04) / 0.22));
+      this.grid = { minor, major, center, radius, fade };
+    }
+
+    drawGrid(m, dark) {
+      const gl = this.gl;
+      const g = this.grid;
+      if (!g.fade) return;
+      const pal = dark ? COLORS.dark : COLORS.light;
+      const data = [];
+      const line = (x0, y0, x1, y1, rgba) => data.push(x0, y0, 0, ...rgba, x1, y1, 0, ...rgba);
+      const n = Math.round(g.radius / g.minor);
+      for (let i = -n; i <= n; i++) {
+        const t = i * g.minor;
+        const isMajor = Math.abs(t / g.major - Math.round(t / g.major)) < 1e-6;
+        const x = g.center[0] + t;
+        const y = g.center[1] + t;
+        const colX = Math.abs(x) < g.minor * 1e-6 ? COLORS.axisY : isMajor ? pal.major : pal.minor; // x = 0 is the Y axis
+        const colY = Math.abs(y) < g.minor * 1e-6 ? COLORS.axisX : isMajor ? pal.major : pal.minor;
+        line(x, g.center[1] - g.radius, x, g.center[1] + g.radius, colX);
+        line(g.center[0] - g.radius, y, g.center[0] + g.radius, y, colY);
+      }
+      const P = this.programs.grid;
+      gl.useProgram(P.p);
+      gl.uniformMatrix4fv(P.u.u_mvp, false, m.mvp);
+      gl.uniform3fv(P.u.u_center, g.center);
+      gl.uniform1f(P.u.u_radius, g.radius);
+      gl.uniform1f(P.u.u_fade, g.fade);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamic.grid);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+      gl.drawArrays(gl.LINES, 0, data.length / 7);
+      gl.disableVertexAttribArray(1);
     }
 
     drawSurface(o, t0, t1, tint, amount) {
@@ -773,15 +1156,26 @@
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      const depth = gl.createRenderbuffer();
-      gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
       const fb = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+      // depth and stencil (the stencil caps the section's cut, so what lies behind a cap cannot be picked)
+      let depth = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_STENCIL, w, h);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, depth);
+      let stencil = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      if (!stencil) {
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, null);
+        gl.deleteRenderbuffer(depth);
+        depth = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        stencil = false;
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      this.pick = { fb, tex, depth, w, h };
+      this.pick = { fb, tex, depth, w, h, stencil };
       this.pickDirty = true;
     }
 
@@ -791,15 +1185,18 @@
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.pick.fb);
       gl.viewport(0, 0, this.pick.w, this.pick.h);
       gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | (this.pick.stencil ? gl.STENCIL_BUFFER_BIT : 0));
       gl.enable(gl.DEPTH_TEST);
       gl.depthFunc(gl.LEQUAL);
       gl.depthMask(true);
       gl.disable(gl.BLEND);
+      if (this.gridOn) this.updateGrid();
       const m = this.matrices();
+      const clip = this.clipPlane();
       const P = this.programs.id;
       gl.useProgram(P.p);
       gl.uniformMatrix4fv(P.u.u_mvp, false, m.mvp);
+      this.setClip(P, clip);
       gl.enableVertexAttribArray(0);
       gl.enableVertexAttribArray(2);
       const visible = this.objects.filter((o) => !this.hidden.has(o.name));
@@ -814,6 +1211,10 @@
         gl.drawElements(gl.TRIANGLES, o.triCount * 3, o.indexType, 0);
       }
       gl.disable(gl.POLYGON_OFFSET_FILL);
+      if (clip) {
+        this.drawCaps(visible.filter((o) => o.opacity >= 0.999), m, clip, true);
+        gl.useProgram(P.p);
+      }
       for (const o of visible) {
         if (!o.gl.eidx) continue;
         gl.bindBuffer(gl.ARRAY_BUFFER, o.gl.epos);
@@ -828,20 +1229,23 @@
       this.pickDirty = false;
     }
 
-    /** What is under a point (CSS pixels in the canvas): a pickTable entry or null. Edges near the point win. */
-    pickAt(cssX, cssY) {
+    /** The ids within ``radius`` CSS pixels of a canvas point: {center (id under the point), edge (the
+     *  nearest edge's id within PICK_RADIUS), ids: Map(id -> squared distance in device pixels), dpr}. */
+    pickWindow(cssX, cssY, radius) {
       const gl = this.gl;
-      if (!gl || this.lost || !this.objects.length || !this.camera) return 0;
+      const none = { center: 0, edge: 0, ids: new Map(), dpr: 1 };
+      if (!gl || this.lost || !this.objects.length || !this.camera) return none;
       if (this.pickDirty || this.anim) this.renderPick();
       const dpr = this.canvas.width / (this.canvas.clientWidth || 1);
       const px = Math.round(cssX * dpr);
       const py = Math.round(this.canvas.height - 1 - cssY * dpr);
-      const r = Math.max(1, Math.round(PICK_RADIUS * dpr));
+      const r = Math.max(1, Math.round(radius * dpr));
+      const rEdge = Math.max(1, Math.round(PICK_RADIUS * dpr));
       const x0 = Math.max(0, px - r);
       const y0 = Math.max(0, py - r);
       const x1 = Math.min(this.pick.w - 1, px + r);
       const y1 = Math.min(this.pick.h - 1, py + r);
-      if (x1 < x0 || y1 < y0) return 0;
+      if (x1 < x0 || y1 < y0) return none;
       const w = x1 - x0 + 1;
       const h = y1 - y0 + 1;
       const buf = new Uint8Array(w * h * 4);
@@ -851,19 +1255,66 @@
       let best = 0;
       let bestD = Infinity;
       let center = 0;
+      const ids = new Map();
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
           const i = (y * w + x) * 4;
           const id = buf[i] | (buf[i + 1] << 8) | (buf[i + 2] << 16);
           if (!id) continue;
           const d = (x0 + x - px) ** 2 + (y0 + y - py) ** 2;
+          if (d > r * r) continue;
           if (x0 + x === px && y0 + y === py) center = id;
+          if (!ids.has(id) || ids.get(id) > d) ids.set(id, d);
           const entry = this.pickTable[id];
-          if (entry && entry.kind === "edge" && d <= r * r && d < bestD) { best = id; bestD = d; }
+          if (entry && entry.kind === "edge" && d <= rEdge * rEdge && d < bestD) { best = id; bestD = d; }
         }
       }
-      return best || center;
+      return { center, edge: best, ids, dpr };
     }
+
+    /** What is under a point (CSS pixels in the canvas): a pickTable entry or null. Edges near the point win. */
+    pickAt(cssX, cssY) {
+      const win = this.pickWindow(cssX, cssY, PICK_RADIUS);
+      return win.edge || win.center;
+    }
+
+    /** Is any of an edge's polyline to be seen (not hidden behind faces or cut away)? */
+    edgeShown(o, e) {
+      const gl = this.gl;
+      if (this.pickDirty || this.anim) this.renderPick();
+      const pts = this.edgePoints(o, e);
+      const id = o.edgeBase + e;
+      const m = this.lastMatrices || this.matrices();
+      const dpr = this.canvas.width / (this.canvas.clientWidth || 1);
+      const step = Math.max(1, Math.floor(pts.length / 10));
+      const buf = new Uint8Array(9 * 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.pick.fb);
+      let seen = false;
+      for (let i = 0; i < pts.length && !seen; i += step) {
+        const s = this.project(pts[i], m);
+        if (!s) continue;
+        const x = Math.round(s[0] * dpr) - 1;
+        const y = Math.round(this.canvas.height - 1 - s[1] * dpr) - 1;
+        if (x < 0 || y < 0 || x + 2 >= this.pick.w || y + 2 >= this.pick.h) continue;
+        gl.readPixels(x, y, 3, 3, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+        for (let k = 0; k < 9; k++) if ((buf[k * 4] | (buf[k * 4 + 1] << 8) | (buf[k * 4 + 2] << 16)) === id) { seen = true; break; }
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return seen;
+    }
+
+    /** The model point under a canvas point (on a face or an edge), or null. */
+    surfacePoint(cssX, cssY) {
+      const hit = this.pickTable[this.pickAt(cssX, cssY)];
+      if (!hit) return null;
+      const m = this.matrices();
+      const ray = this.ray(cssX, cssY, m);
+      if (hit.kind === "edge") return VM.closestOnPolylineToRay(this.edgePoints(hit.obj, hit.index), ray.origin, ray.dir, m.dist * 4 + this.sceneSize());
+      if (hit.kind === "face") return this.pointOnFace(hit.obj, hit.index, cssX, cssY);
+      return this.pointOnTriangles(hit.obj, 0, hit.obj.triCount, ray);
+    }
+
+    sceneSize() { return this.bounds ? len(sub(this.bounds.max, this.bounds.min)) : 1; }
 
     // -------------------------------------------------------------- selection
     /** [{object, label, elements, points}] in the order the user picked them; ``points`` holds, per picked
@@ -905,30 +1356,36 @@
 
     /** Where the line of sight through a canvas point (CSS pixels) meets face ``f`` of ``o``, nearest the eye. */
     pointOnFace(o, f, cssX, cssY) {
-      const c = this.camera;
-      const [r, u, fwd] = basis(c);
-      const mm = c.height / (this.canvas.clientHeight || 1);
-      const origin = add(c.center, add(scale(r, (cssX - this.canvas.clientWidth / 2) * mm),
-        scale(u, -(cssY - this.canvas.clientHeight / 2) * mm)));
+      return this.pointOnTriangles(o, o.faceTris[f], o.faceTris[f + 1], this.ray(cssX, cssY));
+    }
+
+    /** Where a line of sight first meets triangles t0..t1 of ``o`` on the side the section keeps, or null. */
+    pointOnTriangles(o, t0, t1, ray) {
+      const { origin, dir } = ray;
+      const clip = this.clipPlane();
       const p = o.positions;
       const at = (v) => [p[v * 3], p[v * 3 + 1], p[v * 3 + 2]];
       let best = null;
       let bestT = Infinity;
-      for (let t = o.faceTris[f]; t < o.faceTris[f + 1]; t++) { // Moller-Trumbore, both sides
+      for (let t = t0; t < t1; t++) { // Moller-Trumbore, both sides
         const a = at(o.indices[t * 3]);
         const e1 = sub(at(o.indices[t * 3 + 1]), a);
         const e2 = sub(at(o.indices[t * 3 + 2]), a);
-        const pv = cross(fwd, e2);
+        const pv = cross(dir, e2);
         const det = dot(e1, pv);
         if (Math.abs(det) < 1e-12) continue;
         const tv = sub(origin, a);
         const bu = dot(tv, pv) / det;
         if (bu < -1e-6 || bu > 1 + 1e-6) continue;
         const qv = cross(tv, e1);
-        const bv = dot(fwd, qv) / det;
+        const bv = dot(dir, qv) / det;
         if (bv < -1e-6 || bu + bv > 1 + 1e-6) continue;
         const d = dot(e2, qv) / det;
-        if (d < bestT) { bestT = d; best = add(a, add(scale(e1, bu), scale(e2, bv))); }
+        if (d >= bestT) continue;
+        const hit = add(a, add(scale(e1, bu), scale(e2, bv)));
+        if (clip && dot(clip, hit) > clip[3] + 1e-6 * this.sceneSize()) continue; // cut away
+        bestT = d;
+        best = hit;
       }
       return best;
     }
@@ -985,6 +1442,34 @@
       this.render();
     }
 
+    /** Show faces and edges in a warning colour without selecting them, e.g. the faces of a
+     *  manufacturability issue: {object name: ["Face3", "Edge7"]} ([]: the whole object); null clears. */
+    setMarks(marks) {
+      this.marks = new Map(Object.entries(marks || {}).map(([name, els]) => [name, new Set(els)]));
+      this.render();
+    }
+
+    /** Zoom to the marked faces and edges (see setMarks), turning the view towards faces that look away. */
+    fitMarks() {
+      let direction = null;
+      if (this.camera) {
+        let n = [0, 0, 0];
+        for (const [name, els] of this.marks) {
+          for (const el of els) {
+            const f = el.startsWith("Face") ? this.faceInfo(name, el) : null;
+            if (f) n = add(n, scale(f.normal, f.area));
+          }
+        }
+        const d = this.camera.direction;
+        if (len(n) > 1e-9 && dot(norm(n), d) < 0.3) {
+          n = norm(n);
+          const side = sub(d, scale(n, dot(d, n)));
+          direction = norm(add(scale(n, 1.5), len(side) > 1e-6 ? norm(side) : [0.7, -0.7, 0]));
+        }
+      }
+      return this.fitSelection(new Map([...this.marks].map(([name, els]) => [name, { elements: els }])), direction);
+    }
+
     /** Highlight an object as if the pointer were over it (null: none). */
     hoverObject(name) {
       if (name === this.hoverName) return;
@@ -1029,6 +1514,7 @@
 
     emitSelection() {
       this.picks = this.picks.filter(([o, e]) => this.isSelected(o, e));
+      if (this.section.on) this.updateSectionPanel();
       if (this.options.onSelectionChange) this.options.onSelectionChange(this.selection());
     }
 
@@ -1040,7 +1526,7 @@
         const what = hit.kind === "face" ? `Face${hit.index + 1}` : hit.kind === "edge" ? `Edge${hit.index + 1}` : "";
         this.label.textContent = what ? `${hit.obj.label} · ${what}` : hit.obj.label;
         this.label.hidden = false;
-        this.canvas.style.cursor = "pointer";
+        this.canvas.style.cursor = this.measure.on ? "crosshair" : "pointer";
       } else {
         this.label.hidden = true;
         this.canvas.style.cursor = "";
@@ -1055,6 +1541,7 @@
       let drag = null;
       let hoverQueued = false;
       let lastHover = null;
+      let lastWheel = 0;
       const local = (e) => { const rect = c.getBoundingClientRect(); return [e.clientX - rect.left, e.clientY - rect.top]; };
 
       c.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -1067,6 +1554,7 @@
         const panning = e.button === 2 || e.button === 1 || (e.button === 0 && (e.ctrlKey || e.altKey));
         drag = { start: local(e), last: local(e), moved: 0, panning, button: e.button, time: performance.now() };
         this.setHover(0);
+        this.setMeasureHover(null);
       });
       c.addEventListener("pointermove", (e) => {
         const p = local(e);
@@ -1074,7 +1562,7 @@
           lastHover = p;
           if (!hoverQueued && e.pointerType !== "touch") {
             hoverQueued = true;
-            requestAnimationFrame(() => { hoverQueued = false; if (lastHover && !drag) this.setHover(this.pickAt(...lastHover)); });
+            requestAnimationFrame(() => { hoverQueued = false; if (lastHover && !drag) this.hoverAt(...lastHover); });
           }
           return;
         }
@@ -1108,29 +1596,639 @@
           const click = drag.moved <= 3 && drag.button === 0 && e.type === "pointerup";
           const additive = e.shiftKey || e.metaKey;
           drag = null;
-          if (click) this.selectId(this.pickAt(...local(e)), additive, local(e));
+          if (click && this.measure.on) this.measureClick(...local(e));
+          else if (click) this.selectId(this.pickAt(...local(e)), additive, local(e));
         }
       };
       c.addEventListener("pointerup", end);
       c.addEventListener("pointercancel", end);
-      c.addEventListener("pointerleave", () => { if (!drag) { lastHover = null; this.setHover(0); } });
+      c.addEventListener("pointerleave", () => { if (!drag) { lastHover = null; this.setHover(0); this.setMeasureHover(null); } });
       c.addEventListener("wheel", (e) => {
         if (!this.camera) return;
         e.preventDefault();
         const unit = e.deltaMode === 1 ? 30 : e.deltaMode === 2 ? 300 : 1;
         const factor = Math.exp(Math.max(-300, Math.min(300, e.deltaY * unit)) * 0.0015);
         this.anim = null;
+        // at the start of a scroll, zoom towards the model point under the cursor (not just the screen point)
+        const now = performance.now();
+        if (now - lastWheel > 300) this.focusAt(...local(e));
+        lastWheel = now;
         this.zoom(factor, ...local(e));
         this.pickDirty = true;
         this.render();
       }, { passive: false });
       c.addEventListener("keydown", (e) => {
         if (e.ctrlKey || e.metaKey || e.altKey) return;
-        if (e.key === "f" || e.key === "F") { this.fit(); e.preventDefault(); } else if (VIEW_KEYS[e.key]) {
+        if (e.key === "Escape" && this.measure.on) {
+          this.escapeMeasure();
+          e.preventDefault();
+        } else if (e.key === "f" || e.key === "F") { this.fit(); e.preventDefault(); } else if (VIEW_KEYS[e.key]) {
           this.setView(VIEW_KEYS[e.key]);
+          e.preventDefault();
+        } else if (e.key === "m" || e.key === "M") {
+          this.setMeasure(!this.measure.on);
+          e.preventDefault();
+        } else if (e.key === "g" || e.key === "G") {
+          this.setGrid(!this.gridOn);
+          e.preventDefault();
+        } else if (e.key === "p" || e.key === "P") {
+          this.setProjection(this.projection === "perspective" ? "orthographic" : "perspective");
           e.preventDefault();
         }
       });
+      // Esc elsewhere on the page (not in a field, menu or dialog) ends a measurement before anything else
+      window.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || !this.measure.on || e.defaultPrevented || e.target === c) return;
+        const t = e.target;
+        if (t && t.closest && t.closest("input, textarea, select, [contenteditable=true], dialog")) return;
+        if (document.querySelector("dialog[open], .menu:not([hidden]), .ribbon-pop")) return;
+        if (!this.container.offsetParent) return; // the 3D view is hidden
+        this.escapeMeasure();
+        e.preventDefault();
+      }, true);
+    }
+
+    hoverAt(x, y) {
+      if (!this.measure.on) { this.setHover(this.pickAt(x, y)); return; }
+      const snap = this.measureCandidate(x, y);
+      this.setHover(snap.id);
+      this.setMeasureHover(snap.kind ? snap : null);
+    }
+
+    // -------------------------------------------------------------- tools
+    /** The view's tools, for the page's buttons: {grid, projection, section, measure}. */
+    tools() {
+      return { grid: this.gridOn, projection: this.projection, section: this.section.on, measure: this.measure.on };
+    }
+
+    toolsChanged() {
+      if (this.options.onToolChange) this.options.onToolChange(this.tools());
+    }
+
+    setGrid(on) {
+      this.gridOn = !!on;
+      this.pickDirty = true;
+      this.toolsChanged();
+      this.render();
+    }
+
+    // -------------------------------------------------------------- overlays: cube, triad, grid label
+    drawOverlays(m) {
+      const shown = !!m;
+      this.cube.hidden = !shown;
+      this.triad.hidden = !shown;
+      this.gridLabel.hidden = !shown || !this.gridOn || !this.grid || !this.grid.fade;
+      if (!shown) {
+        this.cubeSig = "";
+        this.overlay.textContent = "";
+        this.dimLabel.hidden = true;
+        this.snapLabel.hidden = true;
+        return;
+      }
+      this.updateCube(m);
+      this.updateTriad(m);
+      if (!this.gridLabel.hidden) {
+        const g = this.grid;
+        this.gridLabel.textContent = `Grid ${VM.num(g.minor)} mm`;
+        this.gridLabel.title = `Grid on the XY plane (z = 0): lines every ${VM.num(g.minor)} mm, darker every ${VM.num(g.major)} mm`;
+      }
+      this.updateMeasureOverlay(m);
+    }
+
+    buildCube() {
+      const size = 128;
+      this.cube = svg("svg", { class: "viewer-cube", width: size, height: size, viewBox: `0 0 ${size} ${size}`, role: "group",
+        "aria-label": "View cube: click a face, edge or corner to look from there, or drag it to turn the view" });
+      this.cube.hidden = true;
+      this.container.append(this.cube);
+      this.cubeSig = "";
+      let drag = null;
+      const hot = (key) => {
+        for (const n of this.cube.querySelectorAll("[data-key]")) n.classList.toggle("hot", n.dataset.key === key);
+      };
+      this.cube.addEventListener("pointerover", (e) => {
+        const cell = e.target.closest && e.target.closest("[data-key]");
+        hot(cell ? cell.dataset.key : null);
+      });
+      this.cube.addEventListener("pointerleave", () => hot(null));
+      this.cube.addEventListener("pointerdown", (e) => {
+        if (!this.camera || e.button !== 0) return;
+        e.preventDefault();
+        this.cube.setPointerCapture(e.pointerId);
+        drag = { x: e.clientX, y: e.clientY, moved: 0, key: (e.target.closest("[data-key]") || {}).dataset };
+        drag.key = drag.key ? drag.key.key : null;
+      });
+      this.cube.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.x;
+        const dy = e.clientY - drag.y;
+        drag.moved += Math.abs(dx) + Math.abs(dy);
+        drag.x = e.clientX;
+        drag.y = e.clientY;
+        if (drag.moved > 3) {
+          this.anim = null;
+          this.orbit(dx * 1.5, dy * 1.5);
+          this.pickDirty = true;
+          this.render();
+        }
+      });
+      const end = (e) => {
+        if (!drag) return;
+        const { moved, key } = drag;
+        drag = null;
+        if (e.type === "pointerup" && moved <= 3 && key) this.viewFromCube(key);
+      };
+      this.cube.addEventListener("pointerup", end);
+      this.cube.addEventListener("pointercancel", end);
+    }
+
+    /** Look from a cube region ("0,-1,1": the top front edge); the six faces and the iso corner are the
+     *  standard views (as the buttons and the keys 0 to 6), with the model fitted as they do. */
+    viewFromCube(key) {
+      if (!this.camera) return;
+      const v = VM.regionView(key);
+      if (v.view) this.setView(v.view);
+      else this.animateTo(this.fitted(v.direction, v.up));
+    }
+
+    updateCube(m) {
+      const sig = [...m.r, ...m.u].map((x) => x.toFixed(4)).join(",");
+      if (sig === this.cubeSig) return;
+      this.cubeSig = sig;
+      const dark = this.dark && this.dark.matches;
+      const geo = VM.cubeGeometry(m.r, m.u, scale(m.f, -1), 37, 64, 64);
+      const frag = document.createDocumentFragment();
+      for (const cell of geo.cells) {
+        const light = dark ? [52 + 40 * cell.shade, 58 + 42 * cell.shade, 70 + 46 * cell.shade]
+          : [196 + 56 * cell.shade, 204 + 50 * cell.shade, 216 + 38 * cell.shade];
+        const shade = cell.kind === "face" ? 1 : 0.93;
+        const poly = svg("polygon", { points: cell.points.map((p) => p.map((x) => x.toFixed(2)).join(",")).join(" "),
+          class: `cube-cell cube-${cell.kind}`, "data-key": cell.key,
+          fill: `rgb(${light.map((x) => Math.round(Math.min(255, x * shade))).join(",")})` });
+        const title = svg("title");
+        title.textContent = VM.regionName(cell.key);
+        poly.append(title);
+        frag.append(poly);
+      }
+      for (const label of geo.labels) {
+        if (label.facing < 0.2) continue;
+        const text = svg("text", { class: "cube-label", transform: `matrix(${label.matrix.map((x) => x.toFixed(4)).join(" ")})`,
+          "text-anchor": "middle", "dominant-baseline": "central" });
+        text.textContent = label.text;
+        frag.append(text);
+      }
+      this.cube.textContent = "";
+      this.cube.append(frag);
+    }
+
+    buildTriad() {
+      this.triad = svg("svg", { class: "viewer-triad", width: 64, height: 64, viewBox: "0 0 64 64", "aria-hidden": "true" });
+      this.triad.hidden = true;
+      this.gridLabel = el("div", { class: "viewer-grid-label" });
+      this.gridLabel.hidden = true;
+      this.container.append(this.triad, this.gridLabel);
+    }
+
+    updateTriad(m) {
+      const axes = [[[1, 0, 0], "X", "x"], [[0, 1, 0], "Y", "y"], [[0, 0, 1], "Z", "z"]]
+        .sort((a, b) => dot(b[0], m.f) - dot(a[0], m.f)); // the farthest first
+      this.triad.textContent = "";
+      for (const [axis, name, cls] of axes) {
+        const x = dot(axis, m.r);
+        const y = -dot(axis, m.u);
+        this.triad.append(svg("line", { x1: 32, y1: 32, x2: (32 + x * 20).toFixed(2), y2: (32 + y * 20).toFixed(2), class: `triad-${cls}` }));
+        const t = svg("text", { x: (32 + x * 27).toFixed(2), y: (32 + y * 27).toFixed(2), class: `triad-label triad-${cls}`,
+          "text-anchor": "middle", "dominant-baseline": "central" });
+        t.textContent = name;
+        this.triad.append(t);
+      }
+    }
+
+    // -------------------------------------------------------------- section plane
+    buildSectionPanel() {
+      const ui = {};
+      ui.panel = el("div", { class: "viewer-panel section-panel", role: "group", "aria-label": "Section plane" });
+      ui.panel.hidden = true;
+      const head = el("div", { class: "vp-head" }, el("span", { class: "vp-title", text: "Section" }));
+      const close = el("button", { type: "button", class: "vp-icon", "aria-label": "Turn the section off", title: "Turn the section off", text: "✕" });
+      close.addEventListener("click", () => this.setSection(false));
+      head.append(close);
+      ui.modes = {};
+      const seg = el("div", { class: "vp-seg", role: "group", "aria-label": "Cut across" });
+      for (const [mode, text, title] of [["x", "X", "Cut across X (a plane parallel to YZ)"], ["y", "Y", "Cut across Y (a plane parallel to XZ)"],
+        ["z", "Z", "Cut across Z (a plane parallel to XY)"], ["face", "Face", "Cut along the plane of the selected flat face"]]) {
+        const b = el("button", { type: "button", class: "vp-btn", "aria-pressed": "false", title, text });
+        b.addEventListener("click", () => this.setSection({ mode }));
+        ui.modes[mode] = b;
+        seg.append(b);
+      }
+      ui.flip = el("button", { type: "button", class: "vp-btn", "aria-pressed": "false", title: "Keep the other side of the plane", text: "Flip" });
+      ui.flip.addEventListener("click", () => this.setSection({ flip: !this.section.flip }));
+      seg.append(ui.flip);
+      ui.axis = el("span", { class: "vp-axis" });
+      ui.range = el("input", { type: "range", class: "vp-range", "aria-label": "Section offset in mm" });
+      ui.number = el("input", { type: "number", class: "vp-number", "aria-label": "Section offset in mm" });
+      ui.range.addEventListener("input", () => this.setSection({ offset: this.section.base + Number(ui.range.value) }));
+      ui.number.addEventListener("change", () => {
+        const v = Number(ui.number.value);
+        if (Number.isFinite(v)) this.setSection({ offset: this.section.base + v });
+      });
+      const row = el("label", { class: "vp-row" }, ui.axis, ui.range, ui.number, el("span", { class: "vp-unit", text: "mm" }));
+      ui.panel.append(head, seg, row);
+      this.hud.append(ui.panel);
+      this.sectionUI = ui;
+    }
+
+    /** A flat face to cut along: the selected one (or the last measured one): {normal, center} or null. */
+    selectedPlanarFace() {
+      const cur = this.current();
+      if (cur && cur.element && /^Face\d+$/.test(cur.element)) {
+        const f = this.faceInfo(cur.object, cur.element);
+        if (f && f.planar) return f;
+      }
+      for (let i = this.measure.picks.length - 1; i >= 0; i--) {
+        const p = this.measure.picks[i];
+        if (p.kind === "face" && p.face && p.face.planar) return p.face;
+      }
+      return null;
+    }
+
+    /** Turn the section plane on (true or options) or off (false). Options: {mode: "x"|"y"|"z"|"face",
+     *  offset (mm along the plane's normal), flip}. A new plane cuts away the half nearer the camera. */
+    setSection(opts) {
+      const s = this.section;
+      if (!opts) {
+        s.on = false;
+      } else {
+        const o = opts === true ? {} : opts;
+        const fresh = !s.on;
+        s.on = true;
+        if (o.mode || fresh) this.sectionMode(o.mode || s.mode, fresh && !o.mode);
+        if (o.flip !== undefined) s.flip = !!o.flip;
+        if (o.offset !== undefined && Number.isFinite(Number(o.offset))) s.offset = Number(o.offset);
+      }
+      this.pickDirty = true;
+      this.updateSectionPanel();
+      this.toolsChanged();
+      this.render();
+    }
+
+    sectionMode(mode, keep) {
+      const s = this.section;
+      const face = mode === "face" ? this.selectedPlanarFace() : null;
+      if (mode === "face" && !face) mode = s.mode === "face" ? "x" : s.mode;
+      if (face) {
+        s.mode = "face";
+        s.normal = face.normal;
+        s.base = dot(face.normal, face.center);
+        s.offset = s.base; // at the face: move it into the part to see the cut
+        s.flip = false;
+        return;
+      }
+      const normal = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }[mode] || [1, 0, 0];
+      const [lo, hi] = this.bounds ? VM.planeRange(normal, this.bounds) : [0, 0];
+      // turned on again: the plane stays where it was if it still cuts the model
+      const same = keep && s.placed && s.mode === mode && s.offset > lo && s.offset < hi;
+      s.mode = mode;
+      s.normal = normal;
+      s.base = 0;
+      s.placed = true;
+      if (!same) {
+        s.offset = (lo + hi) / 2;
+        // cut away the half facing the camera, so the cut is in view
+        s.flip = this.camera ? dot(normal, this.camera.direction) < 0 : false;
+      }
+    }
+
+    updateSectionPanel() {
+      const ui = this.sectionUI;
+      const s = this.section;
+      ui.panel.hidden = !s.on;
+      if (!s.on) return;
+      for (const [mode, b] of Object.entries(ui.modes)) b.setAttribute("aria-pressed", String(s.mode === mode));
+      const canFace = !!this.selectedPlanarFace();
+      ui.modes.face.disabled = !canFace && s.mode !== "face";
+      ui.modes.face.title = canFace || s.mode === "face" ? "Cut along the plane of the selected flat face" : "Select a flat face first";
+      ui.flip.setAttribute("aria-pressed", String(s.flip));
+      ui.axis.textContent = s.mode === "face" ? "Offset" : `${s.mode.toUpperCase()} =`;
+      const [lo, hi] = this.bounds ? VM.planeRange(s.normal, this.bounds) : [s.offset - 1, s.offset + 1];
+      const pad = Math.max(hi - lo, 1e-3) * 0.02;
+      const step = 10 ** Math.floor(Math.log10(Math.max(hi - lo, 1e-3) / 400));
+      const min = Math.min(lo - pad, s.offset) - s.base;
+      const max = Math.max(hi + pad, s.offset) - s.base;
+      for (const input of [ui.range, ui.number]) {
+        input.min = String(Number(min.toFixed(6)));
+        input.max = String(Number(max.toFixed(6)));
+        input.step = String(step);
+      }
+      ui.range.value = String(s.offset - s.base);
+      if (document.activeElement !== ui.number) ui.number.value = VM.num(s.offset - s.base, Math.max(0, -Math.floor(Math.log10(step))));
+    }
+
+    // -------------------------------------------------------------- measuring
+    buildMeasurePanel() {
+      const ui = {};
+      ui.panel = el("div", { class: "viewer-panel measure-panel", role: "region", "aria-label": "Measurement" });
+      ui.panel.hidden = true;
+      const head = el("div", { class: "vp-head" }, el("span", { class: "vp-title", text: "Measure" }));
+      ui.clear = el("button", { type: "button", class: "vp-btn", title: "Start a new measurement (Esc)", text: "Clear" });
+      ui.clear.addEventListener("click", () => this.clearMeasure());
+      const close = el("button", { type: "button", class: "vp-icon", "aria-label": "Stop measuring", title: "Stop measuring (M)", text: "✕" });
+      close.addEventListener("click", () => this.setMeasure(false));
+      head.append(ui.clear, close);
+      ui.body = el("div", { class: "vp-body", "aria-live": "polite" });
+      ui.panel.append(head, ui.body);
+      this.hud.append(ui.panel);
+      this.measureUI = ui;
+      // labels in the view: the measured value, and what the pointer would snap to
+      this.dimLabel = el("div", { class: "viewer-dim" });
+      this.dimLabel.hidden = true;
+      this.snapLabel = el("div", { class: "viewer-snap" });
+      this.snapLabel.hidden = true;
+      this.container.append(this.dimLabel, this.snapLabel);
+    }
+
+    /** On-screen measuring: clicks pick vertices, edge midpoints, circle centres, edges and faces instead of
+     *  selecting. One pick: its length, radius or area; two: distance (with ΔX, ΔY, ΔZ) or angle. */
+    setMeasure(on) {
+      const ms = this.measure;
+      if (!!on === ms.on) return;
+      ms.on = !!on;
+      if (!ms.on) { this.clearMeasure(); this.setMeasureHover(null); }
+      this.canvas.classList.toggle("measuring", ms.on);
+      this.renderMeasurePanel();
+      this.toolsChanged();
+      this.render();
+    }
+
+    measuring() { return this.measure.on; }
+
+    /** Esc while measuring: clear the measurement, or stop measuring when there is none. */
+    escapeMeasure() {
+      if (this.measure.picks.length) this.clearMeasure(); else this.setMeasure(false);
+    }
+
+    clearMeasure() {
+      const ms = this.measure;
+      ms.picks = [];
+      ms.result = null;
+      ms.seq += 1;
+      ms.pending = false;
+      ms.error = "";
+      if (this.measureUI) this.renderMeasurePanel();
+      this.render();
+    }
+
+    /** The current measurement: {picks, result} (see CopilotViewMath.measure), or null. */
+    measurement() {
+      const ms = this.measure;
+      return ms.picks.length ? { picks: ms.picks.map((p) => ({ ...p })), result: ms.result, pending: ms.pending, error: ms.error } : null;
+    }
+
+    setMeasureHover(snap) {
+      const ms = this.measure;
+      const same = (a, b) => (!a && !b) || (a && b && a.kind === b.kind && a.id === b.id && a.point === b.point
+        && (a.point || (a.screen[0] === b.screen[0] && a.screen[1] === b.screen[1])));
+      if (same(ms.hover, snap)) return;
+      ms.hover = snap;
+      this.render();
+    }
+
+    edgePoints(o, e) {
+      const pts = [];
+      const p = o.edgePositions;
+      for (let i = o.edgeVerts[e]; i < o.edgeVerts[e + 1]; i++) pts.push([p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]);
+      return pts;
+    }
+
+    edgeInfo(o, e) {
+      if (o.edgeInfo[e] === undefined) o.edgeInfo[e] = VM.analyseEdge(this.edgePoints(o, e));
+      return o.edgeInfo[e];
+    }
+
+    circleEdges(o) {
+      if (!o.circles) {
+        o.circles = [];
+        for (let e = 0; e < o.edges; e++) { const info = this.edgeInfo(o, e); if (info && info.circle) o.circles.push(e); }
+      }
+      return o.circles;
+    }
+
+    /** Points of a face for rough distances (at most a few thousand). */
+    faceSamples(o, f) {
+      const pts = [];
+      const p = o.positions;
+      const from = o.faceVerts[f];
+      const to = o.faceVerts[f + 1];
+      const step = Math.max(1, Math.ceil((to - from) / 3000));
+      for (let v = from; v < to; v += step) pts.push([p[v * 3], p[v * 3 + 1], p[v * 3 + 2]]);
+      return pts;
+    }
+
+    /** What a click at a canvas point would measure: a snap point (vertex, midpoint or centre of an edge
+     *  within SNAP_RADIUS pixels) or else the edge or face under the point. {kind, id, object, ...}. */
+    measureCandidate(x, y) {
+      const win = this.pickWindow(x, y, SNAP_RADIUS);
+      const m = this.lastMatrices || this.matrices();
+      let best = null;
+      const consider = (kind, point, o, e, bias) => {
+        if (!point) return;
+        const s = this.project(point, m);
+        if (!s) return;
+        const d = Math.hypot(s[0] - x, s[1] - y);
+        if (d > SNAP_RADIUS || (best && d + bias >= best.score)) return;
+        best = { score: d + bias, kind, point, o, e, screen: s };
+      };
+      for (const id of win.ids.keys()) {
+        const hit = this.pickTable[id];
+        if (!hit || hit.kind !== "edge") continue;
+        const info = this.edgeInfo(hit.obj, hit.index);
+        if (!info) continue;
+        consider("vertex", info.start, hit.obj, hit.index, 0);
+        if (!info.closed) consider("vertex", info.end, hit.obj, hit.index, 0);
+        consider("mid", info.mid, hit.obj, hit.index, 3);
+      }
+      // circle centres are not on their edge: look at every shown circle whose centre is near
+      for (const o of this.objects) {
+        if (this.hidden.has(o.name)) continue;
+        for (const e of this.circleEdges(o)) {
+          const c = this.edgeInfo(o, e).circle.center;
+          const s = this.project(c, m);
+          if (!s) continue;
+          const d = Math.hypot(s[0] - x, s[1] - y);
+          if (d > SNAP_RADIUS || (best && d + 1 >= best.score) || !this.edgeShown(o, e)) continue;
+          consider("centre", c, o, e, 1);
+        }
+      }
+      if (best) {
+        return { kind: best.kind, id: best.o.edgeBase + best.e, object: best.o, index: best.e, point: best.point, screen: best.screen };
+      }
+      const id = win.edge || win.center;
+      const hit = this.pickTable[id];
+      if (!hit) return { kind: null, id: 0 };
+      return { kind: hit.kind === "object" ? "point" : hit.kind, id, object: hit.obj, index: hit.index, point: null, screen: [x, y] };
+    }
+
+    measureClick(x, y) {
+      const cand = this.measureCandidate(x, y);
+      if (!cand.kind) return;
+      const o = cand.object;
+      const pick = { kind: cand.kind, object: o.name, label: o.label, element: null, point: cand.point, approx: false };
+      const ray = this.ray(x, y);
+      if (cand.kind === "vertex" || cand.kind === "mid" || cand.kind === "centre") {
+        const info = this.edgeInfo(o, cand.index);
+        pick.element = `Edge${cand.index + 1}`;
+        pick.approx = cand.kind === "mid" && info.midApprox;
+      } else if (cand.kind === "edge") {
+        pick.element = `Edge${cand.index + 1}`;
+        pick.edge = this.edgeInfo(o, cand.index);
+        pick.samples = this.edgePoints(o, cand.index);
+        pick.point = VM.closestOnPolylineToRay(pick.samples, ray.origin, ray.dir, this.matrices().dist * 4 + this.sceneSize());
+        pick.approx = true;
+      } else if (cand.kind === "face") {
+        pick.element = `Face${cand.index + 1}`;
+        pick.face = this.faceInfo(o.name, pick.element);
+        pick.point = this.pointOnFace(o, cand.index, x, y) || (pick.face && pick.face.center);
+        pick.samples = this.faceSamples(o, cand.index);
+        pick.approx = true;
+      } else {
+        pick.point = this.pointOnTriangles(o, 0, o.triCount, ray);
+        pick.approx = true;
+      }
+      if (!pick.point) return;
+      const ms = this.measure;
+      if (ms.picks.length >= 2) ms.picks = [];
+      ms.picks.push(pick);
+      this.updateMeasure();
+    }
+
+    updateMeasure() {
+      const ms = this.measure;
+      ms.seq += 1;
+      ms.error = "";
+      ms.pending = false;
+      ms.result = ms.picks.length ? VM.measure(ms.picks) : null;
+      const query = ms.result && ms.result.query;
+      if (query && this.options.measure) {
+        const seq = ms.seq;
+        ms.pending = true;
+        Promise.resolve().then(() => this.options.measure(query)).then((exact) => {
+          if (seq !== ms.seq) return;
+          ms.pending = false;
+          ms.result = VM.withExact(ms.result, exact);
+          this.renderMeasurePanel();
+          this.render();
+        }, (err) => {
+          if (seq !== ms.seq) return;
+          ms.pending = false;
+          ms.error = (err && err.message) || String(err);
+          this.renderMeasurePanel();
+        });
+      }
+      this.renderMeasurePanel();
+      this.render();
+    }
+
+    /** Faces and edges being measured, to highlight: {faces: Map(name -> [index]), edges: Map(name -> [index])}. */
+    measuredElements() {
+      const faces = new Map();
+      const edges = new Map();
+      if (!this.measure.on) return { faces, edges };
+      for (const p of this.measure.picks) {
+        const target = p.kind === "face" ? faces : p.kind === "edge" ? edges : null;
+        if (!target || !p.element) continue;
+        if (!target.has(p.object)) target.set(p.object, []);
+        target.get(p.object).push(Number(p.element.replace(/^\D+/, "")) - 1);
+      }
+      return { faces, edges };
+    }
+
+    renderMeasurePanel() {
+      const ui = this.measureUI;
+      const ms = this.measure;
+      ui.panel.hidden = !ms.on;
+      if (!ms.on) return;
+      ui.clear.disabled = !ms.picks.length;
+      ui.body.textContent = "";
+      const r = ms.result;
+      if (!r) {
+        ui.body.append(el("p", { class: "vp-hint", text: "Click a vertex, an edge or a face. A second pick gives the distance "
+          + "or the angle between them. Points snap to vertices, midpoints and circle centres. Esc clears." }));
+        return;
+      }
+      ui.body.append(el("div", { class: "vp-what", text: r.title, title: r.title }));
+      const table = el("table", { class: "vp-table" });
+      for (const row of r.rows) {
+        table.append(el("tr", {}, el("th", { scope: "row", text: row.label }),
+          el("td", { text: formatValue(row), class: row.approx ? "approx" : row.exact ? "exact" : "" })));
+      }
+      ui.body.append(table);
+      const notes = [];
+      if (r.source === "exact") notes.push("Exact values from FreeCAD.");
+      else if (r.rows.some((x) => x.approx)) notes.push("≈ approximate: measured on the 3D view's triangles.");
+      else notes.push("From the model's vertex positions.");
+      if (ms.pending) notes.push("Asking FreeCAD for exact values…");
+      if (ms.error) notes.push(`FreeCAD did not measure this: ${ms.error}`);
+      if (ms.picks.length === 1 && !r.query) notes.push("Click a second point to measure the distance.");
+      ui.body.append(el("p", { class: `vp-source ${r.source}`, text: notes.join(" ") }));
+    }
+
+    updateMeasureOverlay(m) {
+      const ms = this.measure;
+      const g = this.overlay;
+      g.textContent = "";
+      this.dimLabel.hidden = true;
+      this.snapLabel.hidden = true;
+      if (!ms.on) return;
+      const place = (node, s) => { node.style.left = `${s[0]}px`; node.style.top = `${s[1]}px`; };
+      for (const p of ms.picks) {
+        if (p.kind === "edge" || p.kind === "face") continue;
+        const s = this.project(p.point, m);
+        if (s) g.append(svg("circle", { cx: s[0].toFixed(1), cy: s[1].toFixed(1), r: 4, class: "mo-pick" }));
+      }
+      const r = ms.result;
+      if (r) {
+        let at = null;
+        if (r.dim) {
+          const a = this.project(r.dim.from, m);
+          const b = this.project(r.dim.to, m);
+          if (a && b) {
+            g.append(svg("line", { x1: a[0].toFixed(1), y1: a[1].toFixed(1), x2: b[0].toFixed(1), y2: b[1].toFixed(1), class: "mo-dim-halo" }));
+            g.append(svg("line", { x1: a[0].toFixed(1), y1: a[1].toFixed(1), x2: b[0].toFixed(1), y2: b[1].toFixed(1), class: "mo-dim" }));
+            for (const s of [a, b]) g.append(svg("circle", { cx: s[0].toFixed(1), cy: s[1].toFixed(1), r: 3, class: "mo-end" }));
+            at = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+          }
+        } else if (r.anchor) {
+          at = this.project(r.anchor, m);
+        }
+        if (at && r.text) {
+          this.dimLabel.textContent = r.text;
+          this.dimLabel.classList.toggle("exact", r.source === "exact");
+          place(this.dimLabel, at);
+          this.dimLabel.hidden = false;
+        }
+      }
+      const h = ms.hover;
+      if (h && h.kind) {
+        const s = h.point ? this.project(h.point, m) : h.screen;
+        if (s) {
+          const x = s[0];
+          const y = s[1];
+          if (h.kind === "vertex") g.append(svg("rect", { x: x - 5, y: y - 5, width: 10, height: 10, class: "mo-snap" }));
+          else if (h.kind === "mid") g.append(svg("polygon", { points: `${x},${y - 6} ${x + 6},${y + 5} ${x - 6},${y + 5}`, class: "mo-snap" }));
+          else if (h.kind === "centre") {
+            g.append(svg("circle", { cx: x, cy: y, r: 6, class: "mo-snap" }));
+            g.append(svg("path", { d: `M${x - 9} ${y}H${x + 9}M${x} ${y - 9}V${y + 9}`, class: "mo-snap-cross" }));
+          } else g.append(svg("circle", { cx: x, cy: y, r: 3, class: "mo-snap" }));
+          const names = { vertex: "Vertex", mid: "Midpoint", centre: "Centre" };
+          if (names[h.kind]) {
+            this.snapLabel.textContent = names[h.kind];
+            this.snapLabel.classList.toggle("left", x > this.canvas.clientWidth - 90);
+            place(this.snapLabel, [x, y]);
+            this.snapLabel.hidden = false;
+          }
+        }
+      }
     }
   }
 
@@ -1164,6 +2262,31 @@
       n[i] /= l; n[i + 1] /= l; n[i + 2] /= l;
     }
     return n;
+  }
+
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "text") node.textContent = v;
+      else if (v !== null && v !== undefined && v !== false) node.setAttribute(k, v === true ? "" : String(v));
+    }
+    node.append(...children);
+    return node;
+  }
+
+  function svg(tag, attrs = {}) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  }
+
+  /** A measured value for the panel: "≈ 42.426 mm", "90°", "(0, 0, 1)". */
+  function formatValue(row) {
+    const prefix = row.approx ? "≈ " : "";
+    if (Array.isArray(row.value)) return `(${row.value.map((x) => VM.num(x, 4)).join(", ")})`;
+    if (row.unit === "°") return `${prefix}${VM.num(row.value, 2)}°`;
+    if (row.unit === "mm²") return `${prefix}${VM.num(row.value, 2)} mm²`;
+    return `${prefix}${VM.num(row.value)}${row.unit ? ` ${row.unit}` : ""}`;
   }
 
   Viewer.VIEWS = Object.keys(VIEWS);

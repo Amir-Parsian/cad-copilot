@@ -113,3 +113,65 @@ jobs:
           name: gui-smoke-${{ matrix.label }}
           path: smoke/
           if-no-files-found: ignore
+
+  package:
+    name: Package and installers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build twine pytest
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
+      - name: The wheel holds everything the app needs
+        env:
+          CAD_COPILOT_WHEEL: dist/*.whl
+        run: python -m pytest -q tests/test_packaging.py
+      - name: shellcheck install.sh
+        if: runner.os == 'Linux'
+        run: shellcheck -s sh install.sh
+      - name: install.sh with each way of installing (no FreeCAD on the runner)
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          wheel=$(ls "$PWD"/dist/*.whl)
+          for method in pipx venv files; do
+            home="$RUNNER_TEMP/home-$method"
+            mkdir -p "$home"
+            HOME="$home" CAD_COPILOT_SPEC="$wheel" CAD_COPILOT_METHOD="$method" CAD_COPILOT_INSTALL_FREECAD=no sh install.sh </dev/null
+            launcher="$home/.local/bin/cad-copilot"
+            [ "$method" = pipx ] && launcher="${PIPX_BIN_DIR:-$home/.local/bin}/cad-copilot"  # runners set PIPX_BIN_DIR
+            HOME="$home" "$launcher" --version
+            test "$(HOME="$home" "$launcher" tools | wc -l)" -gt 10
+            # again: an upgrade in place, and PATH is not added twice
+            HOME="$home" CAD_COPILOT_SPEC="$wheel" CAD_COPILOT_METHOD="$method" CAD_COPILOT_INSTALL_FREECAD=no sh install.sh </dev/null >/dev/null
+            [ "$method" = pipx ] || test "$(grep -c 'CAD Copilot installer' "$home/.profile")" = 1
+          done
+      - name: install.ps1 with each way of installing (no FreeCAD on the runner)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wheel = (Get-Item dist\*.whl).FullName
+          foreach ($method in 'pipx', 'venv', 'files') {
+            $env:CAD_COPILOT_SPEC = $wheel
+            $env:CAD_COPILOT_METHOD = $method
+            $env:CAD_COPILOT_INSTALL_FREECAD = 'no'
+            $env:CAD_COPILOT_HOME = "$env:RUNNER_TEMP\app-$method"
+            $env:CAD_COPILOT_BIN_DIR = "$env:RUNNER_TEMP\bin-$method"
+            Get-Content -Raw install.ps1 | Invoke-Expression
+            $pipxBin = if ($env:PIPX_BIN_DIR) { $env:PIPX_BIN_DIR } else { "$env:USERPROFILE\.local\bin" }
+            $launcher = if ($method -eq 'pipx') { "$pipxBin\cad-copilot.exe" } else { "$env:CAD_COPILOT_BIN_DIR\cad-copilot.cmd" }
+            $version = & $launcher --version
+            if ($LASTEXITCODE -ne 0 -or $version -notmatch 'cad-copilot \d') { throw "$method gave: $version" }
+            Write-Host "$method -> $launcher -> $version"
+          }

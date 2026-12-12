@@ -7,8 +7,10 @@ Options (``ProviderConfig.options``):
 ``thinking``          "" (model default) or "adaptive".
 ``thinking_display``  "summarized" to stream a readable summary of the model's
                       reasoning into the chat, "omitted" (API default) to hide it.
-``prompt_caching``    True (default) - automatic prompt caching of the growing
-                      conversation via top-level ``cache_control``.
+``prompt_caching``    True (default) - prompt caching: an explicit breakpoint after
+                      the tools and system prompt (shared by every request), plus
+                      automatic caching of the growing conversation via top-level
+                      ``cache_control``.
 ``fallbacks``         "default" (default) - on models that support it, let the
                       API re-run a request declined by a safety classifier on a
                       fallback model (beta ``server-side-fallback-2026-07-01``).
@@ -33,6 +35,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
+from .attachments import omitted_note
 from .base import Provider, ProviderError, StreamCallback
 from .http import CancelToken, HTTPStatusError
 from .types import (
@@ -43,6 +46,7 @@ from .types import (
     STOP_TOOL_USE,
     ChatRequest,
     ChatResponse,
+    DocumentBlock,
     ImageBlock,
     Message,
     StreamEvent,
@@ -107,8 +111,13 @@ class AnthropicProvider(Provider):
             "max_tokens": request.max_tokens or self.config.max_tokens,
             "messages": self.convert_messages(request.messages),
         }
+        caching = opts.get("prompt_caching", True)
         if request.system:
             body["system"] = [{"type": "text", "text": request.system}]
+            if caching:
+                # A breakpoint after the tools and the system prompt, the part every request shares:
+                # it stays readable whatever happens later in the conversation (compaction, a new chat).
+                body["system"][0]["cache_control"] = {"type": "ephemeral"}
         if request.tools:
             eager = stream and opts.get("eager_input_streaming", True)
             tools = []
@@ -118,7 +127,7 @@ class AnthropicProvider(Provider):
                     tool["eager_input_streaming"] = True
                 tools.append(tool)
             body["tools"] = tools
-        if opts.get("prompt_caching", True):
+        if caching:  # automatic breakpoint at the end: caches the growing conversation
             body["cache_control"] = {"type": "ephemeral"}
         thinking = opts.get("thinking") or ""
         display = opts.get("thinking_display") or ""
@@ -157,12 +166,21 @@ class AnthropicProvider(Provider):
             blocks.append({"type": "text", "text": "(no output)"})
         return blocks
 
-    @staticmethod
-    def _media_block(b: Any) -> Optional[Dict[str, Any]]:
+    def _media_block(self, b: Any) -> Optional[Dict[str, Any]]:
         if isinstance(b, TextBlock):
             return {"type": "text", "text": b.text} if b.text else None
         if isinstance(b, ImageBlock):
+            if not self.supports_images:
+                return {"type": "text", "text": omitted_note(b)}
             return {"type": "image", "source": {"type": "base64", "media_type": b.media_type, "data": b.data}}
+        if isinstance(b, DocumentBlock):
+            if not self.supports_documents:
+                return {"type": "text", "text": omitted_note(b)}
+            block: Dict[str, Any] = {"type": "document",
+                                     "source": {"type": "base64", "media_type": b.media_type, "data": b.data}}
+            if b.name:
+                block["title"] = b.name
+            return block
         return None
 
     def _user_blocks(self, msg: Message) -> List[Dict[str, Any]]:

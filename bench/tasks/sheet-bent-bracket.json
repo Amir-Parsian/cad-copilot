@@ -1,0 +1,22 @@
+{
+  "id": "sheet-bent-bracket",
+  "category": "sheet-metal",
+  "tier": "advanced",
+  "difficulty": 2,
+  "start": null,
+  "turns": [
+    "Model a bent sheet-metal angle bracket from 2 mm sheet, 50 mm wide (y = 0 to 50). Outside, it measures 40 mm along X and 30 mm along Z, with the outside of the bend at the origin edge: one flange lies on the XY plane (z = 0 to 2) and runs to x = 40, the other stands on the YZ plane (x = 0 to 2) and rises to z = 30. The 90° bend has a 3 mm inside radius. Punch two 5 mm holes through the horizontal flange at (25, 15) and (25, 35), and one 6 mm hole through the vertical flange at y = 25, z = 20."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 1},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, 0], "max": [40, 50, 30]},
+    {"type": "volume", "value": 6493.23},
+    {"type": "cyl_faces", "label": "inside bend radius 3 mm", "radius": 3, "count": 1, "hole": true, "axis": "y"},
+    {"type": "cyl_faces", "label": "outside bend radius 5 mm", "radius": 5, "count": 1, "hole": false, "axis": "y"},
+    {"type": "cyl_faces", "label": "two 5 mm holes", "radius": 2.5, "count": 2, "through": true, "axis": "z"},
+    {"type": "cyl_faces", "label": "6 mm hole in the upright", "radius": 3, "count": 1, "through": true, "axis": "x"},
+    {"type": "python", "label": "holes at (25, 15) and (25, 35)", "function": "hole_positions", "args": {"radius": 2.5, "positions": [[25, 15], [25, 35]]}},
+    {"type": "python", "label": "2 mm wall of the upright", "function": "section_faces", "args": {"z": 25, "count": 1, "area": 100}}
+  ]
+}

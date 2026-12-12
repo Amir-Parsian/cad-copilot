@@ -11,19 +11,32 @@ Options (``ProviderConfig.options``):
 ``stream_usage``      send ``stream_options.include_usage`` (default True).
 ``reasoning_effort``  forwarded as ``reasoning_effort`` when set.
 ``auth``              "bearer" (default), "api-key" (Azure) or "none".
-``vision``            whether the model accepts images (default True).
+``vision``            whether the model accepts images (default: by model name,
+                      see ``attachments.capabilities``).
+``pdf``               whether the model reads PDF documents the user attaches,
+                      sent as ``file`` content parts (default: True on OpenAI
+                      and OpenRouter, False on other servers).
 ``tool_images``       how to return images produced by tools. Chat Completions
                       tool messages only carry text, so by default
                       ("user_message") images are sent in a follow-up user
                       message. "drop" omits them.
 ``extra_body``        dict merged into the request body.
+``prompt_cache_key``  OpenAI's prompt caching is automatic for prompts over 1024
+                      tokens; a ``prompt_cache_key`` helps requests that share a
+                      prefix reach the same cache. "auto" (default) sends a key
+                      derived from the system prompt and tool names to
+                      api.openai.com only (other servers may reject unknown
+                      fields); a string sends that key; False or "" sends none.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
+from .attachments import omitted_note
 from .base import Provider, ProviderError, StreamCallback
 from .http import CancelToken, HTTPStatusError
 from .types import (
@@ -34,6 +47,7 @@ from .types import (
     STOP_TOOL_USE,
     ChatRequest,
     ChatResponse,
+    DocumentBlock,
     ImageBlock,
     Message,
     StreamEvent,
@@ -90,6 +104,9 @@ class OpenAICompatProvider(Provider):
             ]
         if opts.get("reasoning_effort"):
             body["reasoning_effort"] = opts["reasoning_effort"]
+        key = self._cache_key(request)
+        if key:
+            body["prompt_cache_key"] = key
         if stream:
             body["stream"] = True
             if opts.get("stream_usage", True):
@@ -99,9 +116,26 @@ class OpenAICompatProvider(Provider):
             body.update(extra)
         return body
 
+    def _cache_key(self, request: ChatRequest) -> str:
+        """The ``prompt_cache_key`` to send ("" for none): stable for one system prompt and tool set."""
+        opt = self.config.options.get("prompt_cache_key", "auto")
+        if opt is False or opt is None or opt == "":
+            return ""
+        if opt != "auto":
+            return str(opt)[:64]
+        try:
+            host = (urlparse(self.config.base_url or "").hostname or "").lower()
+        except ValueError:
+            host = ""
+        if host != "api.openai.com":
+            return ""
+        seed = request.system + "\n" + ",".join(t.name for t in request.tools)
+        return "cad-copilot-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+
     def convert_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         vision = self.supports_images
+        documents = self.supports_documents
         tool_images = self.config.options.get("tool_images", "user_message")
         for msg in messages:
             if msg.role == "assistant":
@@ -139,8 +173,10 @@ class OpenAICompatProvider(Provider):
                 elif isinstance(b, TextBlock):
                     if b.text:
                         parts.append({"type": "text", "text": b.text})
-                elif isinstance(b, ImageBlock) and vision:
-                    parts.append(_image_part(b))
+                elif isinstance(b, ImageBlock):
+                    parts.append(_image_part(b) if vision else {"type": "text", "text": omitted_note(b)})
+                elif isinstance(b, DocumentBlock):
+                    parts.append(_file_part(b) if documents else {"type": "text", "text": omitted_note(b)})
             if pending_images and vision and tool_images == "user_message":
                 img_parts: List[Dict[str, Any]] = [{"type": "text", "text": "Images returned by the tool calls above:"}]
                 img_parts.extend(_image_part(i) for i in pending_images)
@@ -336,3 +372,8 @@ class OpenAICompatProvider(Provider):
 
 def _image_part(b: ImageBlock) -> Dict[str, Any]:
     return {"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (b.media_type, b.data)}}
+
+
+def _file_part(b: DocumentBlock) -> Dict[str, Any]:
+    return {"type": "file", "file": {"filename": b.name or "document.pdf",
+                                     "file_data": "data:%s;base64,%s" % (b.media_type, b.data)}}

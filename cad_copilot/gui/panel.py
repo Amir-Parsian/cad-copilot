@@ -45,17 +45,37 @@ class Transcript(QtWidgets.QTextBrowser):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.images: Dict[str, Any] = {}
+        self.full_images: Dict[str, Any] = {}  # the same images unscaled, for "click to enlarge"
         self.setOpenLinks(False)
         # break long paths or names that have no spaces instead of scrolling sideways
         self.setWordWrapMode(QtGui.QTextOption.WrapAtWordBoundaryOrAnywhere)
 
     def add_image(self, b64: str) -> str:
-        key = "img://%d" % len(self.images)
+        # Not "img://N": Qt reads N as a host and asks for "img://0.0.0.0", so the image never showed.
+        # The key is compared as Qt hands it back to loadResource.
+        key = QtCore.QUrl("copilot-image:%d" % len(self.images)).toString()
         img = QtGui.QImage.fromData(QtCore.QByteArray(base64.b64decode(b64)))
+        self.full_images[key] = img
         if not img.isNull() and img.width() > 320:
             img = img.scaledToWidth(320, QtCore.Qt.SmoothTransformation)
         self.images[key] = img
         return key
+
+    def show_image(self, key: str) -> None:
+        """The image at its own size in a dialog (scrolls when it is larger than the screen)."""
+        img = self.full_images.get(key)
+        if img is None or img.isNull():
+            return
+        dlg = QtWidgets.QDialog(self)
+        dlg.setWindowTitle("CAD Copilot screenshot")
+        lay = QtWidgets.QVBoxLayout(dlg)
+        label = QtWidgets.QLabel()
+        label.setPixmap(QtGui.QPixmap.fromImage(img))
+        area = QtWidgets.QScrollArea()
+        area.setWidget(label)
+        lay.addWidget(area)
+        dlg.resize(min(img.width() + 40, 1400), min(img.height() + 40, 1000))
+        exec_dialog(dlg)
 
     def loadResource(self, rtype, url):  # noqa: N802 - Qt override
         key = url.toString()
@@ -66,12 +86,35 @@ class Transcript(QtWidgets.QTextBrowser):
 
 class InputBox(QtWidgets.QPlainTextEdit):
     submitted = QtCore.Signal()
+    # pasted or dropped images and files become attachments of the next message
+    image_pasted = QtCore.Signal(object)  # QImage
+    files_dropped = QtCore.Signal(list)  # local paths of images and PDFs
 
     def keyPressEvent(self, event):  # noqa: N802 - Qt override
         if event.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter) and not (event.modifiers() & QtCore.Qt.ShiftModifier):
             self.submitted.emit()
             return
         super().keyPressEvent(event)
+
+    @staticmethod
+    def _attachable(source) -> List[str]:
+        if not source.hasUrls():
+            return []
+        paths = [u.toLocalFile() for u in source.urls() if u.isLocalFile()]
+        exts = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".pdf")
+        return paths if paths and all(p.lower().endswith(exts) for p in paths) else []
+
+    def canInsertFromMimeData(self, source):  # noqa: N802 - Qt override
+        return source.hasImage() or bool(self._attachable(source)) or super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):  # noqa: N802 - Qt override
+        paths = self._attachable(source)
+        if paths:
+            self.files_dropped.emit(paths)
+        elif source.hasImage() and not source.text().strip():
+            self.image_pasted.emit(source.imageData())
+        else:
+            super().insertFromMimeData(source)
 
 
 class ApprovalDialog(QtWidgets.QDialog):
@@ -122,7 +165,15 @@ class CopilotPanel(QtWidgets.QWidget):
         self.entries: List[Dict[str, Any]] = []
         self.session_auto_approve = False
         self._render_pending = False
+        self.attachments: List[Any] = []  # ImageBlock / DocumentBlock for the next message
         self._build_ui()
+        self.workspace = None  # projects, the command ribbon, properties and search (workspace.py)
+        try:
+            from .workspace import Workspace
+
+            self.workspace = Workspace(self)
+        except Exception as exc:  # the chat works without them
+            self._add_entry("error", text="Projects, the ribbon and search are not available: %s" % exc)
         self._reload_profiles()
         self._render()
 
@@ -150,7 +201,9 @@ class CopilotPanel(QtWidgets.QWidget):
         menu.addAction("Settings...", self.open_settings)
         menu.addAction("MCP server...", self.open_mcp)
         menu.addAction("Undo last AI turn", self.undo_turn)
+        menu.addAction("Redo AI turn", self.redo_turn)
         menu.addAction("Compact conversation", self.compact_conversation)
+        menu.addAction("Usage and cost...", self.show_usage)
         menu.addSeparator()
         menu.addAction("Export transcript (Markdown)...", lambda: self.export("md"))
         menu.addAction("Save conversation (JSON)...", lambda: self.export("json"))
@@ -171,16 +224,33 @@ class CopilotPanel(QtWidgets.QWidget):
         self.input.setPlaceholderText("Describe what to model or change...  (Enter to send, Shift+Enter for a new line)")
         self.input.setFixedHeight(80)
         self.input.submitted.connect(self.send)
+        self.input.image_pasted.connect(self._attach_image)
+        self.input.files_dropped.connect(self._attach_paths)
+        self.attach_bar = QtWidgets.QWidget()
+        self.attach_layout = QtWidgets.QHBoxLayout(self.attach_bar)
+        self.attach_layout.setContentsMargins(0, 0, 0, 0)
+        self.attach_bar.hide()
+        lay.addWidget(self.attach_bar)
         lay.addWidget(self.input)
 
         row = QtWidgets.QHBoxLayout()
+        self.attach_btn = QtWidgets.QToolButton()
+        self.attach_btn.setText("Image...")
+        self.attach_btn.setToolTip("Attach photos, sketches or PDF drawings to your message.\n"
+                                   "You can also paste an image or drop files on the message box.")
+        self.attach_btn.clicked.connect(self.attach_files)
+        row.addWidget(self.attach_btn)
         self.attach_view = QtWidgets.QCheckBox("Attach view")
         self.attach_view.setToolTip("Send a screenshot of the 3D view with your message (vision models)")
         row.addWidget(self.attach_view)
         self.undo_btn = QtWidgets.QPushButton("Undo turn")
-        self.undo_btn.setToolTip("Undo every change the copilot made in its last turn")
+        self.undo_btn.setToolTip("Undo every change the copilot made in its last turn (again: the turn before)")
         self.undo_btn.clicked.connect(self.undo_turn)
         row.addWidget(self.undo_btn)
+        self.redo_btn = QtWidgets.QPushButton("Redo turn")
+        self.redo_btn.setToolTip("Redo the turn undone last")
+        self.redo_btn.clicked.connect(self.redo_turn)
+        row.addWidget(self.redo_btn)
         row.addStretch(1)
         self.stop_btn = QtWidgets.QPushButton("Stop")
         self.stop_btn.clicked.connect(self.stop)
@@ -221,7 +291,9 @@ class CopilotPanel(QtWidgets.QWidget):
         dlg = SettingsDialog(self.settings, self)
         if exec_dialog(dlg):
             self.settings = dlg.result_settings()
-            save_settings(self.settings)
+            notes = getattr(save_settings(self.settings), "key_notes", None)
+            if notes:
+                QtWidgets.QMessageBox.warning(self, "API keys", "\n".join(notes))
             self._reload_profiles()
             if self.agent is not None:
                 from ..copilot import apply_settings
@@ -241,14 +313,38 @@ class CopilotPanel(QtWidgets.QWidget):
         if profile is None:
             self._add_entry("error", text="No provider profile configured. Open Settings to add one.")
             return False
-        if profile.needs_key and not profile.has_key:
+        if profile.needs_key and not profile.has_key and not profile.env_key_pending:
             self._add_entry("error", text="Profile '%s' has no API key. Open Settings (☰ menu) to add one%s." % (
                 profile.name, " or set %s" % profile.api_key_env if profile.api_key_env else ""))
             return False
+        from ..agent.usage import UsageLedger
+        from ..config import usage_path
         from ..copilot import create_agent
 
-        self.agent = create_agent(self.settings, profile, gui=True, executor=self.executor, approver=self._approve)
+        self.agent = create_agent(self.settings, profile, gui=True, executor=self.executor, approver=self._approve,
+                                  ledger=UsageLedger(usage_path("freecad")))
+        if getattr(self, "workspace", None) is not None:
+            self.workspace.agent_created(self.agent)  # a project's conversation continues in it
         return True
+
+    def show_usage(self) -> None:
+        """Tokens and estimated cost (last request, conversation, today, all time), prices and budgets."""
+        if not self._ensure_agent():
+            return
+        from ..agent.usage import usage_report
+
+        QtWidgets.QMessageBox.information(self, "Usage and cost", usage_report(self.agent.meter) + "\n\n"
+                                          "Costs are estimates from the reported tokens and published prices. "
+                                          "Set budgets in the settings (Behaviour); see docs/cost.md.")
+
+    def _continue_over_budget(self, stop: Dict[str, Any]) -> None:
+        """A day or project budget stopped the turn: offer to run one more request past it."""
+        answer = QtWidgets.QMessageBox.question(
+            self, "Budget reached", "%s\n\nContinue anyway with one more request?" % stop.get("message", ""))
+        if answer == QtWidgets.QMessageBox.Yes and self.agent is not None and not self.busy:
+            self.agent.meter.allow_over_budget_once()
+            self.input.setPlainText("continue")
+            self.send()
 
     def _approve(self, tool: str, args: Dict[str, Any]) -> bool:
         if self.session_auto_approve:
@@ -267,13 +363,34 @@ class CopilotPanel(QtWidgets.QWidget):
     def busy(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
 
+    def _allowed(self) -> bool:
+        """Ask before the first request to a remote model service (and check its key after that: a key in
+        the environment is only read once the service is allowed)."""
+        from .consent_dialog import declined_text, ensure_consent
+
+        profile = self.settings.active()
+        if not ensure_consent(self, profile):
+            self._add_entry("error", text=declined_text(profile))
+            return False
+        if profile is not None and profile.needs_key and not profile.has_key:
+            self._add_entry("error", text="Profile '%s' has no API key. Open Settings (☰ menu) to add one%s." % (
+                profile.name, " or set %s" % profile.api_key_env if profile.api_key_env else ""))
+            return False
+        return True
+
     def send(self) -> None:
         text = self.input.toPlainText().strip()
-        if not text or self.busy:
+        if (not text and not self.attachments) or self.busy:
             return
-        if not self._ensure_agent():
+        if not self._ensure_agent() or not self._allowed():
             return
-        images: List[ImageBlock] = []
+        from ..llm.attachments import provider_reason
+
+        problem = provider_reason(self.agent.provider, self.attachments)
+        if problem:  # keep the attachments: the user can switch the profile and send again
+            self._add_entry("error", text=problem)
+            return
+        images: List[Any] = list(self.attachments)
         if self.attach_view.isChecked():
             try:
                 from ..tools.view_tools import capture
@@ -283,8 +400,9 @@ class CopilotPanel(QtWidgets.QWidget):
                 self._add_entry("info", text="Could not capture the view: %s" % exc)
         self.input.clear()
         entry = self._add_entry("user", text=text)
-        if images:
-            entry["image"] = self.view.add_image(images[0].data)
+        self._show_attachments(entry, images)
+        self.attachments = []
+        self._render_attachments()
         self.cancel = CancelToken()
         self._set_busy(True)
         agent, cancel = self.agent, self.cancel
@@ -298,6 +416,74 @@ class CopilotPanel(QtWidgets.QWidget):
 
         self.worker = threading.Thread(target=work, name="cad-copilot-agent", daemon=True)
         self.worker.start()
+
+    # -- attachments ---------------------------------------------------
+    def attach_files(self) -> None:
+        from .attach import FILE_FILTER
+
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Attach images or PDF drawings", "", FILE_FILTER)
+        self._attach_paths(paths)
+
+    def _attach_paths(self, paths: List[str]) -> None:
+        from ..llm.attachments import AttachmentError
+        from .attach import block_from_file
+
+        for path in paths:
+            try:
+                self._add_attachment(block_from_file(path))
+            except (AttachmentError, OSError) as exc:
+                self._add_entry("error", text=str(exc))
+
+    def _attach_image(self, image: Any) -> None:
+        from ..llm.attachments import AttachmentError
+        from .attach import block_from_image
+
+        try:
+            self._add_attachment(block_from_image(image, "pasted-image.png"))
+        except AttachmentError as exc:
+            self._add_entry("error", text=str(exc))
+
+    def _add_attachment(self, block: Any) -> None:
+        from ..llm.attachments import MAX_ATTACHMENTS
+
+        if len(self.attachments) >= MAX_ATTACHMENTS:
+            self._add_entry("error", text="A message can carry at most %d attachments." % MAX_ATTACHMENTS)
+            return
+        self.attachments.append(block)
+        self._render_attachments()
+
+    def _render_attachments(self) -> None:
+        from ..llm.attachments import describe
+
+        while self.attach_layout.count():
+            widget = self.attach_layout.takeAt(0).widget()
+            if widget is not None:
+                widget.hide()
+                widget.deleteLater()
+        for i, block in enumerate(self.attachments):
+            chip = QtWidgets.QToolButton()
+            chip.setText("%s  \u2715" % describe(block))
+            chip.setToolTip("Remove this attachment")
+            if isinstance(block, ImageBlock):
+                img = QtGui.QImage.fromData(QtCore.QByteArray(base64.b64decode(block.data)))
+                if not img.isNull():
+                    chip.setIcon(QtGui.QIcon(QtGui.QPixmap.fromImage(img)))
+                    chip.setIconSize(QtCore.QSize(40, 40))
+                    chip.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+            chip.clicked.connect(lambda _=False, b=block: self._remove_attachment(b))
+            self.attach_layout.addWidget(chip)
+        self.attach_layout.addStretch(1)
+        self.attach_bar.setVisible(bool(self.attachments))
+
+    def _remove_attachment(self, block: Any) -> None:
+        self.attachments = [b for b in self.attachments if b is not block]
+        self._render_attachments()
+
+    def _show_attachments(self, entry: Dict[str, Any], blocks: List[Any]) -> None:
+        from ..llm.attachments import describe
+
+        entry["images"] = [self.view.add_image(b.data) for b in blocks if isinstance(b, ImageBlock)]
+        entry["files"] = [describe(b) for b in blocks if not isinstance(b, ImageBlock)]
 
     def stop(self) -> None:
         if self.cancel is not None:
@@ -322,6 +508,8 @@ class CopilotPanel(QtWidgets.QWidget):
         if self.agent is None or not self.agent.messages:
             self._add_entry("info", text="Nothing to compact yet.")
             return
+        if not self._allowed():
+            return
         self.cancel = CancelToken()
         self._set_busy(True)
         self.status.setText("Compacting the conversation...")
@@ -338,10 +526,17 @@ class CopilotPanel(QtWidgets.QWidget):
         self.worker.start()
 
     def undo_turn(self) -> None:
+        """Undo the last turn's changes; again, the turn before it (FreeCAD's undo steps, per turn)."""
         if self.busy or self.agent is None:
             return
         n = self.agent.ctx.undo_turn()
         self._add_entry("info", text="Undid %d change(s) from the last turn." % n if n else "Nothing to undo.")
+
+    def redo_turn(self) -> None:
+        if self.busy or self.agent is None:
+            return
+        n = self.agent.ctx.redo_turn()
+        self._add_entry("info", text="Redid %d change(s)." % n if n else "Nothing to redo.")
 
     def export(self, fmt: str) -> None:
         if self.agent is None or not self.agent.messages:
@@ -366,13 +561,25 @@ class CopilotPanel(QtWidgets.QWidget):
         with open(path, "r", encoding="utf-8") as fh:
             load_agent(self.agent, fh.read())
         self.entries = []
+        tools: Dict[str, Dict[str, Any]] = {}
         for m in self.agent.messages:
-            if m.role == "assistant" and m.text:
-                self._add_entry("assistant", text=m.text)
+            if m.role == "assistant":
+                if m.text:
+                    self._add_entry("assistant", text=m.text)
+                for c in m.tool_calls:
+                    tools[c.id] = self._add_entry("tool", id=c.id, name=c.name, args=c.arguments, state="ok",
+                                                  result="", expanded=False)
             elif m.role == "user":
                 texts = [b.text for b in m.content if getattr(b, "type", "") == "text" and not b.text.startswith("<freecad_context>")]
-                if texts:
-                    self._add_entry("user", text="\n".join(texts))
+                if texts or m.attachments:
+                    self._show_attachments(self._add_entry("user", text="\n".join(texts)), m.attachments)
+                for r in m.tool_results:  # their screenshots too
+                    entry = tools.get(r.tool_call_id)
+                    if entry is not None:
+                        entry["state"] = "error" if r.is_error else "ok"
+                        entry["result"] = r.text
+                        if r.images:
+                            entry["image"] = self.view.add_image(r.images[0].data)
         self._add_entry("info", text="Conversation loaded (%d messages)." % len(self.agent.messages))
 
     def _set_busy(self, busy: bool) -> None:
@@ -380,6 +587,7 @@ class CopilotPanel(QtWidgets.QWidget):
         self.stop_btn.setEnabled(busy)
         self.new_btn.setEnabled(not busy)
         self.undo_btn.setEnabled(not busy)
+        self.redo_btn.setEnabled(not busy)
         self.profile_combo.setEnabled(not busy)
         if busy:
             self.status.setText("Thinking...")
@@ -445,6 +653,19 @@ class CopilotPanel(QtWidgets.QWidget):
             total = d["total"]
             self._usage_text = "Tokens: %s in (%s cached) / %s out" % (
                 _k(total.input_tokens + total.cache_write_tokens), _k(total.cache_read_tokens), _k(total.output_tokens))
+            cost = d.get("cost")
+            if cost:
+                from ..agent.usage import Tally
+
+                self._usage_text += " · this request %s · conversation %s" % (
+                    Tally.from_dict(cost.get("turn")).cost_text(), Tally.from_dict(cost.get("conversation")).cost_text())
+        elif k == "budget":
+            self._add_entry("info", text=d.get("message", ""))
+            if d.get("level") == "stop" and d.get("scope") != "turn":
+                self._budget_stop = d
+        elif k == "loop_guard":
+            if d.get("action") == "nudge":
+                self._add_entry("info", text="Loop guard: %s" % d.get("message", ""))
         elif k == "error":
             self._close_assistant()
             self._add_entry("error", text=d.get("message", "error"))
@@ -455,6 +676,10 @@ class CopilotPanel(QtWidgets.QWidget):
             if res is not None and res.status == "cancelled":
                 self._add_entry("info", text="Stopped.")
             self.status.setText(getattr(self, "_usage_text", ""))
+            stop = getattr(self, "_budget_stop", None)
+            self._budget_stop = None
+            if stop is not None and res is not None and res.status == "budget":
+                QtCore.QTimer.singleShot(0, lambda: self._continue_over_budget(stop))
         self._schedule_render()
 
     def _close_assistant(self) -> None:
@@ -477,6 +702,8 @@ class CopilotPanel(QtWidgets.QWidget):
             if 0 <= i < len(self.entries):
                 self.entries[i]["expanded"] = not self.entries[i].get("expanded")
                 self._render(keep_scroll=True)
+        elif s.startswith("enlarge:"):
+            self.view.show_image(s.split(":", 1)[1])
         else:
             QtGui.QDesktopServices.openUrl(url)
 
@@ -506,7 +733,9 @@ class CopilotPanel(QtWidgets.QWidget):
         for i, e in enumerate(self.entries):
             k = e["kind"]
             if k == "user":
-                img = '<br><img src="%s">' % e["image"] if e.get("image") else ""
+                keys = e.get("images") or ([e["image"]] if e.get("image") else [])
+                img = "".join('<br><img src="%s">' % key for key in keys)
+                img += "".join('<br><i>&#128206; %s</i>' % html.escape(f) for f in e.get("files") or [])
                 parts.append(
                     '<table width="100%%" cellpadding="6" style="background-color:%s;"><tr><td>%s%s</td></tr></table>'
                     % (user_bg, html.escape(e["text"]).replace("\n", "<br>"), img)
@@ -529,7 +758,8 @@ class CopilotPanel(QtWidgets.QWidget):
                     res = html.escape(format_tool_text(e.get("result") or "", 6000))
                     pre = '<pre style="background-color:%s; white-space:pre-wrap;">%s</pre>'
                     body = pre % (code_bg, args) + pre % (code_bg, res)
-                img = '<br><img src="%s">' % e["image"] if e.get("image") else ""
+                img = ('<br><a href="enlarge:%s" title="Click to enlarge"><img src="%s"></a>' % (e["image"], e["image"])
+                       if e.get("image") else "")
                 parts.append('<table width="100%%" cellpadding="3" style="background-color:%s;"><tr><td>%s%s%s</td></tr></table>'
                              % (tool_bg, row, img, body))
             elif k == "error":

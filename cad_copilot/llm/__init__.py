@@ -9,6 +9,7 @@ from .http import CancelledError, CancelToken, HttpClient
 from .types import (
     ChatRequest,
     ChatResponse,
+    DocumentBlock,
     ImageBlock,
     Message,
     StreamEvent,
@@ -51,6 +52,7 @@ __all__ = [
     "ChatRequest",
     "ChatResponse",
     "ContextLengthError",
+    "DocumentBlock",
     "HttpClient",
     "ImageBlock",
     "Message",

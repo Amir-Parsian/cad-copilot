@@ -12,9 +12,13 @@ How it fits together:
   geometry) and hole positions from a datum. Dimensions placed by the copilot are "managed": they
   carry a side (``CopilotPlace``) and are re-stacked, with the views moved apart, whenever more are
   added.
-* ``export_drawing`` writes DXF with ``TechDraw.writeDXFPage`` (no GUI needed). PDF and SVG come from
-  TechDrawGui when the GUI is up, otherwise from the built-in writer, which redraws the page from the
-  views' projected edges.
+* ``add_detail_view`` enlarges a circled region of a view (``DrawViewDetail``); ``set_tolerance``
+  puts tolerances (±, deviations, limits, ISO 286 fits, basic) on dimensions; ``update_drawing``
+  changes the title block, notes, centre lines, parts list and balloons afterwards.
+* ``export_drawing`` writes PDF, SVG and DXF with the built-in writer, which redraws the page from the
+  views' projected edges with everything the copilot adds (centre lines, tolerances, parts list,
+  notes, zones; DXF on layers). TechDraw's own exports (``renderer`` 'freecad', and 'auto' for pages
+  with objects made by hand in TechDraw) remain available.
 
 TechDraw computes views asynchronously (in a Qt thread on FreeCAD 1.0 and in the GUI). :func:`settle`
 waits for the projections, giving a headless FreeCAD the Qt event loop it needs.
@@ -23,39 +27,142 @@ waits for the projections, giving a headless FreeCAD the Qt event loop it needs.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
+from . import drawing_annotations as annot
+from . import drawing_features as feat
 from . import drawing_sheet as sheet
+from .drawing_dxf import to_dxf
 from .drawing_geometry import (
-    ISO_AXES, ORTHO, VIEW_ROLES, ViewGeom, as_vec, axis_name, dimension_geometry, dot, dxf_entity_counts,
-    edge_info, fmt_vec, kept_piece, normalized, projected_bounds, scaled, set_enum, set_if_present, settle,
-    source_shape, techdraw, unit2, view_axes, view_scale,
+    ISO_AXES, ORTHO, VIEW_ROLES, Projector, ViewGeom, add_string_property, as_vec, axis_name,
+    dimension_geometry, dot, dxf_entity_counts, edge_info, fmt_vec, kept_piece, normalized, projected_bounds,
+    scaled, set_enum, set_if_present, settle, source_shape, techdraw, unit2, view_axes, view_scale,
 )
 from .drawing_pages import (
     ROLE_PROP, SECTION_MARGIN, add_dimension, arrange, default_projection, describe_dimension, describe_view,
-    find_view, get_page, gui_export, layout_problems, load_meta, model_size, page_dimensions, page_summary,
-    pages_in, part_views, plan_auto, relayout, render_page, save_meta, template_file, title_defaults,
+    find_view, foreign_objects, get_page, gui_export, layout_problems, load_meta, managed_balloons, model_size,
+    page_dimensions, page_summary, pages_in, part_views, plan_auto, relayout, render_page, save_meta,
+    sync_sheet_objects, template_file, title_defaults,
 )
 from .fc import FreeCADContext
 from .io_tools import exportable_objects, resolve_path
-from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, object_schema, string, vec2, vec3
+from .registry import (
+    ToolError, ToolRegistry, array, boolean, enum, integer, num, object_schema, string, vec2, vec3,
+)
 
 
 DIM_TYPES = {"distance": "Distance", "distanceX": "DistanceX", "distanceY": "DistanceY", "radius": "Radius",
              "diameter": "Diameter", "angle": "Angle"}
 SHEET_EXPORT_FORMATS = (".pdf", ".svg", ".dxf")
+LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ"
+TITLE_FIELDS = {
+    "title": "Drawing title (default: the part's label).",
+    "author": "Drawn by (default: FreeCAD's author preference).",
+    "drawing_number": "Drawing number.",
+    "material": "Material (default: the material assigned to the part, if any).",
+    "revision": "Revision, e.g. A.",
+    "date": "Date (default: today, YYYY-MM-DD).",
+    "general_tolerance": "General tolerances for sizes without their own, e.g. 'ISO 2768-m' (default) or "
+                         "'ISO 2768-fH'; '' for none.",
+    "surface_finish": "Default surface texture, e.g. 'Ra 3.2', shown with the ISO 21920-1 symbol (default none).",
+    "approved_by": "Approved by.",
+}
+
+
+def tolerance_schema() -> Dict[str, Any]:
+    return object_schema({
+        "kind": enum("symmetric (±value), deviation (+upper/lower), limits (upper and lower limit sizes), fit "
+                     "(ISO 286 class such as H7 or g6, deviations computed), basic (theoretically exact, framed) "
+                     "or none (remove).", list(annot.TOLERANCE_KINDS)),
+        "value": num("symmetric: the ± value in mm (degrees for angles), e.g. 0.1."),
+        "upper": num("deviation / limits: upper deviation from the nominal size, e.g. 0.2."),
+        "lower": num("deviation / limits: lower deviation from the nominal size, e.g. -0.1 or 0."),
+        "fit": string("fit: ISO 286 tolerance class: hole (upper case, e.g. H7, G7, K7, N7, P7) or shaft "
+                      "(lower case, e.g. g6, h6, k6, p6, s6)."),
+        "deviations": boolean("fit: also show the computed deviations in brackets (default true).", default=True),
+    }, required=["kind"])
+
+
+def _letters_used(page: Any) -> set:
+    used = set()
+    for v in part_views(page):
+        used.add(str(getattr(v, "SectionSymbol", "") or ""))
+        used.add(str(getattr(v, "Reference", "") or ""))
+    return used - {""}
+
+
+def _apply_title_block(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], values: Dict[str, Any]) -> None:
+    tpl = page.Template
+    if tpl is None:
+        return
+    texts = dict(tpl.EditableTexts)
+    finish = str(values.get("surface_finish", texts.get("surface_finish", "")) or "").strip()
+    want = template_file(ctx, meta["width"], meta["height"], meta["projection"], bool(meta.get("zones", False)),
+                         bool(finish))
+    if "general_tolerance" not in texts or os.path.basename(str(tpl.Template)) != os.path.basename(want):
+        tpl.Template = want  # an older template, or the surface symbol / zones changed
+        fresh = dict(tpl.EditableTexts)
+        fresh.update({k: v for k, v in texts.items() if k in fresh})
+        texts = fresh
+    texts.update({k: str(v) for k, v in values.items() if k in texts and v is not None})
+    tpl.EditableTexts = texts
+
+
+def _add_balloons(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], view_ref: Optional[str] = None) -> Dict[str, Any]:
+    """Item balloons for the parts list's items, on the isometric view (else the front view)."""
+    pl = meta.get("parts_list") or {}
+    asm = page.Document.getObject(pl.get("assembly", "")) if pl.get("assembly") else None
+    if asm is None:
+        raise ToolError("balloons need a parts list: the drawing must show an assembly (parts_list on)")
+    for b in managed_balloons(page):
+        page.Document.removeObject(b.Name)
+    roles = meta["views"]
+    views = part_views(page)
+    if view_ref:
+        view = find_view(page, view_ref, meta)
+    else:
+        view = next((v for r in ("iso", "front", "top", "right") for v in views if roles.get(v.Name) == r), None)
+    if view is None:
+        raise ToolError("the drawing has no view to put balloons on")
+    settle(ctx, [view])
+    rows = feat.parts_rows(asm)
+    anchors = feat.balloon_anchors(ctx, view, ViewGeom(view), asm, rows)
+    doc = page.Document
+    made = []
+    for row in rows:
+        p = anchors.get(row["item"])
+        if p is None:
+            continue
+        b = doc.addObject("TechDraw::DrawViewBalloon", "Balloon")
+        b.SourceView = view
+        b.OriginX, b.OriginY = p
+        b.X, b.Y = p
+        b.Text = str(row["item"])
+        set_enum(b, "BubbleShape", "Circular")
+        set_enum(b, "EndType", "Dot") or set_enum(b, "EndType", "Filled Dot")
+        page.addView(b)
+        add_string_property(b, ROLE_PROP, "balloon:%s" % row["item"], "Parts list item this balloon refers to")
+        b.Label = "Balloon %s" % row["item"]
+        made.append(row["item"])
+    out: Dict[str, Any] = {"view": view.Name, "items": made}
+    missing = [r["item"] for r in rows if r["item"] not in anchors]
+    if missing:
+        out["not_visible"] = missing
+    return out
+
+
+def _parts_list(objs: Sequence[Any]) -> Optional[Dict[str, Any]]:
+    asm = feat.assembly_of(objs)
+    if asm is None:
+        return None
+    return {"assembly": asm.Name, "rows": [annot.parts_list_cells(r) for r in feat.parts_rows(asm)]}
 
 
 def register(reg: ToolRegistry) -> None:
-    title_block = object_schema({
-        "title": string("Drawing title (default: the part's label)."),
-        "author": string("Drawn by (default: FreeCAD's author preference)."),
-        "drawing_number": string("Drawing number."),
-        "material": string("Material (default: the material assigned to the part, if any)."),
-        "revision": string("Revision, e.g. A."),
-        "date": string("Date (default: today, YYYY-MM-DD)."),
-    })
+    title_block = object_schema({k: string(v) for k, v in TITLE_FIELDS.items()})
     title_block["description"] = "Title block fields."
+    notes_schema = array({"type": "string"}, "General notes, numbered in a NOTES block above the title block, e.g. "
+                         "['Break all sharp edges 0.5 x 45°.', 'Anodise black.'].")
 
     @reg.tool(
         "create_drawing",
@@ -78,6 +185,13 @@ def register(reg: ToolRegistry) -> None:
             "hidden_lines": boolean("Show hidden edges as dashed lines in the orthographic views (default true).",
                                     default=True),
             "title_block": title_block,
+            "notes": notes_schema,
+            "centerlines": boolean("Centre marks on holes and arcs, axes of cylinders seen from the side and "
+                                   "bolt circles (default true).", default=True),
+            "zones": boolean("Grid reference zones (ISO 5457) around the frame (default true).", default=True),
+            "parts_list": boolean("Parts list (item, part, qty, material, mass) above the title block. Default: "
+                                  "on when the drawing shows an assembly."),
+            "balloons": boolean("Item balloons pointing at each part (default: on with a parts list)."),
             "label": string("Label for the drawing page."),
         },
         mutates=True,
@@ -107,22 +221,30 @@ def register(reg: ToolRegistry) -> None:
         sizes = {role: model_size(ctx, shape, role) for role in views}
         techdraw()  # loads TechDraw's document object types
         page = doc.addObject("TechDraw::DrawPage", "Page")
+        fields = title_defaults(ctx, objs)
+        fields.update({k: str(v) for k, v in (a.get("title_block") or {}).items() if v is not None})
+        parts = _parts_list(objs) if a.get("parts_list") is not False else None
+        if a.get("parts_list") and parts is None:
+            raise ToolError("a parts list needs an assembly among the drawn objects (create_assembly, add_part)")
         tpl = doc.addObject("TechDraw::DrawSVGTemplate", "Template")
-        tpl.Template = template_file(ctx, width, height, projection)
+        tpl.Template = template_file(ctx, width, height, projection, bool(a["zones"]),
+                                     bool(str(fields.get("surface_finish", "")).strip()))
         page.Template = tpl
         set_if_present(page, "KeepUpdated", True)
         set_enum(page, "ProjectionType", projection.replace("_", " "))
-        fields = title_defaults(ctx, objs)
-        fields.update({k: str(v) for k, v in (a.get("title_block") or {}).items() if v is not None})
         fields.update({"sheet_size": a["sheet"], "sheet": "1 / 1", "scale": ""})
         texts = dict(tpl.EditableTexts)
         texts.update({k: v for k, v in fields.items() if k in texts})
         tpl.EditableTexts = texts
         page.Label = a.get("label") or "Drawing %s" % fields["title"]
 
-        meta: Dict[str, Any] = {"version": 1, "layout": True, "sheet": a["sheet"], "orientation": a["orientation"],
+        meta: Dict[str, Any] = {"version": 2, "layout": True, "sheet": a["sheet"], "orientation": a["orientation"],
                                 "projection": projection, "scale_mode": "auto" if scale is None else "fixed",
-                                "scale": scale, "width": width, "height": height, "views": {}, "margins": {}}
+                                "scale": scale, "width": width, "height": height, "views": {}, "margins": {},
+                                "zones": bool(a["zones"]), "centerlines": bool(a["centerlines"]),
+                                "notes": [str(n) for n in (a.get("notes") or []) if str(n).strip()]}
+        if parts is not None:
+            meta["parts_list"] = parts
         ortho = [r for r in views if r in ORTHO]
         created: Dict[str, Any] = {}
         if "front" in ortho:
@@ -163,11 +285,23 @@ def register(reg: ToolRegistry) -> None:
         settle(ctx, created.values())
         # the views now have their real (projected) size: lay them out again with it
         relayout(ctx, page, meta, {v.Name: ViewGeom(v).size for v in created.values()}, strict=scale is not None)
+        balloons = None
+        if parts is not None and a.get("balloons") is not False:
+            doc.recompute()
+            settle(ctx, created.values())
+            balloons = _add_balloons(ctx, page, meta)
+            doc.recompute()
+            arrange(ctx, page, meta)
+        else:
+            sync_sheet_objects(ctx, page, meta)
         save_meta(page, meta)
         doc.recompute()
         settle(ctx, created.values())
         out = page_summary(ctx, page, meta)
         out["title_block"] = {k: v for k, v in dict(tpl.EditableTexts).items() if v}
+        if balloons and balloons.get("not_visible"):
+            out["balloons_missing"] = "items %s are hidden in %s and have no balloon" % (
+                ", ".join(str(i) for i in balloons["not_visible"]), balloons["view"])
         out["next"] = "add_dimensions, then export_drawing (PDF, SVG or DXF)"
         return out
 
@@ -192,7 +326,8 @@ def register(reg: ToolRegistry) -> None:
             "view": string("explicit: view name, label or role (front, top ...)."),
             "references": array({"type": "string"}, "explicit: view edges / vertices, e.g. ['Edge3'] or "
                                 "['Vertex1', 'Vertex5'] (see get_drawing_info)."),
-            "text": string("explicit: text to show instead of the measured value, e.g. '2× Ø6 H7'."),
+            "text": string("explicit: text to show instead of the measured value, e.g. '2× Ø6 THRU'."),
+            "tolerance": tolerance_schema(),
             "position": vec2("explicit: label position relative to the view centre, in sheet mm (default: "
                              "placed beside the view)"),
         },
@@ -223,7 +358,15 @@ def register(reg: ToolRegistry) -> None:
                 raise ToolError("the references measure zero%s" % hint)
             place = "" if a.get("position") is not None else {
                 "DistanceX": "bottom", "DistanceY": "left", "Radius": "top", "Diameter": "top"}.get(dtype, "")
+            spec = None
+            if a.get("tolerance"):
+                try:
+                    spec = annot.normalize_tolerance(a["tolerance"], pts["value"], angular=dtype == "Angle")
+                except ValueError as exc:
+                    raise ToolError(str(exc))
             d = add_dimension(ctx, page, view, dtype, refs, a.get("text"), role="explicit", place=place)
+            if spec:
+                feat.set_tolerance(d, spec)
             if a.get("position") is not None:
                 d.X, d.Y = float(a["position"][0]), float(a["position"][1])
             elif not place:  # aligned distance or angle: beside the geometry, away from the view centre
@@ -323,8 +466,8 @@ def register(reg: ToolRegistry) -> None:
             raise ToolError("the cutting plane through %s misses the part (bounding box %s to %s)"
                             % (fmt_vec(point), fmt_vec((bb.XMin, bb.YMin, bb.ZMin)),
                                fmt_vec((bb.XMax, bb.YMax, bb.ZMax))))
-        used = {str(getattr(v, "SectionSymbol", "")) for v in part_views(page)}
-        letter = (a.get("label") or next(c for c in "ABCDEFGHJKLMNPRSTUVWXYZ" if c not in used)).strip()[:3]
+        used = _letters_used(page)
+        letter = (a.get("label") or next(c for c in LETTERS if c not in used)).strip()[:3]
         kept = kept_piece(ctx, shape, point, normal)  # type: ignore[arg-type]
         if kept.isNull() or not kept.Solids:
             raise ToolError("nothing of the part lies behind the cutting plane; flip the normal")
@@ -361,18 +504,251 @@ def register(reg: ToolRegistry) -> None:
 
     # ------------------------------------------------------------------
     @reg.tool(
+        "add_detail_view",
+        """
+        Add a detail view: a circular region of a view enlarged, captioned 'DETAIL A (2:1)', with the
+        circle and its letter on the parent view. Give the region's centre as a model point, as an
+        edge / vertex of the base view (a hole's circle, see get_drawing_info) or as a point in view
+        coordinates; 'radius' is in model mm. 'auto' scale: the smallest standard scale at least twice
+        the sheet's.
+        """,
+        {
+            "page": string("Drawing page (default: the only page)."),
+            "base_view": string("View to take the detail from: name, label or role (front, top, section ...)."),
+            "point": vec3("Centre of the region in model coordinates (mm)"),
+            "element": string("Or: centre on this edge / vertex of the base view, e.g. 'Edge12' (a hole)."),
+            "anchor": vec2("Or: centre in the base view's coordinates (model mm from the view centre, as "
+                           "get_drawing_info lists them)"),
+            "radius": num("Radius of the region in model mm (default: 2.5 x the circle's radius for a "
+                          "circle element, else an eighth of the view's size).", minimum=0.1),
+            "scale": string("'auto' (default) or a ratio such as '2:1' or '5:1'.", default="auto"),
+            "label": string("Detail letter (default: the next free letter)."),
+        },
+        required=["base_view"],
+        mutates=True,
+        category="drawing",
+    )
+    def add_detail_view(ctx: FreeCADContext, a: Dict[str, Any]):
+        page = get_page(ctx, a.get("page"))
+        meta = load_meta(page)
+        base = find_view(page, a["base_view"], meta)
+        if base.TypeId == "TechDraw::DrawViewDetail":
+            raise ToolError("take the detail from an ordinary view or a section, not from another detail")
+        settle(ctx, part_views(page))
+        geom = ViewGeom(base)
+        circle_r = None
+        if a.get("element"):
+            ref = str(a["element"]).strip()
+            kind, el = geom.element(ref[0].upper() + ref[1:] if ref else ref)
+            if kind == "vertex":
+                anchor = el
+            else:
+                info = edge_info(el)
+                if info["kind"] in ("circle", "arc"):
+                    anchor, circle_r = info["center"], info["radius"]
+                else:
+                    pm = el.valueAt((el.FirstParameter + el.LastParameter) / 2.0)
+                    anchor = (float(pm.x), float(pm.y))
+        elif a.get("anchor") is not None:
+            anchor = (float(a["anchor"][0]), float(a["anchor"][1]))
+        elif a.get("point") is not None:
+            shape = feat._view_shape(ctx, base)
+            anchor = Projector(ctx, base, geom, shape)(tuple(float(c) for c in a["point"]))  # type: ignore[arg-type]
+        else:
+            raise ToolError("say where the detail is: 'point' (model coordinates), 'element' (e.g. Edge12 of the "
+                            "base view) or 'anchor' (view coordinates)")
+        w, h = geom.size
+        radius = float(a["radius"]) if a.get("radius") else (2.5 * circle_r if circle_r else max(w, h) / 8.0)
+        x0, x1, y0, y1 = geom.bounds
+        if not (x0 - radius <= anchor[0] <= x1 + radius and y0 - radius <= anchor[1] <= y1 + radius):
+            raise ToolError("the detail centre %s lies outside %s (it spans x %s to %s, y %s to %s in view "
+                            "coordinates)" % (fmt_vec(anchor), base.Label, sheet.fmt_num(x0), sheet.fmt_num(x1),
+                                              sheet.fmt_num(y0), sheet.fmt_num(y1)))
+        try:
+            fixed = sheet.parse_scale(a["scale"])
+        except ValueError:
+            raise ToolError("scale must be 'auto' or a ratio such as '2:1', got %r" % a["scale"])
+        used = _letters_used(page)
+        letter = (a.get("label") or next(c for c in LETTERS if c not in used)).strip()[:3]
+        doc = ctx.active_doc()
+        det = doc.addObject("TechDraw::DrawViewDetail", "Detail")
+        page.addView(det)
+        det.BaseView = base
+        det.Source = list(base.Source)
+        det.Direction = base.Direction
+        det.XDirection = base.XDirection
+        det.AnchorPoint = ctx.App.Vector(anchor[0], anchor[1], 0.0)
+        det.Radius = radius
+        det.Reference = letter
+        set_if_present(det, "HardHidden", bool(getattr(base, "HardHidden", True)))
+        det.Label = "Detail %s" % letter
+        meta["views"][det.Name] = "detail"
+        meta["details"][det.Name] = {"scale": fixed} if fixed else {"factor": feat.DETAIL_FACTOR}
+        meta["margins"][det.Name] = [sheet.DEFAULT_MARGIN, sheet.DEFAULT_MARGIN, SECTION_MARGIN, sheet.DEFAULT_MARGIN]
+        others = {v.Name: ViewGeom(v).size for v in part_views(page) if v.Name != det.Name}
+        relayout(ctx, page, meta, dict(others, **{det.Name: (2.02 * radius, 2.02 * radius)}))
+        doc.recompute()
+        res = arrange(ctx, page, meta)
+        save_meta(page, meta)
+        doc.recompute()
+        settle(ctx, part_views(page))
+        out = {"created": describe_view(det, meta), "base_view": base.Name, "letter": letter,
+               "anchor": [round(anchor[0], 3), round(anchor[1], 3)], "radius": round(radius, 3),
+               "caption": annot.detail_caption(letter, view_scale(det)),
+               "scale": sheet.format_scale(res.get("scale", 1.0))}
+        problems = layout_problems(page, meta)
+        if problems:
+            out["layout_problems"] = problems
+        return out
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "set_tolerance",
+        """
+        Put a tolerance on dimensions: ±value (symmetric), +upper/lower deviations, limit sizes, an ISO
+        286 fit such as H7 or g6 (the deviations are computed from the ISO 286 tables for the measured
+        size and shown in brackets: 'Ø10 H7 (+0.015/0)'), or basic (theoretically exact, framed).
+        kind 'none' removes it. Dimensions without one follow the title block's general tolerance.
+        """,
+        {
+            "page": string("Drawing page (default: the only page)."),
+            "dimensions": array({"type": "string"}, "Dimensions by name (Dimension003) or by what they measure "
+                                "(role from get_drawing_info, e.g. 'overall:X' or 'holes:...').", minItems=1),
+            "tolerance": tolerance_schema(),
+        },
+        required=["dimensions", "tolerance"],
+        mutates=True,
+        category="drawing",
+    )
+    def set_tolerance(ctx: FreeCADContext, a: Dict[str, Any]):
+        page = get_page(ctx, a.get("page"))
+        meta = load_meta(page)
+        settle(ctx, part_views(page))
+        dims = page_dimensions(page)
+        chosen = []
+        for ref in a["dimensions"]:
+            low = str(ref).strip().lower()
+            match = [d for d in dims if d.Name.lower() == low or d.Label.lower() == low
+                     or str(getattr(d, ROLE_PROP, "")).lower() == low]
+            if not match:
+                raise ToolError("no dimension %r on %s. Dimensions: %s" % (
+                    ref, page.Label, ", ".join("%s (%s)" % (d.Name, getattr(d, ROLE_PROP, "") or d.Type) for d in dims)
+                    or "none"))
+            chosen.extend(m for m in match if m not in chosen)
+        geoms = {v.Name: ViewGeom(v) for v in part_views(page)}
+        for d in chosen:
+            info = describe_dimension(d, geoms)
+            if "value" not in info:
+                raise ToolError("cannot measure %s, so it cannot take a tolerance" % d.Name)
+            try:
+                spec = annot.normalize_tolerance(a["tolerance"], info["value"], angular=d.Type in ("Angle", "Angle3Pt"))
+            except ValueError as exc:
+                raise ToolError("%s: %s" % (d.Name, exc))
+            feat.set_tolerance(d, spec)
+        ctx.active_doc().recompute()
+        arrange(ctx, page, meta)
+        save_meta(page, meta)
+        ctx.active_doc().recompute()
+        settle(ctx, part_views(page))
+        geoms = {v.Name: ViewGeom(v) for v in part_views(page)}
+        out: Dict[str, Any] = {"page": page.Name, "dimensions": [describe_dimension(d, geoms) for d in chosen]}
+        problems = layout_problems(page, meta)
+        if problems:
+            out["layout_problems"] = problems
+        return out
+
+    # ------------------------------------------------------------------
+    @reg.tool(
+        "update_drawing",
+        """
+        Change a drawing after it was made: title block fields (general tolerance, surface finish,
+        approval ...), the general notes, centre lines on or off, grid zones, the parts list and item
+        balloons (for assemblies). The views are laid out again to keep room for the parts list and notes.
+        """,
+        {
+            "page": string("Drawing page (default: the only page)."),
+            "title_block": title_block,
+            "notes": notes_schema,
+            "centerlines": boolean("Centre marks, centre lines and bolt circles on or off."),
+            "zones": boolean("Grid reference zones on or off."),
+            "parts_list": boolean("Show (or refresh) the parts list, or remove it."),
+            "balloons": boolean("Put item balloons on a view, or remove them."),
+            "balloon_view": string("View for the balloons (default: the isometric view, else the front view)."),
+        },
+        mutates=True,
+        category="drawing",
+    )
+    def update_drawing(ctx: FreeCADContext, a: Dict[str, Any]):
+        page = get_page(ctx, a.get("page"))
+        meta = load_meta(page)
+        changed: List[str] = []
+        if a.get("zones") is not None:
+            meta["zones"] = bool(a["zones"])
+            changed.append("zones")
+        if a.get("title_block") is not None or a.get("zones") is not None:
+            _apply_title_block(ctx, page, meta, a.get("title_block") or {})
+            if a.get("title_block"):
+                changed.append("title block")
+        if a.get("notes") is not None:
+            meta["notes"] = [str(n) for n in a["notes"] if str(n).strip()]
+            changed.append("notes")
+        if a.get("centerlines") is not None:
+            meta["centerlines"] = bool(a["centerlines"])
+            changed.append("centre lines")
+        if a.get("parts_list") is not None:
+            if a["parts_list"]:
+                views = part_views(page)
+                parts = _parts_list(list(views[0].Source)) if views else None
+                if parts is None:
+                    raise ToolError("the drawing does not show an assembly, so it has no parts list")
+                meta["parts_list"] = parts
+            else:
+                meta.pop("parts_list", None)
+                for b in managed_balloons(page):
+                    page.Document.removeObject(b.Name)
+            changed.append("parts list")
+        balloons = None
+        if a.get("balloons") is not None:
+            if a["balloons"]:
+                balloons = _add_balloons(ctx, page, meta, a.get("balloon_view"))
+                ctx.active_doc().recompute()
+            else:
+                for b in managed_balloons(page):
+                    page.Document.removeObject(b.Name)
+            changed.append("balloons")
+        if not changed:
+            raise ToolError("nothing to change: pass title_block, notes, centerlines, zones, parts_list or balloons")
+        ctx.active_doc().recompute()
+        arrange(ctx, page, meta)
+        save_meta(page, meta)
+        ctx.active_doc().recompute()
+        settle(ctx, part_views(page))
+        out = page_summary(ctx, page, meta)
+        out["changed"] = changed
+        out["title_block"] = {k: v for k, v in dict(page.Template.EditableTexts).items() if v} \
+            if page.Template is not None else {}
+        if balloons and balloons.get("not_visible"):
+            out["balloons_missing"] = "items %s are hidden in %s and have no balloon" % (
+                ", ".join(str(i) for i in balloons["not_visible"]), balloons["view"])
+        return out
+
+    # ------------------------------------------------------------------
+    @reg.tool(
         "export_drawing",
         """
-        Export a drawing page to PDF, SVG or DXF (by the path's extension). DXF always comes from
-        TechDraw; PDF and SVG from FreeCAD's TechDraw GUI when it is running, otherwise from the
-        built-in writer (also headless). Relative paths are relative to the document's folder.
+        Export a drawing page to PDF, SVG or DXF (by the path's extension). The built-in writer draws
+        the whole sheet (frame, zones, title block, views, centre lines, dimensions with tolerances,
+        details, balloons, parts list, notes); DXF gets layers (BORDER, TITLE, VISIBLE, HIDDEN, CENTER,
+        DIMENSIONS ...). Relative paths are relative to the document's folder.
         """,
         {
             "page": string("Drawing page (default: the only page)."),
             "path": string("Target file, e.g. drawings/bracket.pdf, bracket.svg or bracket.dxf."),
             "overwrite": boolean("Replace an existing file.", default=False),
-            "renderer": enum("PDF/SVG: 'auto' (FreeCAD's GUI if available, else built-in), 'freecad' or "
-                             "'builtin'.", ["auto", "freecad", "builtin"], default="auto"),
+            "renderer": enum("'auto' (built-in; FreeCAD's TechDraw export for PDF/SVG when the page holds things "
+                             "made by hand in TechDraw and the GUI runs), 'freecad' (TechDraw's own export: PDF/SVG "
+                             "need the GUI, its DXF has no frame or title block) or 'builtin'.",
+                             ["auto", "freecad", "builtin"], default="auto"),
         },
         required=["path"],
         category="drawing",
@@ -394,7 +770,10 @@ def register(reg: ToolRegistry) -> None:
         if folder:
             os.makedirs(folder, exist_ok=True)
         out: Dict[str, Any] = {"exported": path, "format": ext[1:].upper(), "page": page.Name}
-        if ext == ".dxf":
+        renderer = a["renderer"]
+        foreign = foreign_objects(page)
+        title = str(dict(page.Template.EditableTexts).get("title", page.Label)) if page.Template else page.Label
+        if ext == ".dxf" and renderer == "freecad":
             techdraw().writeDXFPage(page, path)
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 counts = dxf_entity_counts(fh.read())
@@ -402,10 +781,19 @@ def register(reg: ToolRegistry) -> None:
                 raise ToolError("TechDraw wrote a DXF file without entities")
             out["renderer"] = "TechDraw"
             out["entities"] = counts
+        elif ext == ".dxf":
+            canvas = render_page(ctx, page)
+            data, counts = to_dxf(canvas, title=title)
+            with open(path, "wb") as fh:
+                fh.write(data)
+            out["renderer"] = "built-in"
+            out["entities"] = counts
+            out["layers"] = sorted({it.get("layer", "0") for it in canvas.items})
+            if foreign:
+                out["not_drawn"] = foreign
         else:
-            renderer = a["renderer"]
             used = None
-            if renderer in ("auto", "freecad") and ctx.gui_available:
+            if (renderer == "freecad" or (renderer == "auto" and foreign)) and ctx.gui_available:
                 try:
                     gui_export(ctx, page, path, ext)
                     if os.path.exists(path) and os.path.getsize(path) > 0:
@@ -417,7 +805,8 @@ def register(reg: ToolRegistry) -> None:
                 raise ToolError("FreeCAD's own PDF/SVG export needs the GUI; use renderer 'auto' or 'builtin'")
             if used is None:
                 canvas = render_page(ctx, page)
-                title = str(dict(page.Template.EditableTexts).get("title", page.Label)) if page.Template else page.Label
+                if foreign:
+                    out["not_drawn"] = foreign
                 if ext == ".pdf":
                     with open(path, "wb") as fh:
                         fh.write(sheet.to_pdf(canvas, title=title))

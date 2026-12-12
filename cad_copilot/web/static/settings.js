@@ -1,8 +1,9 @@
 /* CAD Copilot: the Settings dialog (model profiles, API keys, behaviour).
  *
  * The server never sends an API key. A profile says whether one is saved (has_saved_key) or comes
- * from the environment (env_key); the page sends api_key only when the user typed a new one or
- * removed the saved one. */
+ * from the environment (env_key; env_pending until the user allowed the profile's service, because the
+ * environment is not read before that); the page sends api_key only when the user typed a new one or
+ * removed the saved one. Saved keys live in the system's secure storage (draft.key_storage says which). */
 "use strict";
 
 (() => {
@@ -36,6 +37,32 @@
     tabs: [$("#st-tab-models"), $("#st-tab-behaviour")], panels: [$("#st-panel-models"), $("#st-panel-behaviour")],
   };
 
+  // Cost and limits (Behaviour tab): input id -> setting
+  const BUDGET_FIELDS = [["st-budget-turn-usd", "budget_turn_usd"], ["st-budget-turn-tokens", "budget_turn_tokens"],
+    ["st-budget-day-usd", "budget_day_usd"], ["st-budget-day-tokens", "budget_day_tokens"],
+    ["st-budget-project-usd", "budget_project_usd"], ["st-budget-project-tokens", "budget_project_tokens"]];
+
+  function fillCost() {
+    for (const [id, key] of BUDGET_FIELDS) if ($(`#${id}`)) $(`#${id}`).value = draft[key] || 0;
+    if ($("#st-loop-guard")) $("#st-loop-guard").checked = draft.loop_guard !== false;
+    if ($("#st-lean")) $("#st-lean").checked = draft.tool_set === "lean";
+  }
+
+  function storeCost() {
+    for (const [id, key] of BUDGET_FIELDS) if ($(`#${id}`)) draft[key] = Math.max(0, Number($(`#${id}`).value) || 0);
+    if ($("#st-loop-guard")) draft.loop_guard = $("#st-loop-guard").checked;
+    if ($("#st-lean")) draft.tool_set = $("#st-lean").checked ? "lean" : "full";
+  }
+
+  function costBody() {
+    const body = { loop_guard: draft.loop_guard !== false, tool_set: draft.tool_set === "lean" ? "lean" : "full" };
+    for (const [, key] of BUDGET_FIELDS) {
+      const value = Number(draft[key]) || 0;
+      body[key] = key.endsWith("_tokens") ? Math.round(value) : value;
+    }
+    return body;
+  }
+
   const newId = () => [...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const clone = (v) => JSON.parse(JSON.stringify(v));
 
@@ -59,7 +86,19 @@
       tab.tabIndex = i === index ? 0 : -1;
       f.panels[i].hidden = i !== index;
     });
-    if (index === 1) renderSummaryChoices();
+    if (index === 1) {
+      renderSummaryChoices();
+      refreshConsent();
+    }
+  }
+
+  /** The allowed model services, fresh: a question answered while the dialog was open may have added one. */
+  async function refreshConsent() {
+    if (!window.CopilotConsent) return;
+    try {
+      draft.consent = await deps.api("GET", "/api/consent");
+    } catch (_) { /* keep what the dialog opened with */ }
+    window.CopilotConsent.renderSettings($("#st-consent"), draft.consent, deps.api, deps.toast);
   }
 
   // ------------------------------------------------------------------
@@ -68,11 +107,18 @@
   function keyState(p) {
     if (typeof p.api_key === "string") return p.api_key ? "new" : "removed";
     if (p.has_saved_key) return "saved";
+    if (p.env_pending) return "env-pending";
     return p.env_key ? "env" : "none";
   }
 
   function isReady(p) {
-    return !p.needs_key || ["new", "saved", "env"].includes(keyState(p));
+    return !p.needs_key || ["new", "saved", "env", "env-pending"].includes(keyState(p));
+  }
+
+  /** Where saved keys are kept, in words: "in the macOS Keychain", or the settings file. */
+  function keyPlace() {
+    const ks = draft.key_storage || {};
+    return ks.secure ? `in the ${ks.label}` : "in the settings file, readable only by you";
   }
 
   function renderList() {
@@ -118,19 +164,25 @@
     f.key.placeholder = {
       saved: "A key is saved. Type a new one to replace it.",
       env: `Using ${p.api_key_env} from the environment`,
+      "env-pending": `Paste your API key, or allow this service to use ${p.api_key_env}`,
       none: p.needs_key ? "Paste your API key" : "Not needed for this provider",
       removed: p.needs_key ? "Paste your API key" : "Not needed for this provider",
       new: "",
     }[state];
     f.keyRemove.hidden = state !== "saved";
+    const ks = draft.key_storage || {};
+    const warn = ks.secure ? "" : ` ${ks.note || ""}`;
+    f.keyNote.classList.toggle("key-storage-warn", !ks.secure && ["saved", "new"].includes(state));
     f.keyNote.textContent = {
-      saved: "The saved key is kept on this computer in the settings file, readable only by you.",
+      saved: ks.secure ? `The saved key is kept on this computer ${keyPlace()}.` : `The saved key is kept on this computer.${warn}`,
       env: "",
+      "env-pending": `CAD Copilot reads ${p.api_key_env} from the environment only after you allow `
+        + `${p.service || "this service"}; it asks before the first request.`,
       removed: "The saved key will be removed when you save.",
       none: p.needs_key
         ? `This provider needs a key${p.api_key_env ? `, here or in the environment variable ${p.api_key_env}` : ""}.`
         : "",
-      new: "The key is saved on this computer in the settings file, readable only by you.",
+      new: ks.secure ? `The key is saved on this computer ${keyPlace()}.` : `The key is saved on this computer.${warn}`,
     }[state];
   }
 
@@ -278,7 +330,9 @@
     f.compact.checked = draft.context_management;
     f.keep.value = draft.keep_recent_turns;
     f.threshold.value = Math.round(draft.compact_threshold * 100);
+    fillCost();
     renderSummaryChoices();
+    if (window.CopilotConsent) window.CopilotConsent.renderSettings($("#st-consent"), draft.consent, deps.api, deps.toast);
     f.tools.textContent = "";
     const off = new Set(draft.disabled_tools);
     for (const t of draft.tools) {
@@ -299,6 +353,7 @@
     draft.keep_recent_turns = Number(f.keep.value) || 0;
     draft.compact_threshold = (Number(f.threshold.value) || 0) / 100;
     draft.summary_profile = f.summary.value;
+    storeCost();
     draft.disabled_tools = [...f.tools.querySelectorAll("input[type=checkbox]")]
       .filter((box) => !box.checked).map((box) => box.value);
   }
@@ -334,6 +389,8 @@
     f.panels.forEach((p, i) => { p.hidden = i !== 0; });
     if (tab === "behaviour") showTab(1);
     dialog.showModal();
+    const problems = (draft.key_storage && draft.key_storage.problems) || [];
+    if (problems.length) toast(`API key storage: ${problems.join("; ")}`, "error", 12000);
     // first use: go straight to the key of the model that will be used
     const p = draft.profiles[current];
     if (!isReady(p)) f.key.focus();
@@ -355,6 +412,7 @@
       keep_recent_turns: draft.keep_recent_turns,
       compact_threshold: draft.compact_threshold,
       disabled_tools: draft.disabled_tools,
+      ...costBody(),
     };
     busy = true;
     f.save.disabled = true;

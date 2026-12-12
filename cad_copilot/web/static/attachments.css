@@ -1,0 +1,50 @@
+/* Images and PDF drawings attached to chat messages (attachments.js). */
+
+/* the paperclip button and the tray above the message box */
+.input-wrap { position: relative; }
+.input-wrap textarea { display: block; padding-bottom: 36px; min-height: 96px; }
+.attach-btn { position: absolute; left: 6px; bottom: 6px; padding: 4px 7px; border-color: transparent; background: transparent;
+  color: var(--muted); }
+.attach-btn:hover:not(:disabled) { color: var(--text); }
+.attach-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; }
+.attach-tray { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0 0 8px; padding: 0; }
+.att-chip {
+  position: relative; display: flex; align-items: center; gap: 6px; height: 56px; min-width: 56px; max-width: 220px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--sunken); overflow: hidden;
+}
+.att-chip img { height: 100%; width: auto; max-width: 120px; object-fit: cover; display: block; }
+.att-chip .att-name { font-size: 12px; padding-right: 26px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-chip.preparing, .att-chip.uploading { opacity: 0.7; }
+.att-chip.error { border-color: var(--danger); }
+.att-chip.error img { opacity: 0.4; }
+.att-remove {
+  position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(16, 24, 40, 0.65); color: #fff; font-size: 14px; line-height: 20px; cursor: pointer;
+}
+.att-remove:hover, .att-remove:focus-visible { background: var(--danger); }
+.att-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(0, 0, 0, 0.15); }
+.att-progress-fill { display: block; height: 100%; width: 0; background: var(--accent); }
+.att-doc {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; width: 34px; height: 40px;
+  margin-left: 8px; border-radius: 4px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 700;
+}
+.att-warning { flex-basis: 100%; color: var(--warn); font-size: 12px; }
+.composer.drop-target { box-shadow: inset 0 0 0 2px var(--accent); background: var(--accent-soft); }
+
+/* in the transcript */
+.msg-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; white-space: normal; }
+.att-thumb {
+  padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); cursor: zoom-in;
+  overflow: hidden; line-height: 0;
+}
+.att-thumb img { display: block; max-height: 110px; max-width: 170px; width: auto; height: auto; }
+.att-thumb:hover, .att-thumb:focus-visible { border-color: var(--accent); }
+.att-file {
+  display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 0; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--panel); color: inherit; text-decoration: none; font-size: 12px;
+}
+.att-file:hover { border-color: var(--accent); }
+
+/* an attachment opened larger, in the drawing preview dialog */
+.attachment-preview .preview-body img { width: auto; max-width: 100%; margin: 0 auto; background: transparent; }

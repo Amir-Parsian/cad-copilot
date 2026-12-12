@@ -87,6 +87,8 @@ class Printer:
         self.verbose = verbose
         self.color = sys.stdout.isatty() if color is None else color
         self._in_text = False
+        self.cost: Optional[Dict[str, Any]] = None  # the last usage event's cost snapshot
+        self.stopped_by: Optional[Dict[str, Any]] = None  # the budget that stopped the last turn
 
     def c(self, code: str, text: str) -> str:
         return "\033[%sm%s\033[0m" % (code, text) if self.color else text
@@ -135,8 +137,29 @@ class Printer:
         elif k == "error":
             self._end_text()
             print(self.c("31", "Error: %s" % d["message"]))
+        elif k == "usage" and d.get("cost"):
+            self.cost = d["cost"]
+        elif k == "budget":
+            self._end_text()
+            if d.get("level") == "stop":
+                self.stopped_by = d
+            print(self.c("33" if d.get("level") == "warn" else "31", "  (budget) %s" % d.get("message", "")))
+        elif k == "loop_guard" and d.get("action") == "nudge":
+            self._end_text()
+            print(self.c("33", "  (loop guard) %s" % d.get("message", "")))
         elif k == "turn_end":
             self._end_text()
+            if self.cost and self.cost.get("turn", {}).get("calls"):
+                print(self.c("2", "  [%s]" % cost_line(self.cost)))
+
+
+def cost_line(snapshot: Dict[str, Any]) -> str:
+    """'this request: 12.3k in (10.1k cached) / 1.2k out, $0.021 · conversation $0.14'."""
+    from .agent.usage import Tally
+
+    turn = Tally.from_dict(snapshot.get("turn"))
+    conv = Tally.from_dict(snapshot.get("conversation"))
+    return "this request: %s · conversation %s" % (turn.summary(), conv.cost_text())
 
 
 def cli_approver(auto: bool):
@@ -162,7 +185,9 @@ def cli_approver(auto: bool):
 
 def _settings(args):
     from .config import load_settings
+    from .llm import consent
 
+    consent.configure(args.config)  # the model services allowed for this settings file
     return load_settings(args.config)
 
 
@@ -181,6 +206,8 @@ def cmd_profiles(args) -> int:
     for p in settings.profiles:
         mark = "*" if active is not None and p.id == active.id else " "
         key = "key ok" if p.has_key else ("no key" if p.needs_key else "no key needed")
+        if p.env_key_pending:
+            key = "%s read after you allow %s (cad-copilot consent)" % (p.api_key_env, p.service_url)
         print("%s %-24s %-10s %-34s %s" % (mark, p.name, p.kind, p.model, key))
     return 0
 
@@ -198,7 +225,12 @@ def cmd_tools(args) -> int:
 def cmd_models(args) -> int:
     from .copilot import make_provider
 
+    from .cli_consent import require
+
     profile = _profile(_settings(args), args)
+    refused = require([profile], args.allow_remote)
+    if refused is not None:
+        return refused
     for m in make_provider(profile).list_models():
         print(m)
     return 0
@@ -223,6 +255,11 @@ def cmd_chat(args) -> int:
 
     settings = _settings(args)
     profile = _profile(settings, args)
+    from .cli_consent import require
+
+    refused = require([profile], args.allow_remote)
+    if refused is not None:
+        return refused
     if args.yes:
         settings.auto_approve_python = True
     if args.open:
@@ -236,7 +273,37 @@ def cmd_chat(args) -> int:
     except Exception:
         pass
 
-    agent = create_agent(settings, profile, gui=False, approver=cli_approver(args.yes))
+    if args.max_steps:
+        settings.max_steps = args.max_steps
+    if args.budget is not None:
+        settings.budget_turn_usd = args.budget
+    from .agent.usage import UsageLedger
+    from .config import usage_path
+
+    ledger = UsageLedger(os.path.join(os.path.dirname(os.path.abspath(args.config)), "usage-cli.json")
+                         if args.config else usage_path("cli"))
+    agent = create_agent(settings, profile, gui=False, approver=cli_approver(args.yes), ledger=ledger)
+    from .llm.attachments import AttachmentError, describe, load_file, provider_reason
+
+    pending: List[Any] = []  # images and PDFs for the next request (--image, /image)
+
+    def attach(path: str) -> bool:
+        try:
+            block = load_file(os.path.expanduser(path))
+        except AttachmentError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return False
+        problem = provider_reason(agent.provider, [block])
+        if problem:
+            print("error: %s" % problem, file=sys.stderr)
+            return False
+        pending.append(block)
+        print("(attached %s)" % describe(block))
+        return True
+
+    for path in args.image or []:
+        if not attach(path):
+            return 2
     if args.resume:
         with open(args.resume, "r", encoding="utf-8") as fh:
             load_agent(agent, fh.read())
@@ -244,12 +311,25 @@ def cmd_chat(args) -> int:
 
     def run(text: str) -> Any:
         cancel = CancelToken()
+        printer.stopped_by = None
+        images = list(pending)
+        del pending[:]
         try:
-            return agent.run(text, on_event=printer, cancel=cancel)
+            res = agent.run(text, images=images, on_event=printer, cancel=cancel)
         except KeyboardInterrupt:
             cancel.cancel()
             print("\n(interrupted)")
             return None
+        stop = printer.stopped_by
+        if res.status == "budget" and stop and stop.get("scope") != "turn" and not args.prompt:
+            try:
+                again = input("Continue anyway (one more request past this budget)? [y/N] ").strip().lower()
+            except EOFError:
+                again = ""
+            if again in ("y", "yes"):
+                agent.meter.allow_over_budget_once()
+                return run("continue")
+        return res
 
     def save_doc() -> None:
         if args.save and FreeCAD.ActiveDocument is not None:
@@ -277,13 +357,18 @@ def cmd_chat(args) -> int:
                 if cmd in ("/quit", "/exit"):
                     break
                 elif cmd == "/help":
-                    print("/new  /undo  /compact  /usage  /save FILE.FCStd  /export FILE.md|.json  /quit")
+                    print("/new  /undo  /redo  /compact  /usage  /image FILE (attach to the next message)  /save FILE.FCStd  "
+                          "/export FILE.md|.json  /quit")
+                    print("(when a budget pauses a turn, any message continues it with a fresh request budget)")
                 elif cmd == "/new":
                     agent.reset()
                     print("(new conversation)")
                 elif cmd == "/undo":
                     n = agent.ctx.undo_turn()
                     print("(undid %d step(s) of the last turn)" % n)
+                elif cmd == "/redo":
+                    n = agent.ctx.redo_turn()
+                    print("(redid %d step(s))" % n if n else "(nothing to redo)")
                 elif cmd == "/compact":
                     cancel = CancelToken()
                     try:
@@ -295,9 +380,14 @@ def cmd_chat(args) -> int:
                     u = agent.usage
                     print("input %d (+%d cached, %d cache writes), output %d" % (
                         u.input_tokens, u.cache_read_tokens, u.cache_write_tokens, u.output_tokens))
+                    from .agent.usage import usage_report
+
+                    print(usage_report(agent.meter))
                     size, window = agent.context_estimate()
                     print("context: about %d of %d tokens%s" % (
                         size, window, " (compacted)" if not agent.checkpoint.empty else ""))
+                elif cmd == "/image" and rest:
+                    attach(rest.strip())
                 elif cmd == "/save" and rest:
                     FreeCAD.ActiveDocument.saveAs(os.path.abspath(rest.strip()))
                     print("Saved %s" % FreeCAD.ActiveDocument.FileName)
@@ -320,6 +410,12 @@ def cmd_app(args) -> int:
     return run(args)
 
 
+def cmd_install_freecad(args) -> int:
+    from .desktop.install_freecad import main as install_main
+
+    return install_main(args)
+
+
 def cmd_serve(args) -> int:
     if not find_freecad():
         print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB "
@@ -332,23 +428,62 @@ def cmd_serve(args) -> int:
                  managed=args.managed)
 
 
+def cmd_bench_table(args) -> int:
+    """``bench --table DIR...``: a publishable pass-rate table from result folders (no FreeCAD needed)."""
+    from .bench.report import TABLE_END, TABLE_START, load_results, render_table, update_marked
+    from .bench.tasks import TaskError, load_suite
+
+    result_sets = []
+    for path in args.table:
+        try:
+            result_sets.append(load_results(path))
+        except (OSError, ValueError) as exc:
+            print("Cannot read results from %s: %s" % (path, exc), file=sys.stderr)
+            return 2
+    task_info = {}
+    try:  # tiers and difficulties of results written before tasks carried them
+        task_info = {t.id: {"tier": t.tier, "difficulty": t.difficulty, "category": t.category}
+                     for t in load_suite(args.tasks).tasks}
+    except TaskError:
+        pass
+    table = render_table(result_sets, by=args.by, task_info=task_info)
+    if args.update:
+        if not update_marked(args.update, table):
+            print("%s has no %s ... %s markers" % (args.update, TABLE_START, TABLE_END), file=sys.stderr)
+            return 2
+        print("Updated the table in %s" % args.update, file=sys.stderr)
+    if args.table_out:
+        with open(args.table_out, "w", encoding="utf-8") as fh:
+            fh.write(table)
+        print("Wrote %s" % args.table_out, file=sys.stderr)
+    if not args.update and not args.table_out:
+        sys.stdout.write(table)
+    return 0
+
+
 def cmd_bench(args) -> int:
     from .bench.runner import BenchOptions, ProfileRef, run_bench
     from .bench.tasks import TaskError, load_suite
 
+    if args.table:
+        return cmd_bench_table(args)
+    if getattr(args, "cadgenbench", None):
+        from .bench.cadgenbench import cmd_cadgenbench
+
+        return cmd_cadgenbench(args)
     try:
         suite = load_suite(args.tasks)
     except TaskError as exc:
         print("Invalid tasks:\n%s" % exc, file=sys.stderr)
         return 2
-    tasks = suite.select(args.task or (), args.category or ())
+    tasks = suite.select(args.task or (), args.category or (), args.tier or ())
     if not tasks:
         print("No tasks match the filters.", file=sys.stderr)
         return 2
     if args.list:
         for t in tasks:
             first = t.turns[0].replace("\n", " ")
-            print("%-28s %-14s %s" % (t.id, t.category, first if len(first) < 90 else first[:87] + "..."))
+            print("%-28s %-9s %-14s %s" % (t.id, t.tier, t.category, first if len(first) < 80 else first[:77] + "..."))
         print("%d task(s) in %s" % (len(tasks), suite.tasks_dir))
         return 0
 
@@ -367,6 +502,12 @@ def cmd_bench(args) -> int:
             if profile is None:
                 print("unknown profile %r; see 'cad-copilot profiles'" % ref.ref, file=sys.stderr)
                 return 2
+            from .cli_consent import require, worker_environment
+
+            refused = require([profile], args.allow_remote)
+            if refused is not None:
+                return refused
+            worker_environment(os.environ)  # isolated runs inherit --allow-remote
             if profile.needs_key and not profile.has_key:
                 print("The profile %r has no API key%s." % (profile.name, " (set %s)" % profile.api_key_env
                                                              if profile.api_key_env else ""), file=sys.stderr)
@@ -464,6 +605,17 @@ def build_parser() -> argparse.ArgumentParser:
     add_app_arguments(app)
     app.set_defaults(func=cmd_app)
 
+    from .desktop.install_freecad import add_arguments as add_install_arguments
+
+    install = sub.add_parser("install-freecad", help="download FreeCAD's official release and install it for "
+                                                     "this user (no administrator rights needed)",
+                             description="Download FreeCAD's latest official release for this computer from "
+                                         "FreeCAD's GitHub releases, check it, and install it for this user where "
+                                         "the desktop app finds it: the AppImage on Linux, FreeCAD.app in "
+                                         "~/Applications on macOS, a per-user install on Windows.")
+    add_install_arguments(install)
+    install.set_defaults(func=cmd_install_freecad)
+
     chat = sub.add_parser("chat", help="chat with the copilot (needs FreeCAD)")
     chat.add_argument("--profile", help="profile name or id")
     chat.add_argument("--model", help="override the profile's model")
@@ -471,9 +623,18 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--open", help="FreeCAD document to open first")
     chat.add_argument("--save", help="save the document here at the end")
     chat.add_argument("--resume", help="continue a conversation saved with /export x.json")
+    chat.add_argument("--image", action="append", metavar="FILE",
+                      help="attach an image (PNG, JPEG, WebP, GIF) or PDF drawing to the first request (repeatable)")
     chat.add_argument("--yes", action="store_true", help="auto-approve run_python")
+    chat.add_argument("--max-steps", type=int, metavar="N", help="model calls allowed per request (default: settings)")
+    chat.add_argument("--budget", type=float, metavar="USD",
+                      help="estimated cost allowed per request in US dollars (default: settings; 0 = no limit)")
     chat.add_argument("-v", "--verbose", action="store_true")
     chat.set_defaults(func=cmd_chat)
+    from .cli_consent import add_allow_flag
+    from .cli_consent import add_parser as add_consent_parser
+
+    add_allow_flag(chat)
 
     serve = sub.add_parser("serve", help="run the web app: projects, CAD uploads and downloads (needs FreeCAD)")
     serve.add_argument("--host", default="127.0.0.1", help="address to listen on (default: 127.0.0.1)")
@@ -494,6 +655,8 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--tasks", help="tasks folder or task file (default: bench/tasks)")
     bench.add_argument("--task", action="append", metavar="ID", help="only these tasks; wildcards allowed (repeatable)")
     bench.add_argument("--category", action="append", help="only tasks in this category (repeatable)")
+    bench.add_argument("--tier", action="append", metavar="TIER",
+                       help="only tasks in this tier: basic or advanced (repeatable)")
     bench.add_argument("--repeat", type=int, default=1, help="runs per task and profile (default: 1)")
     bench.add_argument("--out", default="bench-results", help="results folder (default: bench-results)")
     bench.add_argument("--timeout", type=float, help="seconds per run (default: the task's, else 600)")
@@ -510,6 +673,26 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--min-pass-rate", type=float, metavar="RATE",
                        help="exit with status 1 if the overall pass rate (0 to 1) is lower")
     bench.add_argument("--list", action="store_true", help="validate and list the tasks, then exit")
+    add_allow_flag(bench)
+    table = bench.add_argument_group("publishing results (no FreeCAD needed)")
+    table.add_argument("--table", nargs="+", metavar="RESULTS",
+                       help="print a Markdown pass-rate table by model from these results folders, then exit")
+    table.add_argument("--by", choices=("tier", "category", "difficulty"), default="tier",
+                       help="split the table's rows by tier (default), category or difficulty")
+    table.add_argument("--table-out", metavar="FILE", help="write the table to FILE instead of printing it")
+    table.add_argument("--update", metavar="FILE",
+                       help="replace the table between the bench-results markers in FILE (e.g. docs/results.md)")
+    cgb = bench.add_argument_group("CADGenBench (see docs/cadgenbench.md)")
+    cgb.add_argument("--cadgenbench", metavar="DATA_DIR",
+                     help="run the CADGenBench samples in DATA_DIR (a download of HuggingAI4Engineering/"
+                          "cadgenbench-data) and package one output.step per sample for submission; --task "
+                          "selects samples, --category generation/editing")
+    cgb.add_argument("--submitter", help="submitter_name in the submission's meta.json")
+    cgb.add_argument("--submission-name", help="submission_name in meta.json (default: the profile's model)")
+    cgb.add_argument("--agent-url", help="agent_url in meta.json (default: this project's repository)")
+    cgb.add_argument("--agree-to-publish", action="store_true",
+                     help="set agree_to_publish in meta.json (the leaderboard rejects the zip without it; "
+                          "nothing is uploaded either way)")
     bench.set_defaults(func=cmd_bench)
 
     mcp = sub.add_parser("mcp", help="MCP server over stdio for Claude Desktop, Claude Code, Cursor, ... (needs FreeCAD)",
@@ -536,7 +719,9 @@ def build_parser() -> argparse.ArgumentParser:
         p.set_defaults(func=func)
     models = sub.add_parser("models", help="list models available to a profile")
     models.add_argument("--profile")
+    add_allow_flag(models)
     models.set_defaults(func=cmd_models, model=None)
+    add_consent_parser(sub)
     return ap
 
 
@@ -549,7 +734,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     return int(args.func(args) or 0)
 
 
-_COMMANDS = ("app", "chat", "serve", "bench", "mcp", "profiles", "tools", "config-path", "models")
+_COMMANDS = ("app", "chat", "serve", "bench", "mcp", "profiles", "tools", "config-path", "models", "consent",
+             "install-freecad")
 
 
 def _default_to_app(argv: List[str]) -> List[str]:

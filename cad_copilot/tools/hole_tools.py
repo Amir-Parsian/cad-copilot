@@ -19,12 +19,15 @@ from typing import Any, Dict, List, Optional, Sequence
 from . import standards
 from .fc import FreeCADContext, parse_subelements, r, rv
 from .modeling_tools import _label, _set_if, is_partdesign_feature, pd_base_feature
-from .registry import ToolError, ToolRegistry, array, boolean, enum, num, string
+from .registry import Measured, ToolError, ToolRegistry, array, boolean, enum, num, string
 from .sketch_tools import _support_prop
+from .units import MM_PER_INCH, fmt_inch
 
 KINDS = ["clearance", "tapped", "plain"]
 HEADS = ["none", "counterbore", "countersink"]
 DRILL_POINTS = ["flat", "angled"]
+UNITS = ["mm", "in"]
+LENGTH_ARGS = ("diameter", "depth", "head_diameter", "head_depth", "thread_depth")
 INTENT_PROPERTY = "CopilotHoles"
 PLANE_TOLERANCE = 0.05  # mm: how far a position may be off the face's plane (rounding)
 
@@ -39,8 +42,8 @@ def _mm(x: float) -> str:
 @dataclass
 class HoleSpec:
     kind: str
-    size: Optional[str]  # metric size such as "M3", or None for a custom diameter
-    fit: Optional[str]  # clearance holes with a metric size only
+    size: Optional[str]  # standard size such as "M3" or "1/4-20 UNC", or None for a custom diameter
+    fit: Optional[str]  # clearance holes with a standard size only
     drill: float  # diameter of the drilled (cylindrical) part
     drill_standard: Optional[str]
     head: str  # none / counterbore / countersink
@@ -52,6 +55,13 @@ class HoleSpec:
     depth: Optional[float] = None
     drill_point: str = "flat"
     model_thread: bool = False
+    thread_depth: Optional[float] = None  # tapped blind holes: thread shorter than the drilled depth
+    units: str = "mm"  # units the hole was given in (inch sizes and units='in' also report inches)
+    drill_name: Optional[str] = None  # stock drill of an inch size, e.g. '#7' or 'F'
+
+    @property
+    def inch(self) -> bool:
+        return self.units == "in" or (self.size is not None and standards.is_inch(self.size))
 
     @property
     def threaded(self) -> bool:
@@ -77,12 +87,17 @@ class HoleSpec:
         out["drill_diameter"] = r(self.drill)
         if self.drill_standard:
             out["drill_standard"] = self.drill_standard
+        if self.drill_name:
+            out["drill"] = self.drill_name
         if self.threaded and self.size:
             out["thread"] = {
                 "designation": standards.thread_designation(self.size),
-                "pitch": standards.pitch(self.size),
+                "pitch": r(standards.pitch(self.size)),
                 "modeled": self.model_thread,
             }
+            tpi = standards.threads_per_inch(self.size)
+            if tpi:
+                out["thread"]["tpi"] = tpi
         if self.head != "none":
             head: Dict[str, Any] = {"type": self.head, "diameter": r(self.head_diameter or 0)}
             if self.head == "counterbore":
@@ -100,11 +115,64 @@ class HoleSpec:
             out["drill_point"] = self.drill_point
             if self.drill_point == "angled":
                 out["drill_point_angle"] = standards.DRILL_POINT_ANGLE
+        if self.thread_depth is not None:
+            out["thread_depth"] = r(self.thread_depth)
+        if self.inch:
+            out["inch"] = self.inch_summary()
+        out["callout"] = self.callout()
         return out
+
+    def inch_summary(self) -> Dict[str, Any]:
+        """The hole's dimensions in inches (3 decimals), for inch screws and holes given in inches."""
+        def i(mm: Optional[float]) -> Optional[float]:
+            return None if mm is None else round(mm / MM_PER_INCH, 4)
+
+        out: Dict[str, Any] = {"drill_diameter": i(self.drill)}
+        if self.through_all:
+            out["depth"] = "through_all"
+        else:
+            out["depth"] = i(self.depth)
+        if self.thread_depth is not None:
+            out["thread_depth"] = i(self.thread_depth)
+        if self.head != "none":
+            out["head_diameter"] = i(self.head_diameter)
+            out["head_depth"] = i(self.head_depth)
+        return out
+
+    def callout(self) -> str:
+        """The drawing note for one hole, e.g. 'Ø3.4 THRU ⌴ Ø6.5 ↧3.3' or 'Ø.201 ↧.50, 1/4-20 UNC-2B ↧.38'."""
+        from .drawing_geometry import hole_callout
+
+        head = None
+        if self.head != "none":
+            head = {"kind": self.head, "diameter": self.head_diameter, "depth": self.head_depth,
+                    "angle": self.countersink_angle}
+        thread = None
+        if self.threaded and self.size:
+            thread = standards.thread_designation(self.size) if self.inch else standards.normalize_size(self.size)
+        return hole_callout(1, self.drill, thread, self.through_all, self.depth, head, self.thread_depth, self.inch)
+
+
+def _lengths(a: Dict[str, Any]) -> Dict[str, Any]:
+    """``a`` with its length arguments in mm: plain numbers are in ``units``; strings with a unit ('0.5 in')
+    were converted by the registry already (they arrive as :class:`Measured`)."""
+    units = a.get("units") or "mm"
+    if units not in UNITS:
+        raise ToolError("unknown units %r; use mm or in" % units)
+    if units == "mm":
+        return a
+    out = dict(a)
+    for k in LENGTH_ARGS:
+        v = out.get(k)
+        if v is not None and not isinstance(v, Measured):
+            out[k] = float(v) * MM_PER_INCH
+    return out
 
 
 def resolve_spec(a: Dict[str, Any]) -> HoleSpec:
     """Validate the size / kind / fit / head / depth arguments and look up the standard dimensions."""
+    a = _lengths(a)
+    units = a.get("units") or "mm"
     raw_size = a.get("size")
     size: Optional[str] = None
     if raw_size not in (None, "") and str(raw_size).strip().lower() != "custom":
@@ -119,33 +187,41 @@ def resolve_spec(a: Dict[str, Any]) -> HoleSpec:
 
     fit: Optional[str] = None
     drill_standard: Optional[str] = None
+    drill_name: Optional[str] = None
+    inch = size is not None and standards.is_inch(size)
     if kind == "tapped":
         if size is None:
-            raise ToolError("tapped holes need a metric size such as M5 (custom thread sizes are not supported)")
+            raise ToolError("tapped holes need a standard size such as M5 or 1/4-20 UNC (custom thread sizes are "
+                            "not supported)")
         drill = standards.tap_drill(size)
-        drill_standard = "ISO 2306 tap drill"
+        drill_standard = standards.tap_drill_standard(size)
+        drill_name = standards.tap_drill_name(size)
         if diameter is not None and abs(float(diameter) - drill) > 1e-6:
             raise ToolError(
-                "an %s tapped hole is drilled at %s mm (ISO 2306); diameter cannot change that. Use kind='plain' "
-                "for a hole of your own diameter" % (size, _mm(drill))
+                "%s %s tapped hole is drilled at %s (%s); diameter cannot change that. Use kind='plain' "
+                "for a hole of your own diameter" % ("a" if inch else "an", size, _both(drill, inch), drill_standard)
             )
     elif kind == "plain" or size is None:
         if diameter is None:
-            raise ToolError("give 'diameter' (mm) for a plain hole or size='custom', or give a metric size such as M4")
+            raise ToolError("give 'diameter' for a plain hole or size='custom', or give a standard size such as M4 "
+                            "or #10-32")
         drill = float(diameter)
         if drill <= 0:
             raise ToolError("diameter must be positive")
-    else:  # clearance hole for a metric screw
+    else:  # clearance hole for a screw
         fit = a.get("fit") or "normal"
         if fit not in standards.FITS:
             raise ToolError("unknown fit %r; use one of %s" % (fit, ", ".join(standards.FITS)))
+        if not standards.has_clearance(size):
+            raise ToolError("ASME B18.2.8 has no clearance hole for %s; use kind='plain' with a diameter" % size)
         drill = standards.clearance(size, fit)
-        drill_standard = "ISO 273 %s" % fit
+        drill_standard = standards.clearance_standard(size, fit)
+        drill_name = standards.clearance_drill_name(size, fit)
         if diameter is not None and abs(float(diameter) - drill) > 1e-6:
             raise ToolError(
-                "the %s %s clearance hole is %s mm (ISO 273); diameter cannot change that. Use fit "
-                "(close %s / normal %s / loose %s mm), or kind='plain' with your own diameter"
-                % (size, fit, _mm(drill), *(_mm(standards.clearance(size, f)) for f in standards.FITS))
+                "the %s %s clearance hole is %s (%s); diameter cannot change that. Use fit (%s), or "
+                "kind='plain' with your own diameter"
+                % (size, fit, _both(drill, inch), drill_standard.rsplit(" ", 1)[0], _fits(size, inch))
             )
 
     if a.get("model_thread") and kind != "tapped":
@@ -165,11 +241,40 @@ def resolve_spec(a: Dict[str, Any]) -> HoleSpec:
     if through_all:
         drill_point = "flat"
 
+    thread_depth: Optional[float] = None
+    if a.get("thread_depth") is not None:
+        if kind != "tapped":
+            raise ToolError("thread_depth only applies to kind='tapped'")
+        if through_all:
+            raise ToolError("thread_depth only applies to blind tapped holes; a through hole is threaded all the way")
+        thread_depth = float(a["thread_depth"])
+        if thread_depth <= 0:
+            raise ToolError("thread_depth must be positive")
+        if depth is not None and thread_depth > depth + 1e-9:
+            raise ToolError("thread_depth (%s) cannot be more than the hole depth (%s)"
+                            % (_both(thread_depth, inch or units == "in"), _both(depth, inch or units == "in")))
+
     spec = HoleSpec(kind=kind, size=size, fit=fit, drill=drill, drill_standard=drill_standard, head="none",
                     through_all=through_all, depth=depth, drill_point=drill_point,
-                    model_thread=bool(a.get("model_thread")))
+                    model_thread=bool(a.get("model_thread")), thread_depth=thread_depth, units=units,
+                    drill_name=drill_name)
     _resolve_head(spec, a)
     return spec
+
+
+def _fits(size: str, inch: bool) -> str:
+    """'close 3.2 / normal 3.4 / loose 3.6 mm', or for inch sizes 'close .266 / normal .281 / loose .297 in'."""
+    values = [standards.clearance(size, f) for f in standards.FITS]
+    if inch:
+        return "%s in" % " / ".join("%s %s" % (f, fmt_inch(v / MM_PER_INCH, 3)) for f, v in zip(standards.FITS, values))
+    return "%s mm" % " / ".join("%s %s" % (f, _mm(v)) for f, v in zip(standards.FITS, values))
+
+
+def _both(mm: float, inch: bool) -> str:
+    """'5.5 mm', or for inch holes '.201 in (5.105 mm)'."""
+    if not inch:
+        return "%s mm" % _mm(mm)
+    return "%s in (%s mm)" % (fmt_inch(mm / MM_PER_INCH, 3), _mm(mm))
 
 
 def _resolve_head(spec: HoleSpec, a: Dict[str, Any]) -> None:
@@ -185,7 +290,7 @@ def _resolve_head(spec: HoleSpec, a: Dict[str, Any]) -> None:
     spec.head = head
     # The standard heads are for screws passing through the hole; a tapped hole has no screw head in it.
     use_table = spec.size is not None and spec.kind != "tapped"
-    label = spec.size or "a custom size"
+    label = (standards.nominal_size(spec.size) if spec.size else None) or "a custom size"
     if head == "counterbore":
         if angle is not None:
             raise ToolError("countersink_angle only applies to head='countersink'")
@@ -196,7 +301,7 @@ def _resolve_head(spec: HoleSpec, a: Dict[str, Any]) -> None:
         spec.head_diameter = float(hd) if hd is not None else table[0]
         spec.head_depth = float(hdepth) if hdepth is not None else table[1]
         if table is not None and hd is None and hdepth is None:
-            spec.head_standard = standards.COUNTERBORE_STANDARD
+            spec.head_standard = standards.counterbore_standard(spec.size)
         if spec.head_depth <= 0:
             raise ToolError("head_depth must be positive")
     else:
@@ -207,22 +312,24 @@ def _resolve_head(spec: HoleSpec, a: Dict[str, Any]) -> None:
         if table2 is None and hd is None:
             why = "tapped holes" if spec.kind == "tapped" else label
             raise ToolError("there is no standard countersink for %s; give head_diameter (and countersink_angle, "
-                            "default 90)" % why)
+                            "default 90, 82 for inch sizes)" % why)
         spec.head_diameter = float(hd) if hd is not None else table2[0]
-        spec.countersink_angle = float(angle) if angle is not None else standards.COUNTERSINK_ANGLE
+        default_angle = table2[1] if table2 is not None else (
+            standards.INCH_COUNTERSINK_ANGLE if spec.inch else standards.COUNTERSINK_ANGLE)
+        spec.countersink_angle = float(angle) if angle is not None else default_angle
         if not 0 < spec.countersink_angle < 180:
             raise ToolError("countersink_angle must be between 0 and 180 degrees")
         if table2 is not None and hd is None and angle is None:
-            spec.head_standard = standards.COUNTERSINK_STANDARD
+            spec.head_standard = standards.countersink_standard(spec.size)
     if spec.head_diameter <= spec.drill:
-        raise ToolError("head_diameter (%s mm) must be larger than the drill diameter (%s mm)"
-                        % (_mm(spec.head_diameter), _mm(spec.drill)))
+        raise ToolError("head_diameter (%s) must be larger than the drill diameter (%s)"
+                        % (_both(spec.head_diameter, spec.inch), _both(spec.drill, spec.inch)))
     if head == "countersink":
         half = math.radians(spec.countersink_angle / 2.0)
         spec.head_depth = (spec.head_diameter - spec.drill) / 2.0 / math.tan(half)
     if not spec.through_all and spec.depth is not None and spec.head_depth >= spec.depth:
-        raise ToolError("the %s is %s mm deep, but the hole is only %s mm deep; increase depth or use through_all"
-                        % (head, _mm(spec.head_depth), _mm(spec.depth)))
+        raise ToolError("the %s is %s deep, but the hole is only %s deep; increase depth or use through_all"
+                        % (head, _both(spec.head_depth, spec.inch), _both(spec.depth, spec.inch)))
 
 
 # --------------------------------------------------------------------------
@@ -308,14 +415,18 @@ def register(reg: ToolRegistry) -> None:
     @reg.tool(
         "hole",
         """
-        Drill holes into a planar face: clearance holes for metric screws (ISO 273 close/normal/loose
-        fit), tapped holes (ISO tap drill, cosmetic thread unless model_thread) or plain holes of any
-        diameter, each optionally counterbored (ISO 4762 socket head defaults) or countersunk (ISO 10642,
-        90 deg). Holes go along the face's inward normal; depth is measured from the face to the end
-        of the cylindrical part (an angled drill point adds a 118 deg cone below). Inside a PartDesign
-        Body this creates a PartDesign::Hole; for Part solids it cuts an equivalent solid. Use it
-        instead of sketch + pocket for screw holes. Find the face and points on it with get_topology
-        or measure. Sizes: M1.6 to M24 (coarse).
+        Drill holes into a planar face: clearance holes for screws (close/normal/loose fit per ISO 273
+        or, for inch screws, ASME B18.2.8), tapped holes (standard tap drill, cosmetic thread unless
+        model_thread) or plain holes of any diameter, each optionally counterbored (socket head cap
+        screw defaults: ISO 4762 / ASME B18.3) or countersunk (ISO 10642 90 deg / ASME B18.3 flat
+        head 82 deg). Holes go along the face's inward normal; depth is measured from the face to the
+        end of the cylindrical part (an angled drill point adds a 118 deg cone below). Inside a
+        PartDesign Body this creates a PartDesign::Hole; for Part solids it cuts an equivalent solid.
+        Use it instead of sketch + pocket for screw holes. Find the face and points on it with
+        get_topology or measure. Sizes: metric M1.6 to M24 (coarse) and inch #0 to 1 in, UNC, UNF and
+        UNEF ('1/4-20 UNC', '#10-32', '1/2-13'). Lengths are mm unless units='in' (positions are
+        always document coordinates in mm); a value may also carry its unit, e.g. depth '0.5 in'.
+        The result gives the drawing callout and, for inch holes, the sizes in inches.
         """,
         {
             "object": string("Body, PartDesign feature or Part solid to drill into."),
@@ -326,18 +437,28 @@ def register(reg: ToolRegistry) -> None:
                 "and measure report for 'object'. Within 0.05 mm of the face's plane.",
                 minItems=1,
             ),
-            "size": enum("Metric screw size, or 'custom' with 'diameter'.", standards.SIZES + ["custom"]),
+            "size": string("Screw size: metric M1.6 to M24 (e.g. 'M5'), inch #0 to 1 in as '1/4-20 UNC', "
+                           "'#10-32 UNF', '1/2-13' or '3/8 UNF' (UNC if no pitch or series is given), or 'custom' "
+                           "with 'diameter'."),
             "kind": enum("clearance (screw passes through; default with a size), tapped (threaded) or plain "
                          "(uses 'diameter'; default without a size).", KINDS),
-            "fit": enum("Clearance fit per ISO 273 (clearance holes only).", standards.FITS, default="normal"),
-            "diameter": num("Hole diameter (mm) for kind=plain or size=custom.", minimum=0),
-            "depth": num("Hole depth from the face (mm); ignored with through_all.", minimum=0),
+            "fit": enum("Clearance fit per ISO 273 / ASME B18.2.8 (clearance holes only).", standards.FITS,
+                        default="normal"),
+            "diameter": num("Hole diameter for kind=plain or size=custom (mm, or inches with units='in').",
+                            minimum=0),
+            "depth": num("Hole depth from the face (mm, or inches with units='in'); ignored with through_all.",
+                         minimum=0),
+            "thread_depth": num("Tapped blind holes: thread depth, when shorter than the drilled depth (mm, or "
+                                "inches with units='in').", minimum=0),
+            "units": enum("Units of diameter, depth, thread_depth, head_diameter and head_depth: mm (default) or "
+                          "in.", UNITS, default="mm"),
             "through_all": boolean("Drill through the whole part.", default=False),
             "head": enum("Counterbore or countersink for the screw head; dimensions default from the size.",
                          HEADS, default="none"),
-            "head_diameter": num("Override: counterbore / countersink diameter at the face (mm).", minimum=0),
-            "head_depth": num("Override: counterbore depth (mm).", minimum=0),
-            "countersink_angle": num("Override: countersink included angle in degrees (default 90).", minimum=0),
+            "head_diameter": num("Override: counterbore / countersink diameter at the face (mm, or in).", minimum=0),
+            "head_depth": num("Override: counterbore depth (mm, or in).", minimum=0),
+            "countersink_angle": num("Override: countersink included angle in degrees (default 90; 82 for inch "
+                                     "sizes).", minimum=0),
             "model_thread": boolean("Tapped holes: model the real thread geometry (slow) instead of a cosmetic "
                                     "thread. PartDesign only.", default=False),
             "drill_point": enum("Bottom of blind holes: flat, or angled (118 deg drill point).", DRILL_POINTS,
@@ -519,22 +640,27 @@ def _partdesign_hole(ctx: FreeCADContext, a, spec: HoleSpec, obj, body, base, fa
 
 def _configure_pd_hole(feat, spec: HoleSpec, notes: List[str]) -> None:
     """Set PartDesign::Hole properties. Names and enumeration values differ between FreeCAD versions."""
-    metric = spec.size is not None and spec.kind in ("clearance", "tapped")
+    metric = spec.size is not None and spec.kind in ("clearance", "tapped")  # a standard size (metric or inch)
     if metric:
-        if not _pick_enum(feat, "ThreadType", ["ISOMetricProfile"]) or not _pick_enum(feat, "ThreadSize", [spec.size], prefix=True):
+        thread_type, thread_size = standards.freecad_thread(spec.size)
+        if not _pick_enum(feat, "ThreadType", [thread_type]) or not _pick_enum(feat, "ThreadSize", [thread_size],
+                                                                              prefix=thread_type.startswith("ISO")):
             notes.append("this FreeCAD has no %s in its hole table, so the hole was made as a plain dia %s mm hole "
                          "(the %s intent is kept in %s)" % (spec.size, _mm(spec.drill), spec.kind, INTENT_PROPERTY))
             metric = False
     if metric:
         _set_if(feat, "Threaded", spec.threaded)
         if spec.threaded:
-            _pick_enum(feat, "ThreadClass", [standards.INTERNAL_THREAD_CLASS])
+            _pick_enum(feat, "ThreadClass", [standards.thread_class(spec.size)])
             _set_if(feat, "ModelThread", spec.model_thread) or _set_if(feat, "ModelActualThread", spec.model_thread)
             _set_if(feat, "CosmeticThread", not spec.model_thread)
+            if spec.thread_depth is not None and hasattr(feat, "ThreadDepth"):
+                if _pick_enum(feat, "ThreadDepthType", ["Dimension"]):
+                    feat.ThreadDepth = spec.thread_depth
+                else:  # pragma: no cover - older FreeCAD
+                    notes.append("this FreeCAD cannot limit the thread depth; it is recorded in %s" % INTENT_PROPERTY)
         else:
             _pick_enum(feat, "ThreadFit", _FIT_ENUMS[spec.fit or "normal"])
-        if not spec.model_thread and abs(feat.Diameter.Value - spec.drill) > 1e-6:
-            feat.Diameter = spec.drill  # keep the tool's tables authoritative
     else:
         _pick_enum(feat, "ThreadType", ["None"])
         _set_if(feat, "Threaded", False)
@@ -560,6 +686,10 @@ def _configure_pd_hole(feat, spec: HoleSpec, notes: List[str]) -> None:
     _set_if(feat, "DrillPointAngle", standards.DRILL_POINT_ANGLE)
     _set_if(feat, "DrillForDepth", False)
     _set_if(feat, "Tapered", False)
+    # Last: FreeCAD recomputes the diameter from its own tables when the thread, fit or hole cut changes (its
+    # inch clearances are rounded to 0.1 mm). Keep the tool's tables authoritative.
+    if metric and not spec.model_thread and abs(feat.Diameter.Value - spec.drill) > 1e-6:
+        feat.Diameter = spec.drill
 
 
 def _part_hole(ctx: FreeCADContext, a, spec: HoleSpec, target, points, axis, warnings):

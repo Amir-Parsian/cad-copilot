@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from .. import ICON_PATH
 
-COMMANDS = ["CadCopilot_TogglePanel", "CadCopilot_NewChat", "CadCopilot_Settings", "CadCopilot_McpServer"]
+COMMANDS = ["CadCopilot_TogglePanel", "CadCopilot_NewChat", "CadCopilot_Search", "CadCopilot_Settings",
+            "CadCopilot_McpServer"]
 _registered = False
 
 
@@ -34,6 +35,26 @@ class _NewChat:
 
         show_panel()
         get_dock().widget().new_chat()
+
+    def IsActive(self):  # noqa: N802
+        return True
+
+
+class _Search:
+    """The panel's search. Its keys, Ctrl+K as in the desktop app, are the panel's own application shortcut
+    (FreeCAD has no Ctrl+K), so they work before this command is in a menu."""
+
+    def GetResources(self):  # noqa: N802
+        return {"Pixmap": ICON_PATH, "MenuText": "Copilot search (Ctrl+K)...",
+                "ToolTip": "Search the copilot's commands, what it can do, projects and the document's objects"}
+
+    def Activated(self):  # noqa: N802
+        from .panel import get_dock, show_panel
+
+        show_panel()
+        workspace = getattr(get_dock().widget(), "workspace", None)
+        if workspace is not None:
+            workspace.open_search()
 
     def IsActive(self):  # noqa: N802
         return True
@@ -77,6 +98,7 @@ def register() -> None:
 
     FreeCADGui.addCommand("CadCopilot_TogglePanel", _TogglePanel())
     FreeCADGui.addCommand("CadCopilot_NewChat", _NewChat())
+    FreeCADGui.addCommand("CadCopilot_Search", _Search())
     FreeCADGui.addCommand("CadCopilot_Settings", _Settings())
     FreeCADGui.addCommand("CadCopilot_McpServer", _McpServer())
     _registered = True
@@ -86,7 +108,8 @@ class _Manipulator:
     """Adds the copilot toggle to the Tools menu of every workbench (FreeCAD 0.21+)."""
 
     def modifyMenuBar(self):  # noqa: N802
-        return [{"append": "CadCopilot_TogglePanel", "menuItem": "Std_DlgParameter"}]
+        return [{"append": "CadCopilot_TogglePanel", "menuItem": "Std_DlgParameter"},
+                {"append": "CadCopilot_Search", "menuItem": "CadCopilot_TogglePanel"}]
 
 
 _manipulator = None

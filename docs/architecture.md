@@ -25,12 +25,12 @@
 
 | Layer | Depends on | Notes |
 |---|---|---|
-| `llm` | stdlib | Neutral `Message` model; one adapter per wire protocol |
+| `llm` | stdlib | Neutral `Message` model; one adapter per wire protocol; every request passes the consent gate for remote services (`consent.py`, see [addon-index.md](addon-index.md)) |
 | `drawing2d` | stdlib | 2D geometry, DXF and SVG readers and writers (no FreeCAD) |
 | `tools` | `llm.types`, `drawing2d`; FreeCAD imported lazily | Registry, validation, FreeCAD tool modules |
 | `agent` | `llm`, `tools` | UI-agnostic loop with event callbacks and an executor hook |
 | `scene` | `tools`; FreeCAD imported lazily | The model as named triangles, colours, software renderer, PNG; the page's design tree and properties |
-| `gui` | everything; Qt | Panel, settings, commands |
+| `gui` | everything; Qt | Panel, settings, commands; projects, ribbon, properties and search in the panel ([addon-panel.md](addon-panel.md)) |
 | `web` | `agent`, `tools`; stdlib HTTP | Projects, uploads/downloads, chat over Server-Sent Events, the interface (HTML/JS), settings |
 | `desktop` | stdlib; `config` for paths | The desktop app's launcher: finds FreeCAD, runs it as the engine, opens the window. Never imports FreeCAD |
 | `bench` | `agent`, `tools`; FreeCAD imported lazily | Benchmark tasks, checks, measuring, runner, cassettes, reports |
@@ -124,12 +124,33 @@ The agent reports compaction with `AgentEvent("status", {"state": "compacting"})
 `AgentEvent("compacted", {...})`. Conversations are saved in session format 2 with the checkpoint in
 `meta["checkpoint"]`; format 1 files still load.
 
+### Cost control
+`agent/usage.py` prices every model call (`CostMeter`, with prices from `llm/pricing.py`), keeps the
+totals on disk (`UsageLedger`: per project in the web app) and checks the budgets before each model call;
+the agent reports them in `usage` events (`cost`) and `budget` events. `agent/guard.py` is the loop guard:
+after each step it compares the tool calls, their results and the document's fingerprint
+(`FreeCADContext.document_fingerprint`) with the steps before, and either appends a nudge to the tool
+results or ends the turn with status "loop" (`loop_guard` events). `agent/toolsets.py` is the opt-in lean
+tool set (`load_tools`). Request bodies keep a stable prefix for prompt caching; Anthropic gets cache
+breakpoints after the system prompt and at the end of the request. Measurements and numbers:
+[cost.md](cost.md).
+
 ### Portable tool schemas
 Tool schemas use only what every provider accepts: no type unions, no free-form objects (the registry
 enforces this). Gemini gets an automatically reduced OpenAPI-subset copy. Arguments are validated and
 leniently coerced before a tool runs: numeric strings, JSON-encoded arrays, a single value where a list
 was expected, case-insensitive enums. Different models make different small mistakes, so this keeps
 tools simple and models on track.
+
+### User attachments (images and PDFs)
+A user message can carry `ImageBlock`s and `DocumentBlock`s (PDF) before its text. `llm/attachments.py`
+checks them (type from the file signature, bytes, pixels, PDF pages) and decides from the profile what a
+model accepts (`Provider.supports_images` / `supports_documents`: options `vision` and `pdf`, else by
+provider and model name). Front-ends refuse what the model cannot take with a message for the user; an
+adapter that still meets one (a conversation continued on another model) sends a text note instead.
+Compaction treats them like screenshots (`images_upto`). The web app stores them content-addressed in
+`<project>/attachments/` (`web/attachments.py`); the page and the panel scale large images down before
+upload, since the standard library cannot. See [attachments.md](attachments.md).
 
 ### Transactions and rollback
 `FreeCADContext.invoke()` wraps every tool marked `mutates=True`:
@@ -276,6 +297,10 @@ is the same page the web app serves, so there is one UI to maintain.
   the usual installation places per platform. `--freecad` or `$CAD_COPILOT_FREECAD` narrow the search
   to one path. The launcher starts the candidates in turn and keeps the first whose server answers;
   that one is remembered in `<projects>/.app/freecad.json`.
+- **Getting FreeCAD** (`desktop/install_freecad.py`). `cad-copilot install-freecad`, and the launcher
+  when it finds no FreeCAD at a terminal, download FreeCAD's official release for the platform from
+  FreeCAD's GitHub releases, check it against GitHub's SHA-256 digest and install it per user where
+  `candidates()` looks (see [install.md](install.md)).
 - **Starting it** (`desktop/engine.py`). FreeCAD runs `engine_boot.py`, which gets everything through
   the environment (`CAD_COPILOT_ROOT`, `CAD_COPILOT_ENGINE_ARGS`, `CAD_COPILOT_TOKEN`), calls
   `cli.main` and then leaves with `os._exit`, because `freecadcmd` would otherwise drop to its
@@ -342,6 +367,19 @@ is the same page the web app serves, so there is one UI to maintain.
   reconnects (or reloads) replays from where it stopped (`Last-Event-ID`). The saved conversation uses
   the session format from `agent/session.py`, and `transcript_entries` turns it back into the page's
   rows.
+- **The conversation around the messages** (`web/conversation.py`). Images in the conversation
+  (`capture_view` screenshots) are saved as files in `<data>/<id>/images/`, named by a hash of their
+  content, and `conversation.json` refers to them (`{"type": "image", "file": ...}`); the store puts the
+  data back when the agent loads it, and the transcript gets the names only (`GET .../images/<name>`).
+  Errors and "Stopped." are not messages, so they are saved in the conversation's meta data with the
+  position they were shown at (`notices`, `at = [message, block]`). **Retry** and **Edit**
+  (`rerun_turn`) find the request's start (`user_turns`: its context block, possibly inside a user
+  message the agent merged after a failed step), restore the model version that was current when the
+  request started (`_rewind_plan` asks the version history, `history.py`, for `version_before_turn`;
+  the restore is a new version, so Undo brings the later model back; when that version is not in the
+  history and the request changed the model, the user confirms first), keep the old conversation in
+  `branches/`, cut the log there (`truncate`; the compaction checkpoint is dropped if it summarized
+  past the cut) and start a new turn with the request's text and selection.
 - **Downloads** export the visible top-level shapes to a temporary file (`saveCopy` for FCStd).
   Assemblies, App::Part containers and links count as one object each; STEP keeps their structure
   (`Import.export`), and a container that was moved as a whole is wrapped in a temporary App::Part in
@@ -400,6 +438,15 @@ is the same page the web app serves, so there is one UI to maintain.
   names are checked before FreeCAD is asked. The page asks when the pick changes and again after every
   mesh refetch (after the viewer has dropped picks whose object changed), and keeps the last answer
   while a new one is on its way.
+- **Editing properties.** Rows the user can change carry `prop` (a `set_property` path such as `Length`,
+  `Placement`, `Constraints.width`) and `edit` (`kind`, the editor's starting text, enumeration
+  `options`, the bound `expression`); sketches add a *Dimensions* section. `tools/values.py` parses the
+  text (units, vectors, placements, `=expression`) without FreeCAD and `tools/property_edit.py` applies it:
+  read-only properties (editor mode or status) are refused with the reason, a plain value removes the
+  expressions on that path, above and below it. `static/propedit.js` draws the editors and the design
+  tree's feature buttons and sends each edit as a ribbon command (`set_property`, `suppress_feature`,
+  `reorder_feature`, `set_tip`, `reattach_sketch` are in `COMMAND_TOOLS`), so it gets the same undo step,
+  rollback, save and note for the copilot. See [editing.md](editing.md).
 - **Search (Ctrl+K).** `static/search.js` is a command palette: a modal `<dialog>` with a combobox
   and a listbox (`aria-activedescendant`), and the matching. Text is folded (case, accents,
   separators) to one UTF-16 unit per code point, so match positions are positions in the shown text.
@@ -444,6 +491,18 @@ is the same page the web app serves, so there is one UI to maintain.
   the file kind `2d`, as uploaded drawings do; a PDF has the kind `drawing`, which is listed and
   downloaded but never imported. The page previews SVG files through an `<img>`, so an SVG (uploaded
   ones included) cannot run scripts; file downloads also carry a sandboxing Content-Security-Policy.
+- **First run** ([user guide](first-run.md)). `static/welcome.js` draws the welcome screen, the starters
+  in an empty conversation, the banner on demo projects and the "connect a model" card that `send()`
+  shows instead of posting when no profile is ready. `GET /api/welcome` lists the template cards
+  (`web/templates.py`, filtered by the tools on offer like the search's features) and the demos
+  (`web/demos.py`). `POST /api/welcome/template` makes a project (optionally with a sample file from
+  `resources/samples`); the page puts the starter request in the message box. `POST /api/welcome/demo`
+  makes a project marked `demo` and plays the demo's prompts in one `Turn`: `_demo_agent` builds the
+  project's agent with the recording's own adapter and `PacedReplay` (a `ReplayHttp` that paces the
+  replies) as its HTTP client, every tool offered and compaction off (a summary request is not in the
+  recording); the tool calls go through the usual executor on the FreeCAD thread. The next chat turn
+  goes through `_prepare_agent`, which swaps in the user's provider, tools and settings and keeps the
+  history.
 - **Security.** Changes need an `X-CAD-Copilot` request header, which other web sites cannot send
   without a CORS preflight that the server never grants. On a loopback address the `Host` header must
   be a loopback name (DNS-rebinding guard). Upload names are reduced to a plain file name, and file
@@ -452,13 +511,18 @@ is the same page the web app serves, so there is one UI to maintain.
 
 ## Drawings (TechDraw)
 
-`create_drawing`, `add_dimensions`, `add_section_view`, `export_drawing` and `get_drawing_info` make
-2D drawings with TechDraw ([user guide](drawings.md)). They are split over four modules:
+`create_drawing`, `add_dimensions`, `add_section_view`, `add_detail_view`, `set_tolerance`,
+`update_drawing`, `export_drawing` and `get_drawing_info` make 2D drawings with TechDraw
+([user guide](drawings.md)). They are split over these modules:
 
 | Module | What it does | Needs FreeCAD |
 |---|---|---|
-| `drawing_sheet.py` | sheet sizes and scales, title-block template, view layout, dimension drawing, SVG and PDF writer | no |
+| `drawing_sheet.py` | sheet sizes and scales, frame, zones and title-block template, view layout, dimension drawing (with stacked tolerances), the canvas with layers, SVG and PDF writer | no |
+| `drawing_annotations.py` | tolerance formats, centre marks and lines, bolt circles, detail outlines, balloons, parts list, notes | no |
+| `drawing_dxf.py` | the canvas as DXF R12 with layers, line types and DIMENSION blocks | no |
+| `standards.py` | ISO 286 fits and ISO 2768 general tolerances (with the screw and hole tables) | no |
 | `drawing_geometry.py` | view edges and vertices, 3D-to-view mapping, hole detection and callouts, waiting for projections | inside functions |
+| `drawing_features.py` | centre lines and bolt circles of a view, detail scales, balloon anchors, parts-list rows, tolerances on dimensions | inside functions |
 | `drawing_pages.py` | page settings, layout of a page's views, dimension placement, automatic dimensions, built-in page renderer | inside functions |
 | `drawing_tools.py` | the tools | inside functions |
 
@@ -488,13 +552,27 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
   of the view they belong to (`CopilotPlace`) and what they measure (`CopilotRole`, used to avoid
   duplicates). Each `add_dimensions` call stacks them again by size, recomputes the margins and
   lays the page out again.
-- **Exports.** DXF comes from `TechDraw.writeDXFPage`, which works without the GUI. PDF and SVG come
-  from `TechDrawGui` when the GUI runs: the page's window is opened first (exporting a page that was
-  never opened crashes FreeCAD 26.x), and the previously active window (usually the 3D view, which
-  `capture_view` needs) is activated again. Headless, `render_page()` redraws the page from the
-  projected edges and `to_svg()` / `to_pdf()` write it. The PDF writer covers what drawings need:
-  lines, Bezier curves, filled arrowheads and Helvetica text in WinAnsi encoding. Symbols that
-  fonts may lack (⌴ ⌵ ↧) are drawn as lines.
+- **Exports.** `render_page()` draws the page onto a `Canvas` (sheet, projected edges, centre lines,
+  sections, details, dimensions, balloons, parts list, notes), each item on a layer and each
+  dimension in a group with its DXF geometry; `to_svg()`, `to_pdf()` and `to_dxf()` write it, so the
+  three formats show the same sheet, with or without the GUI. The PDF writer covers what drawings
+  need: lines, Bezier curves, filled arrowheads and Helvetica text in WinAnsi encoding. Symbols
+  that fonts may lack (⌴ ⌵ ↧) are drawn as lines. `TechDraw.writeDXFPage` (no frame or title
+  block) and `TechDrawGui`'s PDF/SVG export are kept behind `renderer: "freecad"`, and the GUI
+  export is used automatically for pages with TechDraw objects the renderer does not know. For the
+  GUI export the page's window is opened first (exporting a page that was never opened crashes
+  FreeCAD 26.x), and the previously active window (usually the 3D view, which `capture_view`
+  needs) is activated again.
+- **Annotations TechDraw cannot make headless.** Centre lines and bolt circles are found from the
+  model (full cylinders, coaxial ones merged, and equal holes evenly spaced on a circle) and drawn
+  by the renderer only; TechDraw's cosmetic centre lines need the GUI's selection. Detail views,
+  balloons and tolerances are TechDraw objects and properties (`DrawViewDetail`,
+  `DrawViewBalloon`, `OverTolerance` …), so FreeCAD's page shows them too; the copilot's tolerance
+  record (`CopilotTolerance`, JSON) keeps the kind (limits, fit) TechDraw cannot express and lets
+  fit deviations follow the measured size. The parts list and notes are `DrawViewSymbol`s placed in
+  blocks reserved above the title block, which the layout keeps free. A detail view's size cannot
+  be predicted from the model, so `settle()` waits for its edges to stop changing once and then
+  remembers its inputs.
 - **Context.** Pages appear in `<freecad_context>` and `get_document_info` as one line each
   ("A3 sheet, 1:1, 4 views, 12 dimensions"); their views, dimensions and templates are left out.
 
@@ -629,7 +707,7 @@ Guidelines:
 
 Subclass `llm.base.Provider` and implement `generate(request, on_event, cancel)` and `list_models()`.
 Convert `Message` lists to the wire format (use `Message.raw_for(self.kind)` to replay your own turns
-unchanged) and return a `ChatResponse` whose assistant message stores the raw payload. If that payload
+unchanged; user messages may hold `ImageBlock` and `DocumentBlock` attachments) and return a `ChatResponse` whose assistant message stores the raw payload. If that payload
 must still be replayed after context compaction rewrote earlier history, override `Provider.detach`
 (the default drops it). Register the kind in `llm/__init__.py:create_provider` and, optionally, add
 presets (and context windows) in `llm/presets.py`. Write tests with the `FakeHttp` fixture from

@@ -29,13 +29,35 @@ JSON API (all paths under ``/api``)::
     GET    /projects/<id>/properties?object=Pad[&element=Face3]
                                            what the Properties panel shows for an object or one of its
                                            faces and edges (cad_copilot/scene/properties.py)
-    POST   /projects/<id>/chat                {message, selection?, camera?} -> {turn}
+    POST   /projects/<id>/attachments?name=F  an image (PNG, JPEG, WebP, GIF) or PDF for the next chat
+                                           message (raw request body) -> {id, media_type, name, size, ...}
+    GET    /projects/<id>/attachments/<aid>   an attachment of the conversation (thumbnails)
+    POST   /projects/<id>/chat                {message, selection?, camera?, attachments?: [aid]} -> {turn}
     POST   /projects/<id>/command             {tool, args} -> {tool, changed, result}: a toolbar command
                                            (fillet, measure, ...; service.COMMAND_TOOLS) run directly
     GET    /projects/<id>/events?turn=T       Server-Sent Events of a turn (replayable)
-    POST   /projects/<id>/stop | undo | reset
+    POST   /projects/<id>/stop | undo | redo | reset
+                                           undo / redo step the model back / forward one version;
+                                           reset archives the conversation and opens an empty one
+    GET    /projects/<id>/history             the model's versions, newest first (web/history.py)
+    POST   /projects/<id>/history/<v>/restore make version v the model again (as a new version)
+    GET    /projects/<id>/history/<v>/model   download version v (FreeCAD file)
+    GET    /projects/<id>/history/<v>/thumbnail   a PNG of version v
+    GET    /projects/<id>/conversations       the open and the archived conversations (web/conversations.py)
+    POST   /projects/<id>/conversations/<c>/open   continue conversation c (the model does not change)
+    PATCH  /projects/<id>/conversations/<c>   {title}
+    DELETE /projects/<id>/conversations/<c>
     POST   /projects/<id>/compact             compact the conversation for the model -> {turn}
     POST   /projects/<id>/approve             {id, decision: run | always | deny}
+    POST   /projects/<id>/retry               {force?} run the last request again -> {turn} or {confirm}
+    POST   /projects/<id>/edit                {turn, message, force?} run request <turn> again with a new
+                                           message, dropping what came after it -> {turn} or {confirm}
+    GET    /projects/<id>/images/<name>       a screenshot or other image of the conversation
+    GET    /welcome                           template cards and recorded demos for the welcome screen
+    POST   /welcome/template                  {template, sample?} -> {project, prompt, upload}: a project
+                                           for a template card (sample: start with its sample file)
+    POST   /welcome/demo                      {demo} -> {project, turn}: play a recorded demo in a new
+                                           project (real tools and FreeCAD, recorded replies, no API key)
 
 Requests that change something must carry the ``X-CAD-Copilot`` header. Browsers
 only send custom headers from pages on the same origin, so other web sites
@@ -68,6 +90,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .. import ICON_PATH, __version__
+from .conversation import IMAGE_TYPES
+from .attachments import MAX_UPLOAD as ATTACHMENT_MAX_UPLOAD
 from .store import StoreError
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -91,6 +115,9 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("PUT", r"/api/settings", "put_settings"),
         ("POST", r"/api/settings/models", "settings_models"),
         ("POST", r"/api/settings/test", "settings_test"),
+        ("GET", r"/api/consent", "consent"),
+        ("POST", r"/api/consent", "consent_grant"),
+        ("POST", r"/api/consent/revoke", "consent_revoke"),
         ("POST", r"/api/quit", "quit"),
         ("GET", r"/api/presence", "presence"),
         ("POST", r"/api/bye", "bye"),
@@ -107,14 +134,32 @@ ROUTES: List[Tuple[str, "re.Pattern[str]", str]] = [
         ("GET", r"/api/projects/%s/mesh" % _PID, "mesh"),
         ("GET", r"/api/projects/%s/tree" % _PID, "tree"),
         ("GET", r"/api/projects/%s/properties" % _PID, "properties"),
+        ("POST", r"/api/projects/%s/attachments" % _PID, "attach"),
+        ("GET", r"/api/projects/%s/attachments/(?P<aid>[0-9a-f]{24})" % _PID, "attachment"),
         ("POST", r"/api/projects/%s/chat" % _PID, "chat"),
         ("POST", r"/api/projects/%s/command" % _PID, "command"),
         ("GET", r"/api/projects/%s/events" % _PID, "events"),
         ("POST", r"/api/projects/%s/stop" % _PID, "stop"),
         ("POST", r"/api/projects/%s/undo" % _PID, "undo"),
+        ("POST", r"/api/projects/%s/redo" % _PID, "redo"),
+        ("GET", r"/api/projects/%s/history" % _PID, "history"),
+        ("POST", r"/api/projects/%s/history/(?P<vid>[0-9]{1,9})/restore" % _PID, "restore_version"),
+        ("GET", r"/api/projects/%s/history/(?P<vid>[0-9]{1,9})/model" % _PID, "version_model"),
+        ("GET", r"/api/projects/%s/history/(?P<vid>[0-9]{1,9})/thumbnail" % _PID, "version_thumbnail"),
+        ("GET", r"/api/projects/%s/conversations" % _PID, "conversations"),
+        ("POST", r"/api/projects/%s/conversations/(?P<cid>[0-9a-f]{10})/open" % _PID, "open_conversation"),
+        ("PATCH", r"/api/projects/%s/conversations/(?P<cid>[0-9a-f]{10})" % _PID, "rename_conversation"),
+        ("DELETE", r"/api/projects/%s/conversations/(?P<cid>[0-9a-f]{10})" % _PID, "delete_conversation"),
         ("POST", r"/api/projects/%s/reset" % _PID, "reset"),
         ("POST", r"/api/projects/%s/compact" % _PID, "compact"),
         ("POST", r"/api/projects/%s/approve" % _PID, "approve"),
+        ("POST", r"/api/projects/%s/retry" % _PID, "retry"),
+        ("POST", r"/api/projects/%s/edit" % _PID, "edit"),
+        ("GET", r"/api/projects/%s/images/(?P<name>[0-9a-f]{32}\.\w+)" % _PID, "image"),
+        ("GET", r"/api/projects/%s/usage" % _PID, "usage"),
+        ("GET", r"/api/welcome", "welcome"),
+        ("POST", r"/api/welcome/template", "start_template"),
+        ("POST", r"/api/welcome/demo", "start_demo"),
     )
 ]
 
@@ -231,7 +276,10 @@ class Handler(BaseHTTPRequestHandler):
         except HttpError as exc:
             self._error(exc.status, str(exc))
         except StoreError as exc:
-            self._error(exc.status, str(exc))
+            if getattr(exc, "payload", None):  # e.g. the consent question (HTTP 428)
+                self._json(dict(exc.payload, error=str(exc)), exc.status)
+            else:
+                self._error(exc.status, str(exc))
         except (BrokenPipeError, ConnectionResetError):
             pass  # the browser went away
         except Exception as exc:  # pragma: no cover - unexpected
@@ -316,7 +364,7 @@ class Handler(BaseHTTPRequestHandler):
             # files are data: never let one run scripts, even an SVG opened directly
             extra["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
         else:
-            extra["Content-Security-Policy"] = _CSP
+            extra.setdefault("Content-Security-Policy", _CSP)
         ctype = ctype or mimetypes.guess_type(path)[0] or "application/octet-stream"
         self._headers(200, ctype, size, extra)
         with open(path, "rb") as fh:
@@ -405,6 +453,15 @@ class Handler(BaseHTTPRequestHandler):
     def h_settings_test(self) -> None:
         self._json(self.svc.test_profile(self._body_json()))
 
+    def h_consent(self) -> None:
+        self._json(self.svc.consent())
+
+    def h_consent_grant(self) -> None:
+        self._json(self.svc.grant_consent(self._body_json()))
+
+    def h_consent_revoke(self) -> None:
+        self._json(self.svc.revoke_consent(self._body_json()))
+
     def h_info(self) -> None:
         info = self.svc.info()
         info["max_upload_bytes"] = self.app.max_upload
@@ -491,10 +548,29 @@ class Handler(BaseHTTPRequestHandler):
     def h_properties(self, pid: str) -> None:
         self._json(self.svc.properties(pid, self.query.get("object") or "", self.query.get("element") or ""))
 
+    def h_attach(self, pid: str) -> None:
+        if self.headers.get("Content-Length") is None:
+            raise HttpError(411, "Content-Length is required")
+        length = self._length()
+        limit = min(self.app.max_upload, ATTACHMENT_MAX_UPLOAD)
+        if length > limit:
+            raise HttpError(413, "the attachment is larger than the %.1f MB limit" % (limit / 1048576.0))
+        self._json(self.svc.upload_attachment(pid, self.query.get("name") or "", self.rfile, length), 201)
+
+    def h_attachment(self, pid: str, aid: str) -> None:
+        path, ctype = self.svc.attachment_file(pid, aid)
+        # content-addressed: the bytes of an id never change. PDFs download; images show inline.
+        name = "attachment-%s%s" % (aid[:8], os.path.splitext(path)[1]) if ctype == "application/pdf" else None
+        self._send_file(path, name, ctype=ctype, cache="private, max-age=31536000, immutable",
+                        headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"})
+
     def h_chat(self, pid: str) -> None:
         data = self._body_json()
-        self._json({"turn": self.svc.start_turn(pid, data.get("message"), data.get("selection"), data.get("camera"))},
-                   202)
+        self._json({"turn": self.svc.start_turn(pid, data.get("message"), data.get("selection"), data.get("camera"),
+                                                data.get("attachments"), over_budget=data.get("over_budget") is True)}, 202)
+
+    def h_usage(self, pid: str) -> None:
+        self._json(self.svc.usage(pid))
 
     def h_command(self, pid: str) -> None:
         data = self._body_json()
@@ -529,7 +605,36 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"stopping": self.svc.stop(pid)})
 
     def h_undo(self, pid: str) -> None:
-        self._json({"undone": self.svc.undo_turn(pid)})
+        self._json(self.svc.undo(pid))
+
+    def h_redo(self, pid: str) -> None:
+        self._json(self.svc.redo(pid))
+
+    def h_history(self, pid: str) -> None:
+        self._json(self.svc.history(pid))
+
+    def h_restore_version(self, pid: str, vid: str) -> None:
+        self._json(self.svc.restore_version(pid, int(vid)))
+
+    def h_version_model(self, pid: str, vid: str) -> None:
+        path, name = self.svc.version_file(pid, int(vid))
+        self._send_file(path, name)
+
+    def h_version_thumbnail(self, pid: str, vid: str) -> None:
+        # a version's content never changes
+        self._send_file(self.svc.version_thumbnail(pid, int(vid)), ctype="image/png", cache="private, max-age=86400")
+
+    def h_conversations(self, pid: str) -> None:
+        self._json(self.svc.conversations(pid))
+
+    def h_open_conversation(self, pid: str, cid: str) -> None:
+        self._json(self.svc.open_conversation(pid, cid))
+
+    def h_rename_conversation(self, pid: str, cid: str) -> None:
+        self._json(self.svc.rename_conversation(pid, cid, self._body_json().get("title")))
+
+    def h_delete_conversation(self, pid: str, cid: str) -> None:
+        self._json(self.svc.delete_conversation(pid, cid))
 
     def h_reset(self, pid: str) -> None:
         self.svc.reset_chat(pid)
@@ -542,6 +647,33 @@ class Handler(BaseHTTPRequestHandler):
         data = self._body_json()
         self.svc.answer_approval(pid, str(data.get("id") or ""), str(data.get("decision") or ""))
         self._json({"ok": True})
+
+    def h_retry(self, pid: str) -> None:
+        data = self._body_json()
+        result = self.svc.rerun_turn(pid, force=bool(data.get("force")))
+        self._json(result, 200 if "confirm" in result else 202)
+
+    def h_edit(self, pid: str) -> None:
+        data = self._body_json()
+        if data.get("message") is None:
+            raise HttpError(400, "the edited message is missing")
+        result = self.svc.rerun_turn(pid, data.get("turn"), data.get("message"), force=bool(data.get("force")))
+        self._json(result, 200 if "confirm" in result else 202)
+
+    def h_image(self, pid: str, name: str) -> None:
+        path = self.svc.image_path(pid, name)
+        # named by content, so they never change
+        self._send_file(path, ctype=IMAGE_TYPES.get(os.path.splitext(name)[1], "application/octet-stream"),
+                        cache="private, max-age=31536000, immutable")
+    def h_welcome(self) -> None:
+        self._json(self.svc.welcome())
+
+    def h_start_template(self) -> None:
+        data = self._body_json()
+        self._json(self.svc.start_template(data.get("template"), bool(data.get("sample"))), 201)
+
+    def h_start_demo(self) -> None:
+        self._json(self.svc.start_demo(self._body_json().get("demo")), 202)
 
 
 def content_disposition(name: str) -> str:
@@ -634,6 +766,9 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
 
     token = token or os.environ.get("CAD_COPILOT_TOKEN") or None
     config_file = settings_path or config_path()
+    from ..llm import consent
+
+    consent.configure(config_file)  # consent.json next to the settings: which model services the user allowed
     _ignore_sigpipe()
     if managed:
         imported = import_addon_settings(config_file)
@@ -653,6 +788,9 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
     url = "http://%s:%d/" % (shown if ":" not in shown else "[%s]" % shown, httpd.server_address[1])
     print("CAD Copilot %s (FreeCAD %s)" % (__version__, service.freecad_version() or "?"))
     print("Settings: %s" % config_file)
+    from .. import keystore
+
+    print("API keys: %s" % keystore.status()["label"])
     print("Projects: %s" % store.root)
     if token and not managed:
         url += "login?token=" + urllib.parse.quote(token, safe="")

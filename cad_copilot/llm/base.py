@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from . import consent
 from .http import CancelToken, HttpClient, HTTPStatusError
 from .types import ChatRequest, ChatResponse, Message, StreamEvent, ThinkingBlock
 
@@ -32,6 +33,16 @@ class ContextLengthError(ProviderError):
     """The conversation no longer fits in the model's context window."""
 
 
+class ConsentRequired(ProviderError):
+    """The user has not allowed requests to this remote service yet (see ``llm/consent.py``).
+    ``info`` says which service and what it would receive, for the consent question."""
+
+    def __init__(self, info: Dict[str, Any]):
+        super().__init__("CAD Copilot needs your permission before it sends anything to %s. Nothing was sent."
+                         % (info.get("host") or info.get("service")), None, False)
+        self.info = info
+
+
 @dataclass
 class ProviderConfig:
     """Everything needed to talk to one model endpoint.
@@ -54,12 +65,50 @@ class ProviderConfig:
     # Free-form, protocol specific options (see each adapter's docstring).
     options: Dict[str, Any] = field(default_factory=dict)
 
+    def service_url(self) -> str:
+        """The base URL requests go to (the adapter's default when ``base_url`` is empty)."""
+        return consent.service_url(self.kind, self.base_url)
+
     def resolved_api_key(self) -> str:
+        """The saved key, else the one in ``api_key_env``. The environment is read only once the user
+        has allowed this service (a key found on the system must not be used before that)."""
         if self.api_key:
             return self.api_key
         if self.api_key_env:
+            url = self.service_url()
+            if not consent.allowed(url):
+                raise ConsentRequired(consent.describe(url))
             return os.environ.get(self.api_key_env, "")
         return ""
+
+
+class ConsentGate:
+    """Wraps a provider's HTTP client: no request leaves before :func:`consent.check` allows its URL.
+    A transport that sends nothing (a benchmark replay) sets ``offline = True``."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "inner" or name.startswith("__"):  # copying or unpickling, before __init__
+            raise AttributeError(name)
+        return getattr(self.inner, name)
+
+    def _check(self, url: str) -> None:
+        if not getattr(self.inner, "offline", False):
+            consent.check(url)
+
+    def get_json(self, url: str, headers: Dict[str, str], cancel: Optional[CancelToken] = None) -> Any:
+        self._check(url)
+        return self.inner.get_json(url, headers, cancel)
+
+    def post_json(self, url: str, headers: Dict[str, str], body: Dict[str, Any], cancel: Optional[CancelToken] = None) -> Any:
+        self._check(url)
+        return self.inner.post_json(url, headers, body, cancel)
+
+    def stream_sse(self, url: str, headers: Dict[str, str], body: Dict[str, Any], cancel: Optional[CancelToken] = None) -> Any:
+        self._check(url)
+        return self.inner.stream_sse(url, headers, body, cancel)
 
 
 class Provider:
@@ -70,6 +119,15 @@ class Provider:
     def __init__(self, config: ProviderConfig, http: Optional[HttpClient] = None):
         self.config = config
         self.http = http or HttpClient(timeout=config.timeout, max_retries=config.max_retries)
+
+    # Every request goes through ``http``; whatever is assigned to it is wrapped in the consent gate.
+    @property
+    def http(self) -> Any:
+        return self._http
+
+    @http.setter
+    def http(self, value: Any) -> None:
+        self._http = value if isinstance(value, ConsentGate) else ConsentGate(value)
 
     # -- public API ----------------------------------------------------
     def generate(
@@ -85,7 +143,19 @@ class Provider:
 
     @property
     def supports_images(self) -> bool:
-        return bool(self.config.options.get("vision", True))
+        """Whether the model accepts images (option ``vision``, else by model name; see ``attachments``)."""
+        return self._capabilities()["images"]
+
+    @property
+    def supports_documents(self) -> bool:
+        """Whether the model reads PDF documents the user attaches (option ``pdf``, else by provider)."""
+        return self._capabilities()["pdf"]
+
+    def _capabilities(self) -> Dict[str, bool]:
+        from .attachments import capabilities
+
+        c = self.config
+        return capabilities(c.kind or self.kind, c.model, c.base_url, c.options)
 
     def detach(self, message: Message) -> Message:
         """An earlier assistant message as it may be replayed after the history before it changed.

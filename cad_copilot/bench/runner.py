@@ -178,6 +178,28 @@ class FreeCADBackend:
             App.ActiveDocument.recompute()
         return str(ns.get("answer") or "")
 
+    def export_result(self, ctx: Any, path: str) -> int:
+        """Write the result (the visible top-level solids that the checks measure, in their global
+        placement) to ``path``. CAD formats are written from the shapes themselves, because
+        ``Import.export`` can drop the placement of a moved object."""
+        from ..tools.io_tools import export_objects
+        from .measure import combine, global_shape, result_objects
+
+        objs = result_objects(ctx)
+        if not objs:
+            raise ValueError("nothing to export: the model has no visible solids")
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in (".step", ".stp", ".iges", ".igs", ".brep", ".brp"):
+            return export_objects(ctx, objs, path)
+        shape = combine([global_shape(o) for o in objs])
+        if ext in (".step", ".stp"):
+            shape.exportStep(path)
+        elif ext in (".iges", ".igs"):
+            shape.exportIges(path)
+        else:
+            shape.exportBrep(path)
+        return os.path.getsize(path)
+
     def save(self, path: str) -> None:
         doc = self.App.ActiveDocument
         if doc is not None:
@@ -257,6 +279,7 @@ def base_result(spec: RunSpec) -> Dict[str, Any]:
         "profile": spec.profile["label"],
         "task": spec.task["id"],
         "category": spec.task.get("category", ""),
+        "tier": spec.task.get("tier") or "basic",
         "repeat": spec.repeat,
         "passed": False,
         "status": "error",
@@ -309,6 +332,21 @@ def bench_settings(profile: Any, python: str, max_steps: int) -> Any:
                     include_context=True, max_steps=max_steps, custom_instructions="", disabled_tools=disabled)
 
 
+def load_images(paths: Sequence[str]) -> List[Any]:
+    """Image files as content blocks for a user turn (a drawing, a photo)."""
+    import base64
+
+    from ..llm.types import ImageBlock
+    from .tasks import IMAGE_TYPES
+
+    out = []
+    for path in paths:
+        with open(path, "rb") as fh:
+            data = base64.b64encode(fh.read()).decode("ascii")
+        out.append(ImageBlock(data=data, media_type=IMAGE_TYPES.get(os.path.splitext(path)[1].lower(), "image/png")))
+    return out
+
+
 def _run_agent(spec: RunSpec, task: Task, ctx: Any, result: Dict[str, Any], agent_factory: Optional[Callable] = None) -> str:
     from ..agent.session import transcript_markdown
     from ..copilot import create_agent
@@ -319,6 +357,11 @@ def _run_agent(spec: RunSpec, task: Task, ctx: Any, result: Dict[str, Any], agen
         if not spec.cassette:
             raise CassetteError("no cassette for this run")
         cassette = Cassette.load(spec.cassette)
+    if cassette is None:  # a live run asks the model: the user must have allowed its service
+        from ..llm import consent
+
+        consent.configure(spec.config)
+        consent.allow_from_environment()
     profile = resolve_profile(spec, cassette)
     result["model"] = profile.model
     settings = bench_settings(profile, spec.python, spec.max_steps)
@@ -351,9 +394,12 @@ def _run_agent(spec: RunSpec, task: Task, ctx: Any, result: Dict[str, Any], agen
     started = time.time()
     timer.start()
     text, status, error, steps = "", "done", None, 0
+    images = load_images([spec.suite().image_path(n) for n in task.images]) if task.images else []
+    if images and not agent.provider.supports_images:
+        result["warning"] = "the model does not accept images: the task's %d image(s) were not sent" % len(images)
     try:
         for i, turn in enumerate(task.turns):
-            res = agent.run(turn, on_event=recorder, cancel=cancel)
+            res = agent.run(turn, images=images if i == 0 else (), on_event=recorder, cancel=cancel)
             result["turns"] = i + 1
             steps += res.steps
             status, error = res.status, res.error
@@ -409,6 +455,12 @@ def execute(spec: RunSpec, backend: Any, agent_factory: Optional[Callable] = Non
             result["seconds"] = round(time.time() - started, 2)
         else:
             text = _run_agent(spec, task, ctx, result, agent_factory)
+        if task.export:
+            try:
+                backend.export_result(ctx, os.path.join(files_dir, task.export))
+                result["export"] = _rel(os.path.join(files_dir, task.export), spec.out_dir)
+            except Exception as exc:  # no geometry: the export is missing, the checks say why
+                result["export_error"] = "%s: %s" % (type(exc).__name__, exc)
         try:
             model_path = os.path.join(spec.run_dir, "model.FCStd")
             backend.save(model_path)
@@ -612,7 +664,8 @@ def run_bench(suite: Suite, tasks: Sequence[Task], profiles: Sequence[ProfileRef
                     "python": options.python, "isolate": options.isolate, "jobs": options.jobs},
         "tasks_dir": suite.tasks_dir,
         "profiles": describe_profiles(specs, options),
-        "tasks": [{"id": t.id, "category": t.category, "turns": len(t.turns), "description": t.description}
+        "tasks": [{"id": t.id, "category": t.category, "tier": t.tier, "difficulty": t.difficulty,
+                   "turns": len(t.turns), "description": t.description}
                   for t in tasks if any(s.task["id"] == t.id for s in specs)],
         "runs": [None] * len(specs),
     }

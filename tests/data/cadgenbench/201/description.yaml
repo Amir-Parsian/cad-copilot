@@ -1,0 +1,9 @@
+description: >
+  Round the four vertical edges of the block
+  with a 6 mm radius.
+
+task_type: editing
+input_files:
+  - input.step
+
+input_type: text+step

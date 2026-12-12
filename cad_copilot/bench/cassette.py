@@ -188,6 +188,8 @@ class RecordingHttp:
 class ReplayHttp:
     """Serves a cassette's responses in order. Raises :class:`CassetteError` when the run diverges."""
 
+    offline = True  # sends nothing anywhere, so it needs no consent (see llm/consent.py)
+
     def __init__(self, cassette: Cassette) -> None:
         self.cassette = cassette
         self.position = 0

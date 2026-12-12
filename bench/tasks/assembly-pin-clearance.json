@@ -1,0 +1,20 @@
+{
+  "id": "assembly-pin-clearance",
+  "category": "assembly",
+  "tier": "advanced",
+  "difficulty": 2,
+  "start": null,
+  "turns": [
+    "Build a small pin assembly as separate solids (do not fuse them): a base plate 80 x 40 x 10 mm (corner at the origin, thickness along Z) with two 10.2 mm through holes at (20, 20) and (60, 20), and two 10 mm diameter pins, 25 mm long, standing in the holes on the hole axes with their bottoms at z = -5. Then check the fit: tell me the radial clearance between each pin and its hole, and whether anything overlaps."
+  ],
+  "checks": [
+    {"type": "solids", "equals": 3},
+    {"type": "valid"},
+    {"type": "bbox", "min": [0, 0, -5], "max": [80, 40, 20]},
+    {"type": "volume", "value": 34292.7343},
+    {"type": "cyl_faces", "label": "two 10.2 mm holes", "radius": 5.1, "count": 2, "hole": true, "axis": "z"},
+    {"type": "cyl_faces", "label": "two 10 mm pins", "radius": 5, "count": 2, "hole": false},
+    {"type": "python", "label": "no overlap, 0.1 mm radial gap", "function": "clearance", "args": {"min_gap": 0.099, "max_gap": 0.101}},
+    {"type": "answer_number", "label": "reports the 0.1 mm radial clearance", "value": 0.1, "tol": 0.001}
+  ]
+}

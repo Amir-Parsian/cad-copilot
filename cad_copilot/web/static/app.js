@@ -75,6 +75,10 @@
     filesCollapse: $("#files-collapse"),
     filesCount: $("#files-count"),
     edgesBtn: $("#edges-btn"),
+    gridBtn: $("#grid-btn"),
+    perspBtn: $("#persp-btn"),
+    sectionBtn: $("#section-btn"),
+    measureBtn: $("#measure-btn"),
     objectsBtn: $("#objects-btn"),
     objectsMenu: $("#objects-menu"),
     selection: $("#selection"),
@@ -94,7 +98,7 @@
   // ------------------------------------------------------------------
   // server calls
   // ------------------------------------------------------------------
-  async function api(method, url, body) {
+  async function api(method, url, body, asked) {
     const opts = { method, headers: {} };
     if (method !== "GET") opts.headers["X-CAD-Copilot"] = "1";
     if (body !== undefined) {
@@ -104,6 +108,15 @@
     const res = await fetch(url, opts);
     let data = null;
     if ((res.headers.get("Content-Type") || "").includes("json")) data = await res.json();
+    // A remote model service the user has not allowed yet: ask (consent.js), then try once more.
+    if (res.status === 428 && data && data.consent && !asked && window.CopilotConsent) {
+      const c = data.consent;
+      if (!(await window.CopilotConsent.ask(c))) {
+        throw new Error(`Nothing was sent: you did not allow ${c.host}. Choose a local model or allow the service.`);
+      }
+      await api("POST", "/api/consent", { url: c.url, label: c.label, data_version: c.data_version }, true);
+      return api(method, url, body, true);
+    }
     if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
     return data;
   }
@@ -187,66 +200,9 @@
     return text.length <= 90 ? text : `${text.slice(0, 87)}...`;
   }
 
-  // Markdown subset: code blocks, headings, lists, tables, bold, italics, inline code, links.
-  function inlineMd(text) {
-    const codes = [];
-    let s = escapeHtml(text).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
-    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-    s = s.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
-    s = s.replace(/(^|[^*\w])\*(?!\s)(.+?)(?<!\s)\*(?![*\w])/g, "$1<i>$2</i>");
-    return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
-  }
-
+  // Markdown: static/markdown.js (escapes all text first)
   function markdown(md) {
-    const out = [];
-    const lines = md.replace(/\r\n/g, "\n").split("\n");
-    let para = [];
-    let list = null;
-    const flush = () => { if (para.length) { out.push(`<p>${para.map(inlineMd).join("<br>")}</p>`); para = []; } };
-    const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
-    const isRow = (l) => /^\s*\|.*\|\s*$/.test(l);
-    const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => inlineMd(c.trim()));
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (line.trim().startsWith("```")) {
-        flush(); closeList();
-        const code = [];
-        for (i++; i < lines.length && !lines[i].trim().startsWith("```"); i++) code.push(lines[i]);
-        out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
-        continue;
-      }
-      if (!line.trim()) { flush(); closeList(); continue; }
-      if (isRow(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
-        flush(); closeList();
-        const head = cells(line);
-        const rows = [];
-        for (i += 2; i < lines.length && isRow(lines[i]); i++) rows.push(cells(lines[i]));
-        i--;
-        out.push(`<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${
-          rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
-        continue;
-      }
-      const m = line.match(/^(#{1,4})\s+(.*)$/);
-      if (m) {
-        flush(); closeList();
-        const lv = Math.min(m[1].length + 2, 6);
-        out.push(`<h${lv}>${inlineMd(m[2])}</h${lv}>`);
-        continue;
-      }
-      const mb = line.match(/^\s*[-*+]\s+(.*)$/);
-      const mn = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
-      if (mb || mn) {
-        flush();
-        const kind = mb ? "ul" : "ol";
-        if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
-        out.push(`<li>${inlineMd(mb ? mb[1] : mn[2])}</li>`);
-        continue;
-      }
-      closeList();
-      para.push(line);
-    }
-    flush(); closeList();
-    return out.join("\n");
+    return window.CopilotMarkdown ? window.CopilotMarkdown.render(md) : escapeHtml(md).replace(/\n/g, "<br>");
   }
 
   // ------------------------------------------------------------------
@@ -273,6 +229,7 @@
 
   function showHints() {
     const hasFiles = state.project && state.project.files.length > 0;
+    if (window.CopilotWelcome && window.CopilotWelcome.renderStarters(els.transcript, hasFiles)) return;
     const examples = hasFiles
       ? ["What is this part? Give me its overall size and volume.",
         "Add four M5 through holes, 8 mm from each corner of the top face.",
@@ -329,11 +286,17 @@
     const node = e.el;
     if (!node.isConnected) return;
     if (e.kind === "user") {
-      node.className = "msg-user";
-      node.textContent = e.text;
+      node.className = `msg-user${e.editing ? " editing" : ""}`;
+      node.textContent = e.editing ? "" : e.text;
+      if (e.editing) node.append(editMessageForm(e));
       if (e.selection && e.selection.length) {
         node.append(h("span", { class: "msg-selection", text: `Selected: ${describeSelection(e.selection)}` }));
       }
+      if (e.attachments && e.attachments.length && window.CopilotAttachments) {
+        node.append(window.CopilotAttachments.thumbs(e.attachments));
+      }
+      const bar = e.editing ? null : messageActions(e);
+      if (bar) node.prepend(bar);  // floats in the bubble's corner
     } else if (e.kind === "assistant") {
       node.className = "msg-assistant";
       node.textContent = "";
@@ -341,7 +304,9 @@
       if (e.text) {
         const body = h("div");
         body.innerHTML = markdown(e.text); // markdown() escapes all text first
+        if (window.CopilotTranscript) window.CopilotTranscript.decorateCode(body);
         node.append(body);
+        if (!e.open) node.append(messageActions(e));
       }
     } else if (e.kind === "tool") {
       const open = node.querySelector("details") ? node.querySelector("details").open : false;
@@ -361,6 +326,10 @@
       const details = h("details", { class: `tool ${st}` }, summary, body);
       details.open = open;
       node.append(details);
+      if (e.images && e.images.length && state.project && window.CopilotTranscript) {  // screenshots, also when folded
+        const urls = e.images.map((name) => projectUrl(state.project.id, `/images/${encodeURIComponent(name)}`));
+        node.append(window.CopilotTranscript.images(urls, e.name === "capture_view" ? "Screenshot" : `Image from ${e.name}`));
+      }
     } else if (e.kind === "approval") {
       node.className = `approval${e.state === "pending" ? "" : " done"}`;
       node.textContent = "";
@@ -379,6 +348,70 @@
     } else if (e.kind === "notice") {
       node.className = `notice${e.error ? " error" : ""}`;
       node.textContent = e.error ? `Error: ${e.text}` : e.text;
+      if (e.error || e.text === "Stopped.") node.append(messageActions(e));
+    }
+  }
+
+  // Copy, edit and retry under a message. Retry shows on the transcript's last row only and the
+  // buttons that start a turn hide while the copilot works (app.css: .transcript.busy).
+  function messageActions(e) {
+    const T = window.CopilotTranscript;
+    if (!T) return null;
+    const retry = { kind: "retry", label: "Retry", cls: "act-retry act-idle",
+      title: "Run this request again: put the model back as it was before it, then ask again",
+      onclick: () => rerun() };
+    if (e.kind === "user") {
+      return T.actions([{ kind: "copy", text: () => e.text, title: "Copy your message" },
+        { kind: "edit", label: "Edit", cls: "act-idle", onclick: () => startEdit(e),
+          title: "Edit this message and send it again. The model goes back to how it was before it, and the replies after it are replaced." }]);
+    }
+    if (e.kind === "assistant") return T.actions([{ kind: "copy", text: () => e.text }, retry]);
+    return T.actions([retry], "notice-actions");
+  }
+
+  function startEdit(e) {
+    if (state.busy) return;
+    for (const x of state.entries) if (x.editing && x !== e) { x.editing = false; markDirty(x); }
+    e.editing = true;
+    markDirty(e);
+  }
+
+  function editMessageForm(e) {
+    const later = state.entries.filter((x) => x.kind === "user" && x.turn > e.turn).length;
+    return window.CopilotTranscript.editForm(e.text, {
+      note: later ? `Sending drops the ${later} later request${later > 1 ? "s" : ""} and the replies to them.` : "",
+      onSubmit: (text) => { e.editing = false; markDirty(e); rerun(e.turn, text); },
+      onCancel: () => { e.editing = false; markDirty(e); },
+    });
+  }
+
+  // Retry (``text`` undefined: the last request as it was) or send an edited request ``index`` again.
+  // The server restores the model version from before the request first; when it cannot, it asks to go on anyway.
+  async function rerun(index, text) {
+    if (!state.project || state.busy) return;
+    const pid = state.project.id;
+    const later = state.entries.filter((x) => x.kind === "user" && index !== undefined && x.turn > index).length;
+    if (later && !confirm(`This drops the ${later} later request${later > 1 ? "s" : ""} and the replies to them. Continue?`)) return;
+    const path = text === undefined ? "/retry" : "/edit";
+    const body = text === undefined ? {} : { turn: index, message: text };
+    setBusy(true);
+    try {
+      let res = await api("POST", projectUrl(pid, path), body);
+      if (res.confirm) {
+        if (!confirm(res.confirm)) { setBusy(false); return; }
+        res = await api("POST", projectUrl(pid, path), { ...body, force: true });
+      }
+      if (!state.project || state.project.id !== pid) return;
+      const i = state.entries.findIndex((x) => x.kind === "user" && x.turn === res.index);
+      if (i >= 0) {
+        for (const x of state.entries.slice(i)) x.el.remove();
+        state.entries = state.entries.slice(0, i);
+      }
+      if (res.reverted) refreshModel("undo");
+      listen(pid, res.turn);
+    } catch (err) {
+      setBusy(false);
+      toast(err.message, "error");
     }
   }
 
@@ -406,9 +439,12 @@
   // ------------------------------------------------------------------
   function setBusy(busy) {
     state.busy = busy;
+    els.transcript.classList.toggle("busy", busy);
+    if (window.CopilotCost) window.CopilotCost.onBusy(busy);
     els.send.disabled = busy;
     els.stop.disabled = !busy;
     els.undo.disabled = busy;
+    if (window.CopilotHistory) window.CopilotHistory.busy(busy);
     renderRibbon();
     if (state.project) {
       const p = state.projects.find((x) => x.id === state.project.id);
@@ -445,7 +481,7 @@
   function handleEvent(ev) {
     switch (ev.kind) {
       case "user":
-        addEntry({ kind: "user", text: ev.text, selection: ev.selection });
+        addEntry({ kind: "user", text: ev.text, selection: ev.selection, turn: ev.turn, attachments: ev.attachments });
         break;
       case "status":
         setStatus(ev.state === "compacting" ? "Compacting the conversation…" : `Thinking… (step ${ev.step})`);
@@ -477,7 +513,7 @@
       case "tool_end": {
         let t = state.entries.find((e) => e.kind === "tool" && e.id === ev.id);
         if (!t) t = addEntry({ kind: "tool", id: ev.id, name: ev.name, args: {} });
-        Object.assign(t, { state: ev.state, result: ev.result, duration: ev.duration });
+        Object.assign(t, { state: ev.state, result: ev.result, duration: ev.duration, images: ev.images });
         markDirty(t);
         if (ev.state === "ok") afterTool(ev.name, t.args || {});
         break;
@@ -508,7 +544,16 @@
         break;
       }
       case "usage":
-        state.usageText = `Tokens: ${k(ev.input)} in (${k(ev.cached)} cached) / ${k(ev.output)} out`;
+        if (window.CopilotCost) window.CopilotCost.onUsage(ev);  // the cost bar shows tokens and cost
+        else state.usageText = `Tokens: ${k(ev.input)} in (${k(ev.cached)} cached) / ${k(ev.output)} out`;
+        break;
+      case "budget":  // cost.js: a budget nearly used up (warn) or reached (stop, with a Continue button)
+        closeAssistant();
+        addEntry({ kind: "notice", text: ev.message });
+        if (window.CopilotCost) window.CopilotCost.onBudget(ev);
+        break;
+      case "loop_guard":
+        if (ev.action === "nudge") addEntry({ kind: "notice", text: `Loop guard: ${ev.message}` });
         break;
       case "error":
         closeAssistant();
@@ -545,9 +590,13 @@
   async function send(e) {
     if (e) e.preventDefault();
     const text = els.input.value.trim();
-    if (!text || state.busy || !state.project) return;
+    const attach = window.CopilotAttachments;  // images and PDFs for this message (attachments.js)
+    if ((!text && !(attach && attach.count())) || state.busy || !state.project) return;
+    // no model yet: say how to connect one (the message stays in the box)
+    if (window.CopilotWelcome && window.CopilotWelcome.needsModel()) { window.CopilotWelcome.showConnect(); return; }
     const pid = state.project.id;
     const body = { message: text };
+    if (state.overBudget) { body.over_budget = true; state.overBudget = false; }  // cost.js: "Continue anyway"
     if (state.viewer) {
       const picked = state.viewer.selection();
       if (picked.length) body.selection = picked.map(({ object, elements }) => ({ object, elements }));
@@ -556,11 +605,18 @@
     }
     setBusy(true);
     try {
+      if (attach && attach.count()) {
+        setStatus("Uploading the attachments…");
+        body.attachments = await attach.ready();
+      }
       const { turn } = await api("POST", projectUrl(pid, "/chat"), body);
       els.input.value = "";
+      if (attach) attach.clear();
       listen(pid, turn);
     } catch (err) {
       setBusy(false);
+      if (attach) setStatus("");
+      if (window.CopilotWelcome && window.CopilotWelcome.refused(err.message)) return;
       addEntry({ kind: "notice", error: true, text: err.message });
     }
   }
@@ -573,6 +629,7 @@
 
   async function undoTurn() {
     if (!state.project || state.busy) return;
+    if (window.CopilotHistory) { window.CopilotHistory.undo(); return; }  // one version back (history.js)
     try {
       const { undone } = await api("POST", projectUrl(state.project.id, "/undo"));
       addEntry({ kind: "notice", text: undone ? `Undid ${undone} change(s).` : "Nothing to undo." });
@@ -657,6 +714,8 @@
 
   async function uploadFiles(fileList) {
     if (!state.project) return;
+    // images and PDFs go to the next chat message; CAD files into the project
+    if (window.CopilotAttachments) fileList = window.CopilotAttachments.claim([...fileList]);
     const pid = state.project.id;
     const allowed = state.info.upload_extensions || [];
     let added = false;
@@ -782,7 +841,8 @@
         let labels = [];
         try { labels = JSON.parse(decodeURIComponent(omitted)); } catch (_) { /* ignore */ }
         toast(`${label} files cannot hold meshes, so ${labels.join(", ") || "the meshes"} ${labels.length === 1 ? "is" : "are"} `
-          + "not in the download. Download STL, OBJ or 3MF to include them, or ask the copilot to convert them to solids.",
+          + "not in the download. Download STL, OBJ, 3MF or PLY to include them, or convert them to solids first "
+          + "(select one and use Convert to solid, or ask the copilot).",
         "info", 12000);
       }
       const url = URL.createObjectURL(blob);
@@ -876,12 +936,15 @@
     closeStream();
     resetViewer();
     state.project = null;
+    if (window.CopilotHistory) window.CopilotHistory.project(null);
+    if (window.CopilotCost) window.CopilotCost.clear();
     resetTree();
     els.project.hidden = true;
     els.empty.hidden = false;
     document.title = "CAD Copilot";
     renderProjects();
     renderSetup();
+    if (window.CopilotWelcome) window.CopilotWelcome.renderWelcome();
   }
 
   async function openProject(pid) {
@@ -898,14 +961,17 @@
     }
     const switched = !state.project || state.project.id !== pid;
     state.project = p;
-    if (switched) { resetViewer(true); resetTree(); }
+    if (window.CopilotHistory) window.CopilotHistory.project(p);
+    if (switched) { resetViewer(true); resetTree(); if (window.CopilotAttachments) window.CopilotAttachments.clear(); }
     if (location.hash !== `#/p/${pid}`) history.replaceState(null, "", `#/p/${pid}`);
     els.empty.hidden = true;
     els.project.hidden = false;
     state.usageText = "";
+    if (switched && window.CopilotCost) window.CopilotCost.load(pid);
     renderHeader();
     renderProfiles();
     renderSetup();
+    if (window.CopilotWelcome) window.CopilotWelcome.projectOpened(p);
     renderDownload();
     renderFiles(p.files);
     clearTranscript();
@@ -985,15 +1051,23 @@
         setBusy(false);
         toast(err.message, "error");
       }
+    } else if (action === "usage") {
+      if (window.CopilotCost) window.CopilotCost.showDetails();
     } else if (action === "reset") {
-      if (!confirm("Start a new conversation? The model and its files stay as they are.")) return;
+      if (!confirm("Start a new conversation? This one is kept: reopen it from ⋯ → Conversations. " +
+        "The model and its files stay as they are.")) return;
       try {
         await api("POST", projectUrl(p.id, "/reset"));
+        if (window.CopilotCost) window.CopilotCost.reset();
         clearTranscript();
         showHints();
         setStatus("");
         refreshModel("reset");
       } catch (err) { toast(err.message, "error"); }
+    } else if (action === "history" || action === "conversations") {
+      if (!window.CopilotHistory) return;
+      if (action === "history") window.CopilotHistory.openHistory();
+      else window.CopilotHistory.openConversations();
     } else if (action === "delete") {
       if (!confirm(`Delete the project "${p.name}" with its model, files and conversation? This cannot be undone.`)) return;
       try {
@@ -1037,7 +1111,9 @@
   function createViewer() {
     if (!window.CopilotViewer) return;
     try {
-      state.viewer = new window.CopilotViewer(els.viewer, { onSelectionChange: renderSelection });
+      state.viewer = new window.CopilotViewer(els.viewer, { onSelectionChange: renderSelection,
+        onToolChange: renderViewTools, measure: measureExactly });
+      applyViewPrefs();
     } catch (err) {
       els.viewer.append(h("div", { class: "viewer-message", text: `The 3D view could not start: ${err.message}` }));
     }
@@ -1187,7 +1263,46 @@
     try { localStorage.setItem("cad-copilot.viewer-collapsed", collapsed ? "1" : ""); } catch (_) { /* private mode */ }
   }
 
-  function setFilesCollapsed(collapsed, focus) {
+  // -- the 3D view's tools: grid, perspective, section plane, measuring (viewer.js) -------------------
+  const VIEW_PREFS = "cad-copilot.view";
+
+  /** The toolbar's buttons follow the view (Esc or the view's own panels can turn tools off). */
+  function renderViewTools(t) {
+    els.gridBtn.setAttribute("aria-pressed", String(t.grid));
+    els.perspBtn.setAttribute("aria-pressed", String(t.projection === "perspective"));
+    els.sectionBtn.setAttribute("aria-pressed", String(t.section));
+    els.measureBtn.setAttribute("aria-pressed", String(t.measure));
+    try { localStorage.setItem(VIEW_PREFS, JSON.stringify({ grid: t.grid, projection: t.projection })); } catch (_) { /* private mode */ }
+  }
+
+  function applyViewPrefs() {
+    let prefs = {};
+    try { prefs = JSON.parse(localStorage.getItem(VIEW_PREFS) || "{}") || {}; } catch (_) { /* ignore */ }
+    if (prefs.grid === false) state.viewer.setGrid(false);
+    if (prefs.projection === "perspective") state.viewer.setProjection("perspective");
+    renderViewTools(state.viewer.tools());
+  }
+
+  /** Exact values for the view's measurements: FreeCAD's measure tool, as the ribbon's Measure runs it. */
+  async function measureExactly(args) {
+    if (!state.project) throw new Error("no project is open");
+    if (state.busy) throw new Error("the copilot is working");
+    const res = await api("POST", projectUrl(state.project.id, "/command"), { tool: "measure", args });
+    return res.result;
+  }
+
+  function wireViewTools() {
+    const v = () => state.viewer;
+    const showView = () => { if (els.viewerPane.hidden) setViewerCollapsed(false); };
+    els.gridBtn.addEventListener("click", () => { if (v()) v().setGrid(!v().tools().grid); });
+    els.perspBtn.addEventListener("click", () => {
+      if (v()) v().setProjection(v().tools().projection === "perspective" ? "orthographic" : "perspective");
+    });
+    els.sectionBtn.addEventListener("click", () => { if (v()) { showView(); v().setSection(!v().tools().section); } });
+    els.measureBtn.addEventListener("click", () => { if (v()) { showView(); v().setMeasure(!v().tools().measure); } });
+  }
+
+  function setFilesCollapsed(collapsed, focus, remember = true) {
     els.workspace.classList.toggle("files-collapsed", collapsed);
     els.filesPane.hidden = collapsed;
     els.filesExpand.hidden = !collapsed;
@@ -1195,6 +1310,7 @@
     els.filesExpand.setAttribute("aria-expanded", String(!collapsed));
     // keep keyboard focus on the control that replaced the one just clicked
     if (focus) (collapsed ? els.filesExpand : els.filesCollapse).focus();
+    if (!remember) return;
     try { localStorage.setItem("cad-copilot.files-collapsed", collapsed ? "1" : ""); } catch (_) { /* private mode */ }
   }
 
@@ -1227,6 +1343,7 @@
   function refreshModel(reason) {
     refreshTree();
     refreshMesh(reason);
+    if (window.CopilotHistory) window.CopilotHistory.changed();  // Undo/Redo and the version history
   }
 
   // ------------------------------------------------------------------
@@ -1381,6 +1498,7 @@
         h("span", { class: "tlabel", text: n.label }),
         n.error ? h("span", { class: "tbadge", text: "!" }) : null);
         row.style.paddingLeft = `${2 + depth * 14}px`;
+        if (window.CopilotEdit) window.CopilotEdit.decorateTreeRow(row, n);  // suppressed; move, suppress buttons
         if (shown.has(n.name)) {
           const on = shown.get(n.name);
           row.append(h("button", { type: "button", class: "teye", tabindex: "-1", "aria-pressed": String(on),
@@ -1508,6 +1626,7 @@
     const key = JSON.stringify([pid, cur.object, cur.element]);
     if (key !== p.key) {
       Object.assign(p, { key, data: null, error: "" });
+      if (window.CopilotEdit) window.CopilotEdit.reset();
       refetch = true;
     }
     if (els.props.hidden) {
@@ -1556,11 +1675,13 @@
     if (p.collapsed) return;
 
     const icon = d && d.icon in TREE_ICONS ? d.icon : "object";
+    const nameEl = h("div", { class: "props-name", text: d ? d.label : cur.label, title: `Internal name: ${cur.object}` });
     body.append(h("div", { class: "props-object" },
       svgIcon(TREE_ICONS[icon], `ticon ti-${icon}`),
       h("div", { class: "props-titles" },
-        h("div", { class: "props-name", text: d ? d.label : cur.label, title: `Internal name: ${cur.object}` }),
+        nameEl,
         d ? h("div", { class: "props-type", text: d.type }) : null)));
+    if (window.CopilotEdit) window.CopilotEdit.decorateTitle(nameEl, d);  // rename
     if (d && d.error) body.append(h("p", { class: "props-error", role: "status", text: d.error }));
     const count = v.selection().reduce((n, s) => n + Math.max(1, s.elements.length), 0);
     if (count > 1) {
@@ -1574,9 +1695,10 @@
     for (const sec of d.sections) {
       const rows = h("dl", { class: "props-rows" });
       for (const r of sec.rows) {
-        rows.append(h("dt", { title: r.detail || r.name, text: r.name }),
-          h("dd", {}, document.createTextNode(r.value),
-            r.expression ? h("span", { class: "props-expr", title: "Set by an expression", text: r.expression }) : null));
+        const dd = h("dd", {}, document.createTextNode(r.value),
+          r.expression ? h("span", { class: "props-expr", title: "Set by an expression", text: r.expression }) : null);
+        if (r.edit && window.CopilotEdit) window.CopilotEdit.decorateValue(dd, r, d);  // editable properties
+        rows.append(h("dt", { title: r.detail || r.name, text: r.name }), dd);
       }
       const details = h("details", { class: "props-section", "data-id": sec.id },
         h("summary", {}, svgIcon(CHEVRON), h("span", { text: sec.title })), rows);
@@ -1588,6 +1710,18 @@
       body.append(details);
     }
     body.scrollTop = scroll;  // reading the same pick again (the model changed) keeps the place
+  }
+
+  /** Editing properties in place, and the design tree's feature buttons (propedit.js). */
+  function wireEdit() {
+    if (!window.CopilotEdit) return;
+    window.CopilotEdit.init({
+      api, toast, h, treeNode, treePath,
+      projectId: () => (state.project ? state.project.id : null),
+      busy: () => state.busy,
+      changed: afterCommand,
+      redraw: renderProperties,
+    });
   }
 
   function wireProperties() {
@@ -1720,14 +1854,28 @@
     }
     projectCmd("message", "Write to the copilot", () => els.input.focus(), {
       detail: "Go to the message box", keywords: ["chat", "ask", "message", "prompt", "type", "input", "composer"] });
-    projectCmd("undo", "Undo the copilot’s last turn", undoTurn, {
-      detail: "Every change from its last reply, in one step", keywords: ["undo", "revert", "back", "rollback"],
+    projectCmd("undo", "Undo", undoTurn, {
+      detail: "The last change to the model: the copilot’s last reply, a toolbar command or an added file",
+      keywords: ["undo", "revert", "back", "rollback", "turn"], kbd: MAC ? "⌘Z" : "Ctrl Z",
       disabled: needProject || (state.busy ? "The copilot is working" : "") });
+    if (window.CopilotHistory) {
+      const hist = window.CopilotHistory;
+      projectCmd("redo", "Redo", () => hist.redo(), {
+        detail: "The change Undo took back", keywords: ["redo", "again", "forward"], kbd: MAC ? "⇧⌘Z" : "Ctrl Y",
+        disabled: needProject || (state.busy ? "The copilot is working" : (hist.canRedo() ? "" : "Nothing to redo")) });
+      projectCmd("history", "Version history…", () => hist.openHistory(), {
+        detail: "Every version of the model: restore or download one",
+        keywords: ["history", "versions", "restore", "revert", "snapshot", "earlier", "previous", "backup"] });
+      projectCmd("conversations", "Conversations…", () => hist.openConversations(), {
+        detail: "Reopen, rename or delete earlier conversations of this project",
+        keywords: ["chats", "conversations", "archive", "old", "previous", "reopen", "history"] });
+    }
     projectCmd("stop", "Stop the copilot", stop, {
       detail: "Cancel its reply", keywords: ["cancel", "halt", "abort", "interrupt"],
       disabled: needProject || (state.busy ? "" : "The copilot is not working") });
     projectCmd("reset", "New conversation", () => projectAction("reset"), {
-      detail: "Start the chat over; the model and its files stay", keywords: ["reset", "clear", "chat", "start over", "fresh"] });
+      detail: "Start the chat over (this one is kept); the model and its files stay",
+      keywords: ["reset", "clear", "chat", "start over", "fresh"] });
     projectCmd("compact", "Compact the conversation", () => projectAction("compact"), {
       detail: "Summarize older turns for the model; the conversation here stays complete",
       keywords: ["summarize", "context", "tokens", "shorten", "long"],
@@ -1757,6 +1905,18 @@
       renderTree();
     }, { detail: "In the 3D view (the model does not change)", keywords: ["unhide", "visible", "objects", "reveal"],
       disabled: noView || (v.list().some((o) => !o.visible) ? "" : "Every object is shown") });
+    const tools = v ? v.tools() : {};
+    cmd("measure", tools.measure ? "Stop measuring" : "Measure in the 3D view", () => { showView(); v.setMeasure(!tools.measure); }, {
+      detail: "Distances, lengths, radii and angles: click vertices, edges and faces", kbd: "M",
+      keywords: ["measure", "distance", "dimension", "length", "radius", "angle", "ruler", "snap"], disabled: noView });
+    cmd("section", tools.section ? "Turn the section off" : "Section plane", () => { showView(); v.setSection(!tools.section); }, {
+      detail: "3D view: cut the model along X, Y, Z or a face", keywords: ["section", "cut", "clip", "clipping", "plane", "cross"],
+      disabled: noView });
+    cmd("grid", tools.grid ? "Hide the grid" : "Show the grid", () => { showView(); v.setGrid(!tools.grid); }, {
+      detail: "3D view: the XY plane in mm", kbd: "G", keywords: ["grid", "floor", "ground", "plane", "toggle"], disabled: noView });
+    cmd("projection", tools.projection === "perspective" ? "Orthographic view" : "Perspective view",
+      () => { showView(); v.setProjection(tools.projection === "perspective" ? "orthographic" : "perspective"); }, {
+        detail: "3D view", kbd: "P", keywords: ["perspective", "orthographic", "projection", "camera", "parallel"], disabled: noView });
     cmd("clear-selection", "Clear the selection", () => v.clearSelection(), {
       detail: "The faces, edges and objects picked for the next message", keywords: ["deselect", "unselect", "none"],
       kbd: "Esc", disabled: noView || (v.selection().length ? "" : "Nothing is selected") });
@@ -1768,6 +1928,14 @@
     const filesShown = !els.filesPane.hidden;
     projectCmd("panel-files", filesShown ? "Hide the files panel" : "Show the files panel",
       () => setFilesCollapsed(filesShown), { keywords: ["panel", "files", "uploads", "collapse", "expand", "toggle"] });
+    if (window.CopilotLayout) {
+      const sideHidden = window.CopilotLayout.sidebarCollapsed();
+      cmd("panel-sidebar", sideHidden ? "Show the sidebar" : "Hide the sidebar", () => window.CopilotLayout.setSidebarCollapsed(!sideHidden),
+        { detail: "Projects, design tree and properties", keywords: ["panel", "sidebar", "projects", "collapse", "expand", "toggle", "room"] });
+      projectCmd("panel-reset", "Reset the conversation width", () => window.CopilotLayout.resetChatWidth(), {
+        detail: "Share the width between the conversation and the 3D view as at first",
+        keywords: ["panel", "splitter", "resize", "width", "layout", "chat", "3d"] });
+    }
     projectCmd("panel-tree", state.tree.hidden ? "Show the design tree" : "Hide the design tree",
       () => setTreeHidden(!state.tree.hidden), {
         keywords: ["panel", "model tree", "features", "objects", "sidebar", "collapse", "expand", "toggle"] });
@@ -1923,10 +2091,31 @@
     $("#open-settings").addEventListener("click", () => openSettings());
     $("#setup-open").addEventListener("click", () => openSettings());
     els.quit.addEventListener("click", quitApp);
+    if (window.CopilotCost) {
+      window.CopilotCost.init({ h, api, toast, continueTurn: (overBudget) => {
+        if (state.busy || !state.project) return;
+        state.overBudget = !!overBudget;
+        els.input.value = "continue";
+        send();
+      } });
+    }
     if (window.CopilotSettings) {
       window.CopilotSettings.init({ api, toast, h, onSaved: () => { loadProfiles(); loadFeatures(); } });
     }
+    if (window.CopilotAttachments) {
+      window.CopilotAttachments.init({ h, toast, getProject: () => state.project, getInfo: () => state.info,
+        getProfile: () => state.profiles.profiles.find((p) => p.id === (els.profile.value || state.profiles.default)) });
+    }
     $("#new-project").addEventListener("click", () => openDialog("create"));
+    if (window.CopilotWelcome) {
+      window.CopilotWelcome.init({
+        api, h, toast, loadProjects, openProject, writeToCopilot, openSettings,
+        project: () => state.project, projects: () => state.projects, profiles: () => state.profiles,
+        transcript: els.transcript, input: els.input, bannerAnchor: els.ribbon, emptyRoot: els.empty,
+        newProjectButton: $("#empty-new"),
+        showWelcome: () => { history.replaceState(null, "", location.pathname); showEmpty(); },
+      });
+    }
     $("#empty-new").addEventListener("click", () => openDialog("create"));
     $("#pd-cancel").addEventListener("click", () => els.dialog.close());
     $("#preview-close").addEventListener("click", () => els.preview.close());
@@ -1967,9 +2156,10 @@
       }
     });
 
-    let filesCollapsed = false;
-    try { filesCollapsed = localStorage.getItem("cad-copilot.files-collapsed") === "1"; } catch (_) { /* ignore */ }
-    setFilesCollapsed(filesCollapsed);
+    // until the user chooses, the files panel starts hidden on all but very wide windows (more room for the 3D view)
+    let filesCollapsed = null;
+    try { filesCollapsed = localStorage.getItem("cad-copilot.files-collapsed"); } catch (_) { /* ignore */ }
+    setFilesCollapsed(filesCollapsed === null ? window.innerWidth < 1800 : filesCollapsed === "1", false, false);
     els.filesCollapse.addEventListener("click", () => setFilesCollapsed(true, true));
     els.filesExpand.addEventListener("click", () => setFilesCollapsed(false, true));
     $("#upload-btn").addEventListener("click", () => els.fileInput.click());
@@ -2008,12 +2198,27 @@
     });
   }
 
+  /** Undo, redo, the version history and the conversations (history.js). */
+  function wireHistory() {
+    if (!window.CopilotHistory) return;
+    window.CopilotHistory.init({
+      api, h, toast, undoButton: els.undo,
+      notice: (text) => { addEntry({ kind: "notice", text }); els.transcript.scrollTop = els.transcript.scrollHeight; },
+      modelChanged: () => refreshModel("undo"),
+      reload: () => (state.project ? openProject(state.project.id) : Promise.resolve()),
+      newConversation: () => projectAction("reset"),
+    });
+  }
+
   async function init() {
+    wireHistory();
     wire();
     wireViewer();
+    wireViewTools();
     wireTree();
     wireRibbon();
     wireProperties();
+    wireEdit();
     wireSearch();
     createViewer();
     try {

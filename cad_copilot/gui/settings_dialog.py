@@ -24,6 +24,7 @@ class SettingsDialog(QtWidgets.QDialog):
         tabs = QtWidgets.QTabWidget()
         tabs.addTab(self._build_profiles_tab(), "Models")
         tabs.addTab(self._build_general_tab(), "Behaviour")
+        tabs.addTab(self._build_privacy_tab(), "Privacy")
         lay.addWidget(tabs)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
@@ -83,9 +84,15 @@ class SettingsDialog(QtWidgets.QDialog):
         model_row.addWidget(fetch)
         self.f_key = QtWidgets.QLineEdit()
         self.f_key.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.f_key.setPlaceholderText("stored in the settings file (owner-only permissions)")
+        from .. import keystore
+
+        storage = keystore.status()
+        self.f_key.setPlaceholderText("kept in the %s" % storage["label"] if storage["secure"]
+                                      else "kept in the settings file (owner-only permissions)")
+        self.f_key.setToolTip(storage["note"])
         self.f_key_env = QtWidgets.QLineEdit()
-        self.f_key_env.setPlaceholderText("e.g. ANTHROPIC_API_KEY - used when the key field is empty")
+        self.f_key_env.setPlaceholderText("e.g. ANTHROPIC_API_KEY - used when the key field is empty, "
+                                          "read only after you allow the service")
         self.f_max = QtWidgets.QSpinBox()
         self.f_max.setRange(256, 1000000)
         self.f_max.setSingleStep(1024)
@@ -105,7 +112,8 @@ class SettingsDialog(QtWidgets.QDialog):
             "anthropic: effort, thinking, thinking_display, prompt_caching, fallbacks\n"
             "openai: max_tokens_param, reasoning_effort, auth, vision, stream_usage, extra_body\n"
             "openai_responses: reasoning_effort, reasoning_summary, store, auth, vision, tool_images, extra_body\n"
-            "gemini: include_thoughts, thinking_level, thinking_budget, schema_mode"
+            "gemini: include_thoughts, thinking_level, thinking_budget, schema_mode\n"
+            "all: vision, pdf (whether the model takes attached images and PDFs; default by model and provider)"
         )
         self.f_headers = QtWidgets.QLineEdit()
         self.f_headers.setPlaceholderText('extra HTTP headers as JSON, e.g. {"HTTP-Referer": "..."}')
@@ -231,9 +239,14 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def _provider_for_test(self):
         from ..llm import create_provider
+        from .consent_dialog import declined_text, ensure_consent
 
         if not self._store_current() or self._current is None:
             return None
+        if not ensure_consent(self, self._current):  # even listing models sends the key to the service
+            self.f_note.setText(declined_text(self._current))
+            return None
+        self._refresh_privacy()
         cfg = self._current.to_provider_config()
         cfg.timeout, cfg.max_retries = 30.0, 0
         return create_provider(cfg)
@@ -319,6 +332,26 @@ class SettingsDialog(QtWidgets.QDialog):
         self.g_instr = QtWidgets.QPlainTextEdit(s.custom_instructions)
         self.g_instr.setPlaceholderText("Extra instructions added to the system prompt, e.g. house rules: "
                                         "'Always use PartDesign. Default wall thickness 2 mm. Inch units for display.'")
+        # cost control (docs/cost.md); the token budgets are in the settings file
+        self.g_budget_turn = QtWidgets.QDoubleSpinBox()
+        self.g_budget_turn.setRange(0, 100000)
+        self.g_budget_turn.setDecimals(2)
+        self.g_budget_turn.setSingleStep(0.05)
+        self.g_budget_turn.setPrefix("$ ")
+        self.g_budget_turn.setSpecialValueText("no limit")
+        self.g_budget_turn.setValue(float(s.budget_turn_usd or 0))
+        self.g_budget_day = QtWidgets.QDoubleSpinBox()
+        self.g_budget_day.setRange(0, 100000)
+        self.g_budget_day.setDecimals(2)
+        self.g_budget_day.setPrefix("$ ")
+        self.g_budget_day.setSpecialValueText("no limit")
+        self.g_budget_day.setValue(float(s.budget_day_usd or 0))
+        self.g_budget_day.setToolTip("Estimated cost of all requests today; warns at 80% and pauses at the limit")
+        self.g_loop_guard = QtWidgets.QCheckBox("Stop the copilot when it goes round in circles")
+        self.g_loop_guard.setToolTip("The same call again and again, repeated failures, or many steps without a change")
+        self.g_loop_guard.setChecked(bool(s.loop_guard))
+        self.g_lean = QtWidgets.QCheckBox("Lean tool set: drawing, assembly and cutting-file tools only on request")
+        self.g_lean.setChecked(s.tool_set == "lean")
         self.g_tools = QtWidgets.QListWidget()
         for t in build_registry():
             item = QtWidgets.QListWidgetItem(t.name)
@@ -336,8 +369,73 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("Compact at", self.g_threshold)
         form.addRow("Summarize with", self.g_summary)
         form.addRow("Custom instructions", self.g_instr)
+        form.addRow("Budget per request", self.g_budget_turn)
+        form.addRow("Budget per day", self.g_budget_day)
+        form.addRow(self.g_loop_guard)
+        form.addRow(self.g_lean)
         form.addRow("Enabled tools", self.g_tools)
         return w
+
+    # ------------------------------------------------------------------
+    # privacy tab: allowed model services, where keys are kept
+    # ------------------------------------------------------------------
+    def _build_privacy_tab(self) -> QtWidgets.QWidget:
+        from .. import keystore
+
+        w = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(w)
+        intro = QtWidgets.QLabel(
+            "CAD Copilot asks before it sends anything to a model service outside this computer, and names "
+            "what the service receives. Local servers (localhost) are not asked about. Withdraw a permission "
+            "to be asked again before the next request.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.p_list = QtWidgets.QListWidget()
+        lay.addWidget(self.p_list, 1)
+        row = QtWidgets.QHBoxLayout()
+        row.addStretch(1)
+        self.p_revoke = QtWidgets.QPushButton("Withdraw permission")
+        self.p_revoke.clicked.connect(self._revoke)
+        row.addWidget(self.p_revoke)
+        lay.addLayout(row)
+        storage = keystore.status()
+        keys = QtWidgets.QLabel("<b>API keys:</b> %s" % storage["note"])
+        keys.setWordWrap(True)
+        lay.addWidget(keys)
+        problems = getattr(self.settings, "key_notes", None) or []
+        if problems:
+            warn = QtWidgets.QLabel("Problems: " + "; ".join(problems))
+            warn.setWordWrap(True)
+            lay.addWidget(warn)
+        self._refresh_privacy()
+        return w
+
+    def _refresh_privacy(self) -> None:
+        from ..llm import consent
+
+        if not hasattr(self, "p_list"):
+            return
+        self.p_list.clear()
+        for e in consent.store().entries():
+            label = "%s  -  %s%s" % (e["label"] or e["host"], e["service"],
+                                     "" if e["current"] else "  (asks again: what is sent changed)")
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(QtCore.Qt.UserRole, e["service"])
+            self.p_list.addItem(item)
+        if not self.p_list.count():
+            item = QtWidgets.QListWidgetItem("No model service outside this computer is allowed yet.")
+            item.setFlags(QtCore.Qt.NoItemFlags)
+            self.p_list.addItem(item)
+        self.p_revoke.setEnabled(bool(self.p_list.item(0).data(QtCore.Qt.UserRole)))
+
+    def _revoke(self) -> None:
+        from ..llm import consent
+
+        item = self.p_list.currentItem()
+        service = item.data(QtCore.Qt.UserRole) if item is not None else None
+        if service:
+            consent.store().revoke(service)
+            self._refresh_privacy()
 
     # ------------------------------------------------------------------
     def _accept(self) -> None:
@@ -354,6 +452,10 @@ class SettingsDialog(QtWidgets.QDialog):
         s.compact_threshold = self.g_threshold.value() / 100.0
         s.summary_profile = self.g_summary.currentData() or ""
         s.custom_instructions = self.g_instr.toPlainText()
+        s.budget_turn_usd = float(self.g_budget_turn.value())
+        s.budget_day_usd = float(self.g_budget_day.value())
+        s.loop_guard = self.g_loop_guard.isChecked()
+        s.tool_set = "lean" if self.g_lean.isChecked() else "full"
         s.disabled_tools = [
             self.g_tools.item(i).text()
             for i in range(self.g_tools.count())

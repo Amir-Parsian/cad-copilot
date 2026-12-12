@@ -6,20 +6,43 @@
   <title>CAD Copilot</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/consent.css">
+  <link rel="stylesheet" href="/static/propedit.css">
+  <link rel="stylesheet" href="/static/history.css">
+  <link rel="stylesheet" href="/static/attachments.css">
+  <link rel="stylesheet" href="/static/dfm.css">
+  <link rel="stylesheet" href="/static/welcome.css">
+  <script src="/static/viewmath.js" defer></script>
   <script src="/static/viewer.js" defer></script>
+  <script src="/static/consent.js" defer></script>
   <script src="/static/settings.js" defer></script>
   <script src="/static/ribbon.js" defer></script>
+  <script src="/static/dfm.js" defer></script>
   <script src="/static/search.js" defer></script>
+  <script src="/static/propedit.js" defer></script>
+  <script src="/static/history.js" defer></script>
+  <script src="/static/markdown.js" defer></script>
+  <script src="/static/transcript.js" defer></script>
+  <script src="/static/attachments.js" defer></script>
+  <script src="/static/cost.js" defer></script>
+  <script src="/static/layout.js" defer></script>
+  <script src="/static/welcome.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
 <div class="app">
-  <aside class="sidebar">
-    <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>CAD Copilot</span></div>
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>CAD Copilot</span>
+      <button type="button" id="sidebar-collapse" class="sidebar-collapse" title="Hide the sidebar (more room for the 3D view)"
+              aria-label="Hide the sidebar" aria-controls="sidebar" aria-expanded="true">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5 5 8l4.5 4.5M13 3.5v9"/></svg></button></div>
+    <button type="button" id="sidebar-expand" class="sidebar-rail" title="Show the sidebar: projects, design tree and properties"
+            aria-controls="sidebar" aria-expanded="false" hidden><span>Projects</span></button>
     <button type="button" id="search-open" class="search-open" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
             title="Find commands, what the copilot can do, projects, objects and files">
       <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg><span class="search-open-text">Search…</span><kbd id="search-kbd">Ctrl K</kbd></button>
     <button type="button" id="new-project" class="btn primary block">+ New project</button>
+    <button type="button" id="welcome-open" class="btn block welcome-open" title="Template cards and recorded demos">Templates &amp; demos</button>
     <nav aria-label="Projects">
       <ul id="project-list" class="project-list"></ul>
     </nav>
@@ -79,6 +102,12 @@
               <li role="none"><button type="button" role="menuitem" data-action="compact"
                       title="Summarize older turns for the model; the conversation here stays complete">Compact conversation</button></li>
               <li role="none"><button type="button" role="menuitem" data-action="reset">New conversation</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="conversations"
+                      title="Reopen, rename or delete earlier conversations">Conversations…</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="history"
+                      title="Every version of the model: restore or download one">Version history…</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="usage"
+                      title="Tokens and estimated cost of this project's conversations, prices and budgets">Usage and cost…</button></li>
               <li role="none"><button type="button" role="menuitem" data-action="delete" class="danger">Delete project…</button></li>
             </ul>
           </div>
@@ -92,6 +121,7 @@
         <section class="chat" aria-label="Conversation">
           <div id="transcript" class="transcript" aria-live="polite"></div>
           <div id="status" class="status muted small"></div>
+          <div id="cost-bar" class="cost-bar muted small" aria-live="polite" hidden></div>
           <form id="composer" class="composer">
             <div id="selection" class="selection" hidden>
               <span class="muted small">Selected:</span>
@@ -102,13 +132,18 @@
             <textarea id="input" rows="3"
                       placeholder="Describe what to model or change…  (Enter to send, Shift+Enter for a new line)"></textarea>
             <div class="composer-row">
-              <button type="button" id="undo" class="btn" title="Undo every change from the copilot's last turn, or the last command from the toolbar">Undo turn</button>
+              <button type="button" id="undo" class="btn hist-arrow" aria-label="Undo" title="Undo the last change to the model: the copilot's last turn, a toolbar command or an added file">↶</button>
               <span class="spacer"></span>
               <button type="button" id="stop" class="btn" disabled>Stop</button>
               <button type="submit" id="send" class="btn primary">Send</button>
             </div>
           </form>
         </section>
+
+        <!-- drag (or focus and use the arrow keys) to share the width between the conversation and the 3D view (layout.js) -->
+        <div id="workspace-split" class="splitter" role="separator" tabindex="0" aria-orientation="vertical"
+             aria-label="Resize the conversation and the 3D view" aria-controls="viewer-pane"
+             title="Drag to resize; double-click to reset"></div>
 
         <section id="viewer-pane" class="viewer-pane" aria-label="3D view">
           <div class="viewer-bar" role="toolbar" aria-label="3D view">
@@ -124,6 +159,10 @@
             </div>
             <span class="spacer"></span>
             <button type="button" id="edges-btn" class="vbtn" aria-pressed="true" title="Show or hide edges">Edges</button>
+            <button type="button" id="grid-btn" class="vbtn" aria-pressed="true" title="Show or hide the grid on the XY plane (G)">Grid</button>
+            <button type="button" id="persp-btn" class="vbtn" aria-pressed="false" title="Perspective or orthographic view (P)">Perspective</button>
+            <button type="button" id="section-btn" class="vbtn" aria-pressed="false" title="Cut the model with a section plane">Section</button>
+            <button type="button" id="measure-btn" class="vbtn" aria-pressed="false" title="Measure in the view: distances, lengths, radii, angles (M)">Measure</button>
             <div class="split">
               <button type="button" id="objects-btn" class="vbtn" aria-haspopup="true" aria-expanded="false"
                       title="Show or hide objects in this view (the model does not change)">Objects ▾</button>
@@ -132,8 +171,8 @@
             <button type="button" id="viewer-collapse" class="vbtn" title="Hide the 3D view" aria-label="Hide the 3D view">⟩</button>
           </div>
           <div id="viewer" class="viewer"></div>
-          <p class="viewer-hint muted small">Drag: orbit · Right-drag: pan · Scroll: zoom · Click: select a face or edge
-            and see its properties (Shift adds, Esc clears)</p>
+          <p class="viewer-hint muted small">Drag: orbit · Right-drag: pan · Scroll: zoom to the pointer · Click: select a face or edge
+            and see its properties (Shift adds, Esc clears) · Cube: click to look from a side</p>
         </section>
         <button type="button" id="viewer-expand" class="viewer-expand" title="Show the 3D view" hidden>
           <span>3D view</span></button>
@@ -183,6 +222,14 @@
     <button type="button" class="btn" id="preview-close">Close</button>
   </div>
   <div class="preview-body"><img id="preview-img" alt=""></div>
+</dialog>
+
+<dialog id="cost-dialog" class="cost-dialog" aria-labelledby="cost-title">
+  <div class="cost-head">
+    <h2 id="cost-title">Usage and cost</h2>
+    <button type="button" class="btn" id="cost-close">Close</button>
+  </div>
+  <div id="cost-body" class="cost-body"></div>
 </dialog>
 
 <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
@@ -270,6 +317,38 @@
             <input id="st-threshold" type="number" min="20" max="95"></label>
         </div>
         <label>Summarize with <select id="st-summary"></select></label>
+
+        <h3>Model services you allowed</h3>
+        <p class="muted small">CAD Copilot asks before it sends anything to a model service outside this
+          computer. Withdraw a permission to be asked again.</p>
+        <div id="st-consent"></div>
+
+        <h3>Cost and limits</h3>
+        <p class="muted small">Costs are estimates from each model's published prices (a profile's options can set
+          <code>price_in_per_mtok</code> and <code>price_out_per_mtok</code>). 0 means no limit. The copilot warns at 80%
+          of a limit and pauses at the limit.</p>
+        <div class="st-pair">
+          <label>Budget per request <span class="muted small">(US$)</span>
+            <input id="st-budget-turn-usd" type="number" min="0" step="0.05"></label>
+          <label>Tokens per request <span class="muted small">(input incl. cached, and output)</span>
+            <input id="st-budget-turn-tokens" type="number" min="0" step="10000"></label>
+        </div>
+        <div class="st-pair">
+          <label>Budget per day <span class="muted small">(US$, per project)</span>
+            <input id="st-budget-day-usd" type="number" min="0" step="0.5"></label>
+          <label>Tokens per day <span class="muted small">(per project)</span>
+            <input id="st-budget-day-tokens" type="number" min="0" step="100000"></label>
+        </div>
+        <div class="st-pair">
+          <label>Budget per project <span class="muted small">(US$)</span>
+            <input id="st-budget-project-usd" type="number" min="0" step="1"></label>
+          <label>Tokens per project <span class="muted small">(all its conversations)</span>
+            <input id="st-budget-project-tokens" type="number" min="0" step="1000000"></label>
+        </div>
+        <label class="check"><input id="st-loop-guard" type="checkbox"> Stop the copilot when it goes round in circles
+          (the same call again and again, repeated failures, no change to the model)</label>
+        <label class="check"><input id="st-lean" type="checkbox"> Lean tool set: send the drawing, assembly and
+          cutting-file tools only when the copilot asks for them (smaller requests)</label>
 
         <h3 id="st-tools-title">Tools the copilot may use</h3>
         <ul id="st-tools" class="st-tools" aria-labelledby="st-tools-title"></ul>
