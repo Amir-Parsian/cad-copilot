@@ -330,9 +330,13 @@ def test_web_attachment_limits_and_capabilities(web):  # noqa: F811
     # the page learns the limits and what each profile's model accepts
     info = c.json("GET", "/api/info")[1]
     assert info["attachments"]["max_image_bytes"] == att.MAX_IMAGE_BYTES and "application/pdf" in info["attachments"]["types"]
-    profiles = {p["kind"]: p for p in c.json("GET", "/api/profiles")[1]["profiles"]}
+    listed = c.json("GET", "/api/profiles")[1]["profiles"]
+    profiles = {p["kind"]: p for p in listed}
     assert (profiles["anthropic"]["images"], profiles["anthropic"]["pdf"]) == (True, True)
-    assert (profiles["openai"]["images"], profiles["openai"]["pdf"]) == (False, False)  # Ollama with qwen3
+    for p in listed:  # every profile says what its model takes, by the same rules as the server
+        prof = web.settings.get_profile(p["id"])
+        assert {"images": p["images"], "pdf": p["pdf"]} == att.capabilities(prof.kind, prof.model, prof.base_url,
+                                                                             prof.options), p["name"]
 
 
 def test_tool_results_keep_their_images():

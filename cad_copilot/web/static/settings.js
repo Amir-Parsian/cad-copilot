@@ -10,7 +10,8 @@
   const $ = (sel) => document.querySelector(sel);
   const KIND_LABELS = {
     anthropic: "Anthropic (Claude)",
-    openai: "OpenAI-compatible (OpenAI, Ollama, LM Studio, OpenRouter, …)",
+    openai: "OpenAI-compatible Chat Completions (Ollama, LM Studio, OpenRouter, …)",
+    openai_responses: "OpenAI Responses API (GPT-6.1 and later)",
     gemini: "Google Gemini",
   };
   const PROFILE_KEYS = ["id", "name", "kind", "model", "base_url", "preset", "api_key_env", "max_tokens", "stream",

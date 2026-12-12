@@ -69,8 +69,10 @@ class SettingsDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout(form_w)
         self.f_name = QtWidgets.QLineEdit()
         self.f_kind = QtWidgets.QComboBox()
-        self.f_kind.addItems(["anthropic", "openai", "gemini"])
-        self.f_kind.setToolTip("Wire protocol. 'openai' covers every OpenAI-compatible server (Ollama, LM Studio, OpenRouter, ...).")
+        self.f_kind.addItems(["anthropic", "openai", "openai_responses", "gemini"])
+        self.f_kind.setToolTip("Wire protocol. 'openai' covers every OpenAI-compatible Chat Completions server (Ollama, "
+                               "LM Studio, OpenRouter, ...); 'openai_responses' is OpenAI's Responses API, which "
+                               "GPT-6.1 and later need for tool calls.")
         self.f_url = QtWidgets.QLineEdit()
         model_row = QtWidgets.QHBoxLayout()
         self.f_model = QtWidgets.QComboBox()
@@ -109,6 +111,7 @@ class SettingsDialog(QtWidgets.QDialog):
             "Provider options as JSON.\n"
             "anthropic: effort, thinking, thinking_display, prompt_caching, fallbacks\n"
             "openai: max_tokens_param, reasoning_effort, auth, vision, stream_usage, extra_body\n"
+            "openai_responses: reasoning_effort, reasoning_summary, store, auth, vision, tool_images, extra_body\n"
             "gemini: include_thoughts, thinking_level, thinking_budget, schema_mode\n"
             "all: vision, pdf (whether the model takes attached images and PDFs; default by model and provider)"
         )

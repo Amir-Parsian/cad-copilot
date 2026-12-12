@@ -48,7 +48,8 @@ class ProviderConfig:
     """Everything needed to talk to one model endpoint.
 
     ``kind`` selects the wire protocol: ``anthropic``, ``openai`` (any
-    OpenAI-compatible Chat Completions server) or ``gemini``.
+    OpenAI-compatible Chat Completions server), ``openai_responses`` (the
+    OpenAI Responses API) or ``gemini``.
     """
 
     kind: str

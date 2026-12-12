@@ -33,7 +33,8 @@ You choose the model. Any of these work through their HTTP APIs:
 | Provider | Protocol | Notes |
 |---|---|---|
 | Anthropic Claude | Anthropic Messages API | prompt caching, adaptive thinking, effort control |
-| OpenAI | Chat Completions | `max_completion_tokens`, `reasoning_effort` |
+| OpenAI | Responses API | GPT-6.1 and later; reasoning kept across tool calls, nothing stored |
+| OpenAI (older models) | Chat Completions | `max_completion_tokens`, `reasoning_effort` |
 | Google Gemini | Generative Language API | thought signatures preserved, schema auto-converted |
 | OpenRouter, Groq, DeepSeek, Mistral, xAI, Together, Azure OpenAI | OpenAI-compatible | presets included |
 | Ollama, LM Studio, vLLM, llama.cpp (local) | OpenAI-compatible | no API key; pick a model that supports tool calling |
@@ -811,7 +812,7 @@ repository secrets; the job summary shows the report and the results folder is u
 
 ```
 cad_copilot/
-  llm/        provider-neutral messages + adapters (anthropic, openai_compat, gemini), stdlib HTTP/SSE
+  llm/        provider-neutral messages + adapters (anthropic, openai_compat, openai_responses, gemini), stdlib HTTP/SSE
   tools/      registry + schema validation, FreeCAD context (transactions/rollback), tool modules,
               standards.py (metric screw and hole size tables)
   agent/      agent loop, context compaction, system prompt, <freecad_context> builder, session save/load

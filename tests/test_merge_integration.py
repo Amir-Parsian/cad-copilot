@@ -67,3 +67,37 @@ def test_the_loop_guard_note_is_not_a_request():
     assert user_texts(messages) == ["make a box"]
     entries = transcript_entries(messages)
     assert [e["kind"] for e in entries] == ["user", "tool", "notice", "assistant"]
+
+
+# ----------------------------------------------------------------------
+# attachments through the OpenAI Responses API provider (from main)
+# ----------------------------------------------------------------------
+
+def _responses_provider(**options):
+    from cad_copilot.llm import ProviderConfig, create_provider
+
+    cfg = ProviderConfig(kind="openai_responses", model="gpt-test", base_url="https://api.openai.com/v1",
+                         api_key="k", max_tokens=1000, options=options)
+    return create_provider(cfg, None)
+
+
+def test_responses_sends_attached_images_and_pdfs():
+    from cad_copilot.llm.types import DocumentBlock, ImageBlock, Message, TextBlock
+
+    msg = Message("user", [ImageBlock("aW1n", "image/png"), DocumentBlock("cGRm", "application/pdf", "plate.pdf"),
+                           TextBlock("model this")])
+    parts = _responses_provider().convert_messages([msg])[0]["content"]
+    assert parts[0] == {"type": "input_image", "image_url": "data:image/png;base64,aW1n"}
+    assert parts[1] == {"type": "input_file", "filename": "plate.pdf",
+                        "file_data": "data:application/pdf;base64,cGRm"}
+    assert parts[2] == {"type": "input_text", "text": "model this"}
+
+
+def test_responses_says_what_a_text_only_model_was_not_sent():
+    from cad_copilot.llm.types import DocumentBlock, ImageBlock, Message, TextBlock
+
+    msg = Message("user", [ImageBlock("aW1n", "image/png"), DocumentBlock("cGRm", "application/pdf", "plate.pdf"),
+                           TextBlock("model this")])
+    content = _responses_provider(vision=False, pdf=False).convert_messages([msg])[0]["content"]
+    assert isinstance(content, str) and "model this" in content
+    assert "aW1n" not in content and "cGRm" not in content and content.count("[") >= 2

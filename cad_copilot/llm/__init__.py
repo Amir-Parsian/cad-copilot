@@ -21,7 +21,7 @@ from .types import (
     Usage,
 )
 
-PROVIDER_KINDS = ("anthropic", "openai", "gemini")
+PROVIDER_KINDS = ("anthropic", "openai", "openai_responses", "gemini")
 
 
 def create_provider(config: ProviderConfig, http: Optional[HttpClient] = None) -> Provider:
@@ -35,6 +35,10 @@ def create_provider(config: ProviderConfig, http: Optional[HttpClient] = None) -
         from .openai_compat import OpenAICompatProvider
 
         return OpenAICompatProvider(config, http)
+    if kind in ("openai_responses", "responses"):
+        from .openai_responses import OpenAIResponsesProvider
+
+        return OpenAIResponsesProvider(config, http)
     if kind in ("gemini", "google"):
         from .gemini import GeminiProvider
 
