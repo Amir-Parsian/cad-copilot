@@ -82,6 +82,8 @@ def shoot(panel, doc):
         view = Gui.ActiveDocument.ActiveView
         view.viewIsometric()
         view.fitAll()
+        # no token counts or costs in the shot: the scripted model has no price, so they would read $0
+        panel.status.setVisible(False)
         Gui.updateGui()
         QtCore.QTimer.singleShot(800, lambda: save(panel))
     except Exception:  # noqa: BLE001

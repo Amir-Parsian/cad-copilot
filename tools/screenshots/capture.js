@@ -92,6 +92,9 @@ async function main() {
   fs.mkdirSync(path.join(out, "frames"), { recursive: true });
   await page.goto(base); // the desktop app's login link: it sets the session cookie and opens the app
   await page.waitForSelector("#new-project");
+  // no cost bar in the pictures: the scripted model has no price, so it would read $0
+  // (through the style API: the app's Content Security Policy refuses inline style sheets)
+  await page.evaluate(() => document.querySelector("#cost-bar").style.setProperty("display", "none", "important"));
   await page.waitForTimeout(800);
 
   // a project, then the first request, recorded for the animation (with the files pane folded away)
