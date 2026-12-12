@@ -695,9 +695,12 @@ def test_cli_bench(capsys, tmp_path, monkeypatch):
     config = make_config(tmp_path)
     assert cli.main(["--config", config, "bench", "--profile", "Nope"]) == 2
     assert "unknown profile 'Nope'" in capsys.readouterr().err
+    monkeypatch.delitem(sys.modules, "FreeCAD", raising=False)  # as from the installed command
     monkeypatch.setattr(cli, "find_freecad", lambda: False)
-    assert cli.main(["--config", config, "bench", "--profile", "Local"]) == 2
-    assert "FreeCAD could not be imported" in capsys.readouterr().err
+    handed = []
+    monkeypatch.setattr(cli, "run_in_freecad", lambda args, argv: handed.append(argv) or 7)
+    assert cli.main(["--config", config, "bench", "--profile", "Local"]) == 7  # runs again inside FreeCAD
+    assert handed == [["--config", config, "bench", "--profile", "Local"]]
 
     monkeypatch.setattr(cli, "find_freecad", lambda: True)
     seen = {}

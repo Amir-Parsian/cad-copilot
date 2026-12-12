@@ -10,15 +10,16 @@ Use it to compare models before you pick one, and to catch regressions after cha
 
 ## Run it
 
-The benchmark needs FreeCAD, like `chat`:
+Run it from a clone of this repository, which has the task files in `bench/`:
 
 ```bash
-# FreeCAD's command-line interpreter
-CAD_COPILOT_ARGS='bench --profile anthropic --profile openai' freecadcmd -c "import cad_copilot.cli as c; c.main()"
-
-# or a Python that can import FreeCAD (conda-forge FreeCAD works as is; otherwise set FREECAD_LIB)
-python -m cad_copilot bench --profile anthropic --profile openai --repeat 3 --out bench-results
+cad-copilot bench --profile anthropic --profile openai --repeat 3 --out bench-results
 ```
+
+`python -m cad_copilot bench ...` from the clone does the same. The benchmark needs FreeCAD, like `chat`:
+when the Python it starts in cannot import FreeCAD, it runs itself again inside the FreeCAD the desktop
+app uses (`--freecad PATH` or `$CAD_COPILOT_FREECAD` pick another), with the app's settings file, so the
+model profiles and keys you set up in the app are the ones benchmarked (`--config FILE` names another).
 
 Profiles come from the settings file (see `cad-copilot profiles`); preset ids such as `anthropic`, `openai`
 and `gemini` work as names. `NAME=MODEL` benchmarks a profile with another model, for example

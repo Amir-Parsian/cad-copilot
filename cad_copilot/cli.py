@@ -6,28 +6,23 @@ FreeCAD it finds on the computer as the engine in the background. That works in 
     cad-copilot                      # or: python -m cad_copilot
     cad-copilot --freecad /path/to/FreeCAD
 
-The other commands that use FreeCAD run inside FreeCAD's own Python, so ``import FreeCAD`` works:
+The headless commands use FreeCAD too, and also work from any Python 3.8+:
 
-    freecadcmd -c "import cad_copilot.cli as c; c.main()"            # args via CAD_COPILOT_ARGS
-    CAD_COPILOT_ARGS='chat --prompt "a 20 mm cube with 2 mm fillets" --save cube.FCStd' freecadcmd -c "..."
+    cad-copilot chat --prompt "a 20 mm cube with 2 mm fillets" --save cube.FCStd
+    cad-copilot serve --open                     # the web app: projects, CAD uploads and downloads
+    cad-copilot bench --profile anthropic --profile openai
+    cad-copilot mcp --root ~/cad                 # the MCP server that MCP clients start themselves
 
-or with a Python interpreter matching FreeCAD's version, pointing FREECAD_LIB
-at FreeCAD's lib directory:
+When this Python cannot import FreeCAD, the command runs again inside the FreeCAD the desktop app
+would use (``--freecad PATH`` or ``$CAD_COPILOT_FREECAD`` choose it), with the same standard
+input, output and error, so the MCP server's stdio protocol passes straight through. Started from
+outside FreeCAD, every command uses the desktop app's settings and projects (unless ``--config``,
+``$CAD_COPILOT_CONFIG`` or ``$CAD_COPILOT_DATA`` say otherwise).
 
-    FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat
-
-The web app (projects, CAD uploads and downloads) and the benchmark also need FreeCAD:
-
-    CAD_COPILOT_ARGS='serve --open' freecadcmd -c "import cad_copilot.cli as c; c.main()"
-    CAD_COPILOT_ARGS='bench --profile anthropic --profile openai' freecadcmd -c "..."
-
-So does the MCP server, which MCP clients (Claude Desktop, Claude Code, ...) start themselves:
+Inside FreeCAD's own Python the commands run in that process and, like the FreeCAD add-on, keep
+their settings in ``<FreeCAD user data>/cad_copilot/``:
 
     CAD_COPILOT_ARGS='mcp --root ~/cad' freecadcmd -c "import cad_copilot.cli as c; c.main()"
-    FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot mcp --root ~/cad
-
-Commands that do not touch FreeCAD (profiles, tools, models, config-path)
-work in any Python 3.8+.
 """
 
 from __future__ import annotations
@@ -76,6 +71,172 @@ def find_freecad() -> bool:
             except ImportError:
                 sys.path.remove(d)
     return False
+
+
+# ----------------------------------------------------------------------
+# running a command inside FreeCAD
+# ----------------------------------------------------------------------
+
+def needs_freecad(args: argparse.Namespace) -> bool:
+    """Whether the parsed command has to run in a Python that can import FreeCAD."""
+    command = getattr(args, "command", None)
+    if command in ("chat", "serve"):
+        return True
+    if command == "mcp":
+        return args.connect is None  # --connect only relays to a running FreeCAD
+    if command == "bench":
+        return not (args.table or args.list)
+    return False
+
+
+def apply_standalone_defaults(args: argparse.Namespace) -> None:
+    """Outside FreeCAD the commands share the desktop app's settings file and projects folder, not
+    the ones in FreeCAD's user data folder. ``--config``, ``--data`` and the environment win."""
+    from .config import config_path, data_dir
+
+    if not args.config:
+        args.config = config_path(standalone=True)
+    if getattr(args, "command", None) == "serve" and not args.data:
+        args.data = data_dir(standalone=True)
+
+
+def _freecad_importable(quiet_stdout: bool) -> bool:
+    """:func:`find_freecad`, with descriptor 1 pointed at stderr meanwhile when ``quiet_stdout``:
+    FreeCAD may print while it is imported, and the MCP server's stdout carries only protocol."""
+    if not quiet_stdout:
+        return find_freecad()
+    try:
+        sys.stdout.flush()
+        saved = os.dup(1)
+        os.dup2(2, 1)
+    except (OSError, ValueError, AttributeError):
+        return find_freecad()
+    try:
+        return find_freecad()
+    finally:
+        try:
+            sys.stdout.flush()
+        except (OSError, ValueError, AttributeError):
+            pass
+        os.dup2(saved, 1)
+        os.close(saved)
+
+
+def engine_environment(args: argparse.Namespace, argv: List[str], extra: Optional[Dict[str, str]] = None,
+                       environ: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The environment for running ``argv`` in FreeCAD through ``desktop/engine_boot.py``. The settings
+    file and projects folder chosen here (:func:`apply_standalone_defaults`) go along, since FreeCAD's
+    Python would otherwise pick the ones in FreeCAD's user data folder."""
+    from .config import data_dir
+    from .desktop.engine import PACKAGE_ROOT
+
+    env = dict(os.environ if environ is None else environ)
+    env.update(extra or {})
+    env["CAD_COPILOT_ROOT"] = PACKAGE_ROOT
+    env["CAD_COPILOT_ENGINE_ARGS"] = json.dumps(list(argv))
+    if args.config:
+        env["CAD_COPILOT_CONFIG"] = os.path.abspath(os.path.expanduser(args.config))
+    data = getattr(args, "data", None)
+    env["CAD_COPILOT_DATA"] = os.path.abspath(os.path.expanduser(data)) if data else data_dir(standalone=True)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    return env
+
+
+def _remembered_engine(args: argparse.Namespace) -> Any:
+    """The FreeCAD the desktop app used last time with these projects (``<projects>/.app/freecad.json``)."""
+    from .config import data_dir
+    from .desktop.freecad import Engine
+
+    data = getattr(args, "data", None) or data_dir(standalone=True)
+    try:
+        with open(os.path.join(data, ".app", "freecad.json"), "r", encoding="utf-8") as fh:
+            return Engine.from_json(json.load(fh))
+    except (OSError, ValueError):
+        return None
+
+
+def _no_freecad() -> int:
+    print("FreeCAD could not be imported in %s." % sys.executable, file=sys.stderr)
+    return 2
+
+
+def add_freecad_argument(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--freecad", metavar="PATH",
+                    help="the FreeCAD to run in when this Python cannot import it: its program, installation folder "
+                         "or macOS app bundle (default: the one the desktop app uses; or $CAD_COPILOT_FREECAD)")
+
+
+def run_in_freecad(args: argparse.Namespace, argv: List[str]) -> int:
+    """Run the command line ``argv`` again in the FreeCAD the desktop app would use, with this
+    process's standard input, output and error. On POSIX the process becomes FreeCAD (``exec``), so
+    MCP clients and terminals talk to it directly; on Windows it waits for FreeCAD and passes on its
+    exit status."""
+    from .desktop import freecad
+    from .desktop.engine import BOOT_SCRIPT
+
+    if os.environ.get("CAD_COPILOT_ENGINE_ARGS"):  # this already is the FreeCAD we started: no loop
+        return _no_freecad()
+    explicit = getattr(args, "freecad", None)
+    engines = freecad.candidates(explicit, _remembered_engine(args))
+    if not engines:
+        print(freecad.not_found_message(explicit), file=sys.stderr)
+        return 2
+    failures = []
+    for engine in engines:
+        command = engine.command + [BOOT_SCRIPT]
+        env = engine_environment(args, argv, engine.env)
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except (OSError, ValueError, AttributeError):
+                pass
+        try:
+            if os.name != "nt":
+                os.execvpe(command[0], command, env)  # does not return
+            return _wait_for(command, env)
+        except OSError as exc:
+            failures.append("  %s: %s" % (engine.label, exc))
+    print("FreeCAD could not be started:\n%s" % "\n".join(failures), file=sys.stderr)
+    return 2
+
+
+def _wait_for(command: List[str], env: Dict[str, str]) -> int:  # pragma: no cover - Windows
+    import subprocess
+
+    proc = subprocess.Popen(command, env=env)
+    while True:
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:  # Ctrl+C reaches FreeCAD too; wait for it to stop
+            continue
+
+
+def utf8_output() -> None:
+    """Keep printing from failing on characters the console's encoding lacks. FreeCAD's Python does
+    not apply Python's UTF-8 default for the C locale, so under ``freecadcmd`` without ``LANG`` the
+    standard streams are ASCII and a single '±' in a tool description raised UnicodeEncodeError.
+    ASCII streams become UTF-8; others keep their encoding and replace what they cannot encode."""
+    import codecs
+
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            encoding = codecs.lookup(getattr(stream, "encoding", None) or "ascii").name
+        except LookupError:
+            encoding = "ascii"
+        if encoding == "utf-8":
+            continue
+        try:
+            if encoding == "ascii":
+                reconfigure(encoding="utf-8", errors="replace")
+            else:
+                reconfigure(errors="replace")
+        except (OSError, ValueError, AttributeError):
+            pass
 
 
 # ----------------------------------------------------------------------
@@ -245,8 +406,7 @@ def cmd_config_path(args) -> int:
 
 def cmd_chat(args) -> int:
     if not find_freecad():
-        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
-        return 2
+        return _no_freecad()
     import FreeCAD  # type: ignore
 
     from .agent.session import agent_to_json, load_agent, transcript_markdown
@@ -418,9 +578,7 @@ def cmd_install_freecad(args) -> int:
 
 def cmd_serve(args) -> int:
     if not find_freecad():
-        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB "
-              "(or start the desktop app instead: cad-copilot).", file=sys.stderr)
-        return 2
+        return _no_freecad()
     from .web.server import serve
 
     return serve(host=args.host, port=args.port, data_dir=args.data, open_browser=args.open,
@@ -519,8 +677,7 @@ def cmd_bench(args) -> int:
         print("No cassette folder at %s" % args.replay, file=sys.stderr)
         return 2
     if not find_freecad():
-        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
-        return 2
+        return _no_freecad()
 
     options = BenchOptions(
         out_dir=args.out, repeat=max(1, args.repeat), timeout=args.timeout, max_steps=args.max_steps,
@@ -566,8 +723,7 @@ def cmd_mcp(args) -> int:
             print("--root: %s is not a folder" % root, file=sys.stderr)
             return 2
     if not find_freecad():
-        print("FreeCAD could not be imported. Run this with freecadcmd or set FREECAD_LIB.", file=sys.stderr)
-        return 2
+        return _no_freecad()
     from .mcp.server import run_headless
     from .tools import build_registry
 
@@ -630,6 +786,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--budget", type=float, metavar="USD",
                       help="estimated cost allowed per request in US dollars (default: settings; 0 = no limit)")
     chat.add_argument("-v", "--verbose", action="store_true")
+    add_freecad_argument(chat)
     chat.set_defaults(func=cmd_chat)
     from .cli_consent import add_allow_flag
     from .cli_consent import add_parser as add_consent_parser
@@ -647,6 +804,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--managed", action="store_true",
                        help="run as the desktop app's engine: stop when standard input closes, when the page "
                             "chooses Quit or when its last window is closed (set by 'cad-copilot app')")
+    add_freecad_argument(serve)
     serve.set_defaults(func=cmd_serve)
 
     bench = sub.add_parser("bench", help="benchmark model profiles on CAD tasks with geometric checks (needs FreeCAD)")
@@ -693,6 +851,7 @@ def build_parser() -> argparse.ArgumentParser:
     cgb.add_argument("--agree-to-publish", action="store_true",
                      help="set agree_to_publish in meta.json (the leaderboard rejects the zip without it; "
                           "nothing is uploaded either way)")
+    add_freecad_argument(bench)
     bench.set_defaults(func=cmd_bench)
 
     mcp = sub.add_parser("mcp", help="MCP server over stdio for Claude Desktop, Claude Code, Cursor, ... (needs FreeCAD)",
@@ -708,6 +867,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--connect", nargs="?", const="", metavar="FILE",
                      help="relay to the MCP server of a running FreeCAD (start it there: CAD Copilot > MCP server). "
                           "FILE is the connection file; by default the newest one in FreeCAD's user data folders")
+    add_freecad_argument(mcp)
     mcp.set_defaults(func=cmd_mcp)
 
     for name, func, help_text in (
@@ -729,8 +889,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     if argv is None:
         env = os.environ.get("CAD_COPILOT_ARGS")
         argv = shlex.split(env) if env else sys.argv[1:]
+    utf8_output()
     parser = build_parser()
-    args = parser.parse_args(_default_to_app(list(argv)))
+    argv = _default_to_app(list(argv))
+    args = parser.parse_args(argv)
+    if "FreeCAD" not in sys.modules:  # not inside FreeCAD (as the add-on or freecadcmd -c are)
+        apply_standalone_defaults(args)
+        if (needs_freecad(args) and not os.environ.get("CAD_COPILOT_ENGINE_ARGS")
+                and not _freecad_importable(quiet_stdout=args.command == "mcp")):
+            return run_in_freecad(args, argv)
     return int(args.func(args) or 0)
 
 

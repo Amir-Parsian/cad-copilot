@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -708,7 +709,11 @@ def test_transcript_entries():
 def test_cli_serve_needs_freecad(monkeypatch, capsys):
     import cad_copilot.cli as cli
 
+    monkeypatch.delitem(sys.modules, "FreeCAD", raising=False)  # as from the installed command
     monkeypatch.setattr(cli, "find_freecad", lambda: False)
+    monkeypatch.setattr(cli, "run_in_freecad", lambda args, argv: 7)  # without FreeCAD: run again inside it
+    assert cli.main(["serve", "--port", "0"]) == 7
+    monkeypatch.setenv("CAD_COPILOT_ENGINE_ARGS", "[]")  # already inside the FreeCAD it started: no loop
     assert cli.main(["serve", "--port", "0"]) == 2
     assert "FreeCAD could not be imported" in capsys.readouterr().err
 
