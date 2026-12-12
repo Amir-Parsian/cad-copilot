@@ -865,5 +865,8 @@ screenshots as artifacts. The MCP Inspector checks `cad-copilot mcp` as a refere
 
 MIT. See [LICENSE](LICENSE).
 
-CAD Copilot is an independent project. It is not affiliated with or endorsed by the FreeCAD project;
-FreeCAD is named here only to say that CAD Copilot works with it.
+CAD Copilot is an independent project and is not affiliated with or endorsed by the FreeCAD project. It
+uses [FreeCAD](https://www.freecad.org) as its CAD engine: FreeCAD makes the geometry, the drawings and the
+exported files. FreeCAD is not included; you install it yourself, or `cad-copilot install-freecad` downloads
+FreeCAD's official release. FreeCAD is open-source software under the LGPL-2.1-or-later license; CAD Copilot
+uses it through its Python API and does not include or change FreeCAD's code.
