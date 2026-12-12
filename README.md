@@ -572,17 +572,25 @@ docked beside FreeCAD's 3D view that works on your open document and your select
 
 ### Install, option 2: git clone into your Mod folder
 
+Clone the repository into your FreeCAD's Mod folder, for example on Linux with FreeCAD 1.1:
+
 ```bash
-git clone https://github.com/Amir-Parsian/cad-copilot ~/.local/share/FreeCAD/Mod/cad-copilot
+git clone https://github.com/Amir-Parsian/cad-copilot ~/.local/share/FreeCAD/v1-1/Mod/cad-copilot
 ```
 
-| OS | Mod folder |
-|---|---|
-| Linux | `~/.local/share/FreeCAD/Mod/` (FreeCAD 1.1+: `~/.local/share/FreeCAD/v1-1/Mod/`) |
-| macOS | `~/Library/Application Support/FreeCAD/Mod/` |
-| Windows | `%APPDATA%\FreeCAD\Mod\` |
+| OS | FreeCAD 1.1 and newer | FreeCAD 1.0 and older |
+|---|---|---|
+| Linux | `~/.local/share/FreeCAD/v1-1/Mod/` | `~/.local/share/FreeCAD/Mod/` |
+| macOS | `~/Library/Application Support/FreeCAD/v1-1/Mod/` | `~/Library/Application Support/FreeCAD/Mod/` |
+| Windows | `%APPDATA%\FreeCAD\v1-1\Mod\` | `%APPDATA%\FreeCAD\Mod\` |
 
-If you're unsure, run `App.getUserAppDataDir()` in FreeCAD's Python console to see the base folder.
+From 1.1 on, FreeCAD keeps a folder per version (`v1-1`, `v1-2` and so on). A FreeCAD that was upgraded
+from 1.0 keeps using the old folder until your settings are moved to the new one. To see the folder
+your FreeCAD uses, run this in its Python console:
+
+```python
+import os; print(os.path.join(App.getUserAppDataDir(), "Mod"))
+```
 
 ### Use the panel
 
@@ -651,7 +659,7 @@ claude mcp add --env CAD_COPILOT_ARGS="mcp --root $HOME/cad" freecad -- \
 
 # or with a Python matching FreeCAD's version
 claude mcp add --env FREECAD_LIB=/usr/lib/freecad/lib \
-  --env PYTHONPATH=$HOME/.local/share/FreeCAD/Mod/cad-copilot freecad -- \
+  --env PYTHONPATH=$HOME/.local/share/FreeCAD/v1-1/Mod/cad-copilot freecad -- \
   python3 -m cad_copilot mcp --root $HOME/cad
 ```
 
@@ -677,7 +685,7 @@ the same command, arguments and environment:
       "command": "python3",
       "args": ["-m", "cad_copilot", "mcp", "--root", "/home/me/cad"],
       "env": {"FREECAD_LIB": "/usr/lib/freecad/lib",
-              "PYTHONPATH": "/home/me/.local/share/FreeCAD/Mod/cad-copilot"}
+              "PYTHONPATH": "/home/me/.local/share/FreeCAD/v1-1/Mod/cad-copilot"}
     }
   }
 }
@@ -718,7 +726,7 @@ FreeCAD's own output and the server's log go to stderr.
          "freecad": {
            "command": "python3",
            "args": ["-m", "cad_copilot", "mcp", "--connect"],
-           "env": {"PYTHONPATH": "/home/me/.local/share/FreeCAD/Mod/cad-copilot"}
+           "env": {"PYTHONPATH": "/home/me/.local/share/FreeCAD/v1-1/Mod/cad-copilot"}
          }
        }
      }

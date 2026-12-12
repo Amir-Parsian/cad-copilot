@@ -195,7 +195,7 @@ two fields:
 **Notes:**
 
 ```text
-CAD Copilot: an AI copilot for FreeCAD. A chat panel (workbench "CAD Copilot", also under Tools)
+CAD Copilot: an AI copilot in a chat panel (workbench "CAD Copilot", also under Tools)
 that models, edits and inspects geometry through tool calls to a language model the user chooses
 (Anthropic, OpenAI, Gemini, OpenAI-compatible services, or local models through Ollama / LM Studio).
 Standard library only: no Python dependencies, nothing vendored. Legacy InitGui layout; the add-on
