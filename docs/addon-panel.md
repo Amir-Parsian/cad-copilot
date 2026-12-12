@@ -1,10 +1,104 @@
-# The FreeCAD panel: projects, ribbon, properties and search
+# The FreeCAD add-on
 
-The add-on's panel in FreeCAD has the same helpers as the desktop app: its projects, the command
-ribbon, a properties list and Ctrl+K search. This page explains how each one works. The
-[README](../README.md#inside-freecad-the-add-on) covers installing and setting up the panel.
+CAD Copilot is mainly a [desktop app](../README.md) with FreeCAD as its engine in the background. The same
+copilot also runs as a FreeCAD add-on, for working in FreeCAD's own window: a chat panel docked beside
+FreeCAD's 3D view that works on your open document and your selection there. This page covers
+installing and using it.
 
-## Projects
+![The CAD Copilot chat panel docked in FreeCAD after building the mounting plate](images/freecad-addon.png)
+
+## Install, option 1: Addon Manager (custom repository)
+
+1. In FreeCAD, open **Preferences → Addon Manager**.
+2. Under *Custom repositories*, add `https://github.com/Amir-Parsian/cad-copilot` with branch `main`.
+3. Open **Tools → Addon manager**, install **CAD Copilot**, and restart FreeCAD.
+
+## Install, option 2: git clone into your Mod folder
+
+Clone the repository into your FreeCAD's Mod folder, for example on Linux with FreeCAD 1.1:
+
+```bash
+git clone https://github.com/Amir-Parsian/cad-copilot ~/.local/share/FreeCAD/v1-1/Mod/cad-copilot
+```
+
+| OS | FreeCAD 1.1 and newer | FreeCAD 1.0 and older |
+|---|---|---|
+| Linux | `~/.local/share/FreeCAD/v1-1/Mod/` | `~/.local/share/FreeCAD/Mod/` |
+| macOS | `~/Library/Application Support/FreeCAD/v1-1/Mod/` | `~/Library/Application Support/FreeCAD/Mod/` |
+| Windows | `%APPDATA%\FreeCAD\v1-1\Mod\` | `%APPDATA%\FreeCAD\Mod\` |
+
+From 1.1 on, FreeCAD keeps a folder per version (`v1-1`, `v1-2` and so on). A FreeCAD that was upgraded
+from 1.0 keeps using the old folder until your settings are moved to the new one. To see the folder
+your FreeCAD uses, run this in its Python console:
+
+```python
+import os; print(os.path.join(App.getUserAppDataDir(), "Mod"))
+```
+
+## Use the panel
+
+1. Open the panel: **Tools → CAD Copilot** (in any workbench), or switch to the **CAD Copilot** workbench.
+2. Open **☰ → Settings… → Models** and set up a model as in [Set up a model](../README.md#set-up-a-model). Choose the
+   active profile from the drop-down at the top of the panel.
+3. Type a request. The copilot works on the active document; select faces or edges in FreeCAD's 3D
+   view to tell it what "these edges" are.
+
+In the panel, **Attach view** sends a screenshot of the 3D view with your message (vision models
+only), **Image...** attaches photos, sketches or PDF drawings (you can also paste an image or drop files
+on the message box), **Ctrl+Z** undoes one copilot step at a time, **Undo turn** and **Redo turn** take back or bring
+back a whole request (up to 50 back), and the **☰** menu exports a transcript to
+Markdown, saves and loads conversations as JSON and compacts the conversation. The add-on keeps its
+settings in `<FreeCAD user data>/cad_copilot/config.json`; the desktop app copies them on its first
+start and keeps its own from then on.
+
+The panel also has the desktop app's main helpers: projects, the command ribbon, a properties list and
+Ctrl+K search, described [below](#the-panels-helpers-projects-ribbon-properties-and-search).
+
+## MCP server in your open FreeCAD window
+
+1. In FreeCAD, choose **CAD Copilot → MCP server…** (it's also in the panel's **☰** menu), then click
+   **Start**. Tick *Start the MCP server when FreeCAD starts* to keep it on.
+2. Copy the setup for your client from the dialog. The dialog fills in your URL and token:
+   - **Claude Code** connects directly:
+     `claude mcp add --transport http freecad http://127.0.0.1:8766/mcp --header "Authorization: Bearer <token>"`
+   - **Other clients that connect to HTTP servers** (Streamable HTTP) need the URL and the
+     `Authorization: Bearer <token>` header.
+   - **Claude Desktop and other clients that only start stdio servers** use the relay
+     `cad-copilot mcp --connect`. It forwards stdio to FreeCAD and runs in any Python 3.8 or newer,
+     without FreeCAD:
+
+     ```json
+     {
+       "mcpServers": {
+         "freecad": {
+           "command": "python3",
+           "args": ["-m", "cad_copilot", "mcp", "--connect"],
+           "env": {"PYTHONPATH": "/home/me/.local/share/FreeCAD/v1-1/Mod/cad-copilot"}
+         }
+       }
+     }
+     ```
+
+     Without a file name, `--connect` uses the connection file that FreeCAD wrote most recently. The
+     dialog's version names the file.
+
+Start FreeCAD and the server before the client connects. If you start them later, reconnect the client
+(for example with `/mcp` in Claude Code). `run_python` is offered only if you tick *Offer run_python*
+in the dialog.
+
+**Security.** The server listens only on `127.0.0.1`, and every request must carry the token. It also
+refuses requests from web pages and requests for other host names. The URL and token are stored in
+`<FreeCAD user data>/cad_copilot/mcp.json` with owner-only permissions. The token stays the same when
+FreeCAD restarts, so client setups keep working. To get a new token, delete the file and start the
+server again.
+
+The headless MCP server and what clients get are in the [README](../README.md#use-from-an-mcp-client).
+
+## The panel's helpers: projects, ribbon, properties and search
+
+The panel has the same helpers as the desktop app. This section explains how each one works.
+
+### Projects
 
 The add-on uses the desktop app's projects folder: `$CAD_COPILOT_DATA` if it is set, else
 `~/.local/share/cad-copilot/projects` (`%LOCALAPPDATA%\cad-copilot\projects` on Windows). Each project is
@@ -42,7 +136,7 @@ lock left by a program that crashed on this computer is ignored.
 - While the add-on has a project open, the desktop app's requests that need its model are refused
   (HTTP 423) with a message that the project is open in FreeCAD and should be closed there first.
 
-## Ribbon
+### Ribbon
 
 The ribbon under the project line shows the commands for what you have selected in FreeCAD's 3D
 view or tree. It shows the same commands as the desktop app's ribbon, without the view buttons:
@@ -67,7 +161,7 @@ The command definitions and checks are in `cad_copilot/scene/ribbon.py`. The des
 `web/static/ribbon.js` still builds the page's ribbon. `tests/test_ribbon.py` checks that its commands,
 fields, defaults and messages match the Python module.
 
-## Properties
+### Properties
 
 **Properties** under the ribbon is a collapsed, read-only list of the selection's properties, built
 by `scene/properties.py` like the desktop app's panel: the object's type, placement, dimensions,
@@ -75,7 +169,7 @@ and so on, or the measurements of a selected face or edge. Values set by an expr
 shown in italic. Click the header to open or close it. The add-on remembers whether it was open, and
 computes nothing while it is closed.
 
-## Search
+### Search
 
 **Ctrl+K** anywhere in FreeCAD (or the magnifier button, or **Tools → Copilot search (Ctrl+K)…**)
 opens a search box. It searches:
@@ -93,7 +187,7 @@ Items you chose recently come first. If nothing matches, Enter writes your text 
 Ctrl+K is an application shortcut set by the panel. It isn't listed in FreeCAD's
 **Tools → Customize → Keyboard**, and it doesn't work while another dialog is open.
 
-## Settings kept in FreeCAD
+### Settings kept in FreeCAD
 
 The ribbon's remembered values, the Properties open state and recent search items are stored in
 FreeCAD's parameters under `BaseApp/Preferences/Mod/CadCopilot` (`RibbonValues`, `PropertiesOpen`,
