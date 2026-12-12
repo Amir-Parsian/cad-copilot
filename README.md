@@ -49,6 +49,8 @@ You choose the model. Any of these work through their HTTP APIs:
 | OpenRouter, Groq, DeepSeek, Mistral, xAI, Together, Azure OpenAI | OpenAI-compatible | presets included |
 | Ollama, LM Studio, vLLM, llama.cpp (local) | OpenAI-compatible | no API key; pick a model that supports tool calling |
 
+*Not affiliated with or endorsed by the FreeCAD project.*
+
 CAD Copilot uses **only the Python standard library**, so it runs inside FreeCAD's bundled Python without
 installing anything else.
 
@@ -862,3 +864,6 @@ screenshots as artifacts. The MCP Inspector checks `cad-copilot mcp` as a refere
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+CAD Copilot is an independent project. It is not affiliated with or endorsed by the FreeCAD project;
+FreeCAD is named here only to say that CAD Copilot works with it.

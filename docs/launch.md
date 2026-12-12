@@ -97,7 +97,11 @@ Addon Manager shows). They already say 0.1.0.
    repository.
 9. **Repository metadata**: run the commands under [Repository metadata](#repository-metadata), add the
    website once PyPI has the package, and uncomment the PyPI badge at the top of the README.
-10. **Optional, the owner's call**: list the add-on in FreeCAD's Addon Manager index (a pull request to
+10. **The FreeCAD name**: the README and the demo film name FreeCAD as the engine, in plain text and without
+    its logo, and the README says that CAD Copilot is not affiliated with or endorsed by the FreeCAD
+    project. Check freecad.org (and the FreeCAD Project Association) for a trademark or branding policy, which
+    could not be reached from the environment these documents were written in, and follow it.
+11. **Optional, the owner's call**: list the add-on in FreeCAD's Addon Manager index (a pull request to
     [FreeCAD/FreeCAD-addons](https://github.com/FreeCAD/FreeCAD-addons)), and announce it (FreeCAD forum,
     r/FreeCAD, Show HN). Benchmark results from real models make a stronger announcement than claims; the
     **Benchmark** workflow produces them with the repository's API keys.
