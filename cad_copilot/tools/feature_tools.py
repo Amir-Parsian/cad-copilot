@@ -12,7 +12,7 @@ features have none in 1.0 to 26.x). Sketches are attached through ``AttachmentSu
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Set
 
 from .fc import FreeCADContext, global_placement, parse_subelements, version_tuple
 from .registry import ToolError, ToolRegistry, array, boolean, enum, num, string, vec3
@@ -129,18 +129,55 @@ def check_order(order: List[Any]) -> None:
                             % (o.Label, ", ".join(d.Label for d in later), "them" if len(later) > 1 else "it"))
 
 
-def _relink_dressups(body, old_base: Dict[str, Optional[str]]) -> List[str]:
-    """Dress-ups whose ``Base`` was their previous feature follow it to their new previous feature."""
+def _element_key(shape, sub: str):
+    """A geometric fingerprint of a sub-element (``Edge3``, ``Face1``, ``Vertex2``): what it is and where,
+    rounded to 1e-6 mm, so the same edge of another feature's shape can be found again."""
+    try:
+        el = shape.getElement(sub)
+    except Exception:
+        return None
+    pts = tuple(sorted((round(v.X, 6), round(v.Y, 6), round(v.Z, 6)) for v in el.Vertexes))
+    kind = sub.rstrip("0123456789")
+    if kind == "Edge":
+        return kind, pts, round(el.Length, 6)
+    if kind == "Face":
+        c = el.CenterOfMass
+        return kind, pts, round(el.Area, 6), (round(c.x, 6), round(c.y, 6), round(c.z, 6))
+    return kind, pts
+
+
+def _dressup_refs(body) -> Dict[str, Dict[str, Any]]:
+    """For each dress-up of the Body: its base feature's name, and the geometry of each element it uses."""
+    refs = {}
+    for o in body.Group:
+        base = getattr(o, "Base", None) if o.TypeId in DRESSUP_TYPES else None
+        if not base or base[0] is None:
+            continue
+        shape = base[0].Shape
+        subs = [str(sub).split(".")[-1].lstrip("?") for sub in base[1]]
+        refs[o.Name] = {"base": base[0].Name, "subs": subs, "keys": [_element_key(shape, sub) for sub in subs]}
+    return refs
+
+
+def _relink_dressups(body, before: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Dress-ups whose ``Base`` was their previous feature follow it to their new previous feature. Each
+    edge or face is found again on the new feature by its geometry: element numbers differ between
+    features, and FreeCAD 1.0 keeps the old feature's element names when it relinks a dress-up itself."""
     doc = body.Document
     moved = []
     for o in body.Group:
-        if o.TypeId not in DRESSUP_TYPES:
-            continue
-        base = getattr(o, "Base", None)
+        ref = before.get(o.Name)
         new_base = getattr(o, "BaseFeature", None)
-        if not base or new_base is None or base[0].Name != old_base.get(o.Name) or base[0] is new_base:
+        if ref is None or new_base is None or new_base.Name == ref["base"]:
             continue
-        o.Base = (new_base, list(base[1]))
+        shape = new_base.Shape
+        index = {}
+        for kind, count in (("Vertex", len(shape.Vertexes)), ("Edge", len(shape.Edges)), ("Face", len(shape.Faces))):
+            for i in range(count):
+                name = "%s%d" % (kind, i + 1)
+                index.setdefault(_element_key(shape, name), name)
+        subs = [index.get(key, sub) if key is not None else sub for sub, key in zip(ref["subs"], ref["keys"])]
+        o.Base = (new_base, subs)
         moved.append(o.Name)
     doc.recompute()
     return moved
@@ -262,6 +299,7 @@ def register(reg: ToolRegistry) -> None:
         tip_was_last = tip is None or (solids and tip is solids[-1])
         old_base = {o.Name: (o.BaseFeature.Name if getattr(o, "BaseFeature", None) is not None else None)
                     for o in group if o.TypeId in DRESSUP_TYPES}
+        refs = {name: ref for name, ref in _dressup_refs(body).items() if ref["base"] == old_base.get(name)}
         for o in moving:
             body.removeObject(o)
         anchor, place_after = target, after
@@ -278,7 +316,7 @@ def register(reg: ToolRegistry) -> None:
             body.Tip = solids[-1]
         elif tip is not None and tip in body.Group:
             body.Tip = tip
-        relinked = _relink_dressups(body, old_base)
+        relinked = _relink_dressups(body, refs)
         report = dict(_order_report(body), moved=[o.Name for o in moving], result=ctx.later(body, False))
         if relinked:
             report["relinked_dressups"] = relinked

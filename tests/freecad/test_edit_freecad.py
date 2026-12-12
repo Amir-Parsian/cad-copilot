@@ -68,6 +68,54 @@ def vol(body):
     return body.Shape.Volume
 
 
+_KEEPS = {}
+
+
+@pytest.fixture
+def keeps_dressups(App):
+    """Whether this FreeCAD keeps a fillet's edge when the feature under it changes shape (topological
+    naming). FreeCAD 1.0 loses it: the fillet turns invalid, which set_property reports and rolls back."""
+    if "v" not in _KEEPS:
+        import Part
+        import Sketcher
+
+        active = App.ActiveDocument
+        doc = App.newDocument("KeepsDressups")
+        try:
+            body = doc.addObject("PartDesign::Body", "Body")
+            sk = body.newObject("Sketcher::SketchObject", "Sketch")
+            sk.AttachmentSupport = (doc.getObject("XY_Plane"), [""])
+            sk.MapMode = "FlatFace"
+            _rectangle(App, Part, Sketcher, sk, 20, 10)
+            pad = body.newObject("PartDesign::Pad", "Pad")
+            pad.Profile = sk
+            pad.Length = 5
+            doc.recompute()
+            edge = next("Edge%d" % (i + 1) for i, e in enumerate(pad.Shape.Edges)
+                        if abs(e.Vertexes[0].X - e.Vertexes[-1].X) < 1e-6 and abs(e.Vertexes[0].Y - e.Vertexes[-1].Y) < 1e-6)
+            fillet = body.newObject("PartDesign::Fillet", "Fillet")
+            fillet.Base = (pad, [edge])
+            fillet.Radius = 1
+            doc.recompute()
+            pad.Length = 8
+            doc.recompute()
+            _KEEPS["v"] = "Invalid" not in fillet.State
+        finally:
+            App.closeDocument(doc.Name)
+            if active is not None:
+                App.setActiveDocument(active.Name)
+    return _KEEPS["v"]
+
+
+def without_fillet(doc, keeps):
+    """Suppress the plate's fillet on a FreeCAD that cannot keep it through the shape changes a test makes;
+    the material it removes along an edge of height ``h``."""
+    if not keeps:
+        doc.getObject("Fillet").Suppressed = True
+        doc.recompute()
+    return lambda h: (1 - math.pi / 4) * h if keeps else 0.0
+
+
 FILLET = (1 - math.pi / 4) * 5  # the material a 1 mm fillet removes along a 5 mm edge
 
 
@@ -75,11 +123,17 @@ FILLET = (1 - math.pi / 4) * 5  # the material a 1 mm fillet removes along a 5 m
 # set_property
 # ----------------------------------------------------------------------
 
-def test_set_property_with_units_and_undo(plate, run, doc):
+def test_set_property_with_units_and_undo(plate, run, doc, keeps_dressups):
     assert abs(vol(plate) - (PLATE - HOLE - FILLET)) < 1e-3
+    if not keeps_dressups:  # FreeCAD 1.0: the fillet loses its edge; the change is refused and undone
+        res = run.raw("set_property", object="Pad", property="Length", value="0.5 in")
+        assert res.is_error and "Fillet" in res.text and "rolled back" in res.text, res.text
+        assert abs(doc.getObject("Pad").Length.Value - 5) < 1e-9
+        assert not [o.Name for o in doc.Objects if "Invalid" in o.State]
+    fillet = without_fillet(doc, keeps_dressups)
     res = run("set_property", object="Pad", property="Length", value="0.5 in")
     assert res["value"] == "12.7 mm"
-    assert abs(vol(plate) - (20 * 10 * 12.7 - math.pi * 4 * 12.7 - (1 - math.pi / 4) * 12.7)) < 1e-3
+    assert abs(vol(plate) - (20 * 10 * 12.7 - math.pi * 4 * 12.7 - fillet(12.7))) < 1e-3
     assert doc.UndoNames[0] == "Copilot: set_property"
     doc.undo()
     doc.recompute()
@@ -87,8 +141,12 @@ def test_set_property_with_units_and_undo(plate, run, doc):
 
     run("set_property", object="Pocket", property="Reversed", value="yes")
     assert doc.getObject("Pocket").Reversed is True
-    run("set_property", object="Pad", property="SideType", value="symmetric")
-    assert doc.getObject("Pad").SideType == "Symmetric"
+    if "SideType" in doc.getObject("Pad").PropertiesList:
+        run("set_property", object="Pad", property="SideType", value="symmetric")
+        assert doc.getObject("Pad").SideType == "Symmetric"
+    else:  # FreeCAD 1.0: a yes/no instead of the Side Type choice
+        run("set_property", object="Pad", property="Midplane", value="yes")
+        assert doc.getObject("Pad").Midplane is True
     run("set_property", object="Fillet", property="Radius", value="1.5")
     assert abs(doc.getObject("Fillet").Radius.Value - 1.5) < 1e-9
     cyl = doc.addObject("Part::Cylinder", "Cylinder")
@@ -115,7 +173,8 @@ def test_set_property_refuses_bad_values_and_read_only(plate, run, doc):
     assert not [o.Name for o in doc.Objects if "Invalid" in o.State]
 
 
-def test_set_property_paths_expressions_and_labels(plate, run, doc, App):
+def test_set_property_paths_expressions_and_labels(plate, run, doc, App, keeps_dressups):
+    without_fillet(doc, keeps_dressups)  # the sketch dimensions below change the plate's shape
     box = doc.addObject("Part::Box", "Box")
     doc.recompute()
     run("set_property", object="Box", property="Placement", value="(10, 0, 5) mm, 30° about +Z")
@@ -394,7 +453,10 @@ def test_web_edits_are_commands(tmp_path, App):
         rows = {r["name"]: r for s in props["sections"] for r in s["rows"]}
         assert rows["Length"]["prop"] == "Length" and rows["Length"]["edit"] == {"kind": "length", "value": "5 mm"}
         assert rows["Reversed"]["edit"]["kind"] == "bool"
-        assert "Symmetric" in rows["Side Type"]["edit"]["options"]
+        if "Side Type" in rows:
+            assert "Symmetric" in rows["Side Type"]["edit"]["options"]
+        else:  # FreeCAD 1.0
+            assert rows["Midplane"]["edit"]["kind"] == "bool"
         assert "edit" not in rows["Length2"] and "edit" not in rows["Profile"]  # read-only, a link
         assert props["rename"] is True and props["feature"] == {"suppressed": False, "body": "Body", "tip": True}
         dims = {r["name"]: r for s in svc.properties(pid, "Sketch")["sections"] if s["id"] == "dimensions"

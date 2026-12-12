@@ -42,6 +42,20 @@ if not HAVE_FREECAD:
     collect_ignore_glob = ["test_*.py"]
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _qt_application():
+    """One offscreen QApplication for the panel tests, made before any test runs. FreeCAD 1.0's TechDraw
+    makes a plain QCoreApplication when it works without the GUI, and Qt cannot make widgets in a process
+    that has one, so the drawing tests would otherwise break the panel tests that run after them."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from cad_copilot.gui.qt import QtWidgets
+    except ImportError:  # a FreeCAD without PySide: the panel tests skip themselves
+        yield None
+        return
+    yield QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
 @pytest.fixture
 def App():
     import FreeCAD

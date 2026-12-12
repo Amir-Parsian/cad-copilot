@@ -327,9 +327,13 @@ def test_freecad_imports_the_dxf_sheet(run, doc, bracket, tmp_path, App):
         Import.readDXF(path, target.Name)
         target.recompute()
         shapes = [o for o in target.Objects if o.TypeId == "Part::Feature"]
-        assert len(shapes) > 50 and sum(len(o.Shape.Edges) for o in shapes) > 200
-        labels = {o.Label for o in target.Objects}
-        assert {"BORDER", "TITLE", "VISIBLE", "CENTER", "DIMENSIONS"} <= labels  # layers come across
+        assert sum(len(o.Shape.Edges) for o in shapes) > 200
+        labels = {o.Label.rstrip("0123456789") for o in target.Objects}
+        assert {"BORDER", "TITLE", "VISIBLE", "HIDDEN", "CENTER"} <= labels  # layers come across
+        if sum(len(o.Shape.Edges) <= 1 for o in shapes) > len(shapes) / 2:
+            # one object per entity (FreeCAD 26): the dimensions come across too. FreeCAD 1.0's importer
+            # merges each layer into one shape and leaves the DIMENSION entities out by default.
+            assert len(shapes) > 50 and "DIMENSIONS" in labels
     finally:
         App.closeDocument(target.Name)
 

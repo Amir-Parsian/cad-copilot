@@ -51,14 +51,17 @@ async function main() {
   await row("Reversed").locator(".pe-checkline span", { hasText: "Yes" }).waitFor();
   await row("Reversed").locator("input[type=checkbox]").uncheck();
   await row("Reversed").locator(".pe-checkline span", { hasText: "No" }).waitFor();
-  await row("Side Type").locator("select").selectOption("Symmetric");
+  // FreeCAD 26 has the Side Type choice; FreeCAD 1.0 has none, so its Type choice is used there
+  const sideType = (await page.locator(".props-rows dt", { hasText: /^Side Type$/ }).count()) > 0;
+  const [choice, other, back] = sideType ? ["Side Type", "Symmetric", "One side"] : ["Type", "TwoLengths", "Length"];
+  await row(choice).locator("select").selectOption(other);
   await page.locator(".props-rows dt", { hasText: /^Length2$/ }).waitFor({ state: "attached" });
-  await page.waitForFunction(() => {
-    const dt = [...document.querySelectorAll(".props-rows dt")].find((d) => d.textContent === "Side Type");
-    return dt && dt.nextElementSibling.querySelector("select").value === "Symmetric";
-  });
+  await page.waitForFunction(([name, value]) => {
+    const dt = [...document.querySelectorAll(".props-rows dt")].find((d) => d.textContent === name);
+    return dt && dt.nextElementSibling.querySelector("select").value === value;
+  }, [choice, other]);
   await page.screenshot({ path: `${OUT}/2b-choices.png` });
-  await row("Side Type").locator("select").selectOption("One side");
+  await row(choice).locator("select").selectOption(back);
   log("reversed and side type changed");
 
   // rename
