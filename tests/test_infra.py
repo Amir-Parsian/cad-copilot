@@ -243,6 +243,8 @@ def test_context_window_settings(tmp_path):
     assert known_context_window("us.anthropic.claude-haiku-4-5") == 200000
     assert known_context_window("models/gemini-2.5-pro") == 1048576
     assert known_context_window("gpt-5-mini") == 272000 and known_context_window("gpt-5-chat-latest") == 128000
+    assert known_context_window("gpt-6-sol") == 922000 and known_context_window("grok-4.7") == 500000
+    assert known_context_window("deepseek-v4-pro") == 1000000 and known_context_window("deepseek-chat") == 128000
     assert known_context_window("my-deployment") == 0
     p = Profile.from_preset("ollama")
     assert p.context_window == 0 and p.effective_context_window == 32768  # from the preset
@@ -261,6 +263,6 @@ def test_context_window_settings(tmp_path):
     back.compact_threshold = 80  # a percentage works too
     assert agent_settings(back).compact_threshold == 0.8 and agent_settings(back).context_window == 0
     provider, window = summary_provider(back)
-    assert provider is not None and provider.config.model == "qwen3:14b" and window == 32768
+    assert provider is not None and provider.config.model == "qwen3.8:27b" and window == 32768
     back.summary_profile = ""
     assert summary_provider(back) == (None, 0)
