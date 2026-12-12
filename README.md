@@ -117,7 +117,7 @@ installing anything else.
 - **Long conversations keep working.** When a conversation nears the model's context window, the copilot
   trims old screenshots and tool results and then summarizes older turns, for the model only. The
   transcript keeps everything. See [Long conversations](#long-conversations).
-- **Headless CLI** for scripting and batch generation with `freecadcmd`.
+- **Headless CLI** for scripting and batch generation: `cad-copilot chat`, `serve`, `bench` and `mcp`.
 - **Projects.** Create a project, upload STEP, IGES, STL, OBJ, FreeCAD, DXF or SVG files, ask the
   copilot to change them, and download the changed model as STEP, STL, FCStd and more. The 3D view
   follows every change, and you can pick faces and edges there to tell the copilot what "these edges"
@@ -529,27 +529,18 @@ it wants to run needs your approval, but approved Python runs with your user's r
 
 ### Run it as a web server instead
 
-The same interface can be served to browsers, for example from a workstation to a laptop. The server
-runs in FreeCAD's Python, and FreeCAD does the CAD work on the server. FreeCAD needs to find the
-`cad_copilot` package in a clone of this repository, so the command adds the clone to its path
-(FreeCAD's own Python may ignore `PYTHONPATH`):
+The same interface can be served to browsers, for example from a workstation to a laptop. FreeCAD does
+the CAD work on the server:
 
 ```bash
-git clone https://github.com/Amir-Parsian/cad-copilot ~/cad-copilot
-CAD_COPILOT_ARGS='serve --open' freecadcmd -c \
-  "import os, sys; sys.path.insert(0, os.path.expanduser('~/cad-copilot')); import cad_copilot.cli as c; c.main()"
+cad-copilot serve --open
 ```
 
-or, from the clone, with a Python matching FreeCAD's version:
-
-```bash
-FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot serve --open
-```
-
-Then open <http://localhost:8765/>. The server prints where it keeps its settings and projects: by
-default `<FreeCAD user data>/cad_copilot/`, which is not where the app keeps them, or
-`$CAD_COPILOT_CONFIG` and `$CAD_COPILOT_DATA`. To serve the app's model profiles and projects, point
-these two at the app's folders (see *Where things are kept* in [Install and start](#install-and-start)). Options: `--port`, `--data DIR`,
+Like the app, `serve` finds FreeCAD and runs inside it (`--freecad PATH` or `CAD_COPILOT_FREECAD` pick
+one). Then open <http://localhost:8765/>. The server prints where it keeps its settings and projects: the
+app's folders (see *Where things are kept* in [Install and start](#install-and-start)), so the model
+profiles, keys and projects are the same as in the app. `--config FILE` and `--data DIR` (or
+`CAD_COPILOT_CONFIG` and `CAD_COPILOT_DATA`) choose others. Options: `--port`, `--data DIR`,
 `--max-upload-mb` (default 512) and `--host`. You can reload the page or close it mid-turn; the
 copilot keeps working and the page picks the turn up again.
 
@@ -573,55 +564,30 @@ models can still check their work. Keep the result with `--save` or by asking th
 
 ### Set it up
 
-The client starts the server in FreeCAD's interpreter, which loads the `cad_copilot` package from a clone
-of this repository (`git clone https://github.com/Amir-Parsian/cad-copilot ~/cad-copilot`). With
-`freecadcmd`, the command adds the clone to FreeCAD's path (FreeCAD's own Python may ignore
-`PYTHONPATH`) and the options go in `CAD_COPILOT_ARGS`. With a Python that matches FreeCAD's version,
-set `PYTHONPATH` to the clone and `FREECAD_LIB` to FreeCAD's lib folder.
+The client starts `cad-copilot mcp`, which finds FreeCAD like the app does and runs inside it, with the
+client's standard input and output passed straight through. Give the full path to `cad-copilot` (see
+`which cad-copilot`; pipx puts it in `~/.local/bin`), because clients often start servers with a minimal
+`PATH`. If FreeCAD is somewhere the app doesn't look, add `--freecad PATH`.
 
 **Claude Code:**
 
 ```bash
-claude mcp add --env CAD_COPILOT_ARGS="mcp --root $HOME/cad" freecad -- \
-  freecadcmd -c "import sys; sys.path.insert(0, '$HOME/cad-copilot'); import cad_copilot.cli as c; c.main()"
-
-# or with a Python matching FreeCAD's version
-claude mcp add --env FREECAD_LIB=/usr/lib/freecad/lib \
-  --env PYTHONPATH=$HOME/cad-copilot freecad -- \
-  python3 -m cad_copilot mcp --root $HOME/cad
+claude mcp add freecad -- cad-copilot mcp --root $HOME/cad
 ```
 
 **Claude Desktop** (`claude_desktop_config.json`) and **other clients** that start stdio servers use
-the same command, arguments and environment:
+the same command and arguments:
 
 ```json
 {
   "mcpServers": {
     "freecad": {
-      "command": "/usr/bin/freecadcmd",
-      "args": ["-c", "import sys; sys.path.insert(0, '/home/me/cad-copilot'); import cad_copilot.cli as c; c.main()"],
-      "env": {"CAD_COPILOT_ARGS": "mcp --root /home/me/cad"}
+      "command": "/home/me/.local/bin/cad-copilot",
+      "args": ["mcp", "--root", "/home/me/cad"]
     }
   }
 }
 ```
-
-```json
-{
-  "mcpServers": {
-    "freecad": {
-      "command": "python3",
-      "args": ["-m", "cad_copilot", "mcp", "--root", "/home/me/cad"],
-      "env": {"FREECAD_LIB": "/usr/lib/freecad/lib",
-              "PYTHONPATH": "/home/me/cad-copilot"}
-    }
-  }
-}
-```
-
-Use the full path to `freecadcmd`, because clients often start servers with a minimal `PATH`. On macOS
-it is `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd`, and on Windows
-`C:\Program Files\FreeCAD 1.0\bin\freecadcmd.exe`.
 
 | Option | Effect |
 |---|---|
@@ -630,9 +596,10 @@ it is `/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd`, and on Wind
 | `--root DIR` | Keep the file tools (imports, exports, drawings, bill of materials) and `manage_document` inside this folder. Relative paths start there. |
 | `--allow-python` | Offer `run_python`. It is off by default because it runs any code with your permissions, and only the client's approval prompt guards it. `--root` does not confine it. |
 | `--disable TOOL` | Don't offer this tool (repeatable). |
+| `--freecad PATH` | The FreeCAD to run in: its program, installation folder or macOS app bundle (default: the one the app uses). |
 
 To try the server, run the [MCP Inspector](https://github.com/modelcontextprotocol/inspector):
-`npx @modelcontextprotocol/inspector python3 -m cad_copilot mcp` (from the clone, with `FREECAD_LIB` set). Only protocol messages go to stdout;
+`npx @modelcontextprotocol/inspector cad-copilot mcp`. Only protocol messages go to stdout;
 FreeCAD's own output and the server's log go to stderr.
 
 ### What the client gets
@@ -652,20 +619,18 @@ FreeCAD's own output and the server's log go to stderr.
 ## Headless / CLI
 
 Besides the app (`cad-copilot` without a command), the core runs from the command line, which is handy for
-scripting, batch generation and CI. Commands that need FreeCAD run in FreeCAD's Python from a clone of
-this repository, as for the [MCP server](#set-it-up):
+scripting, batch generation and CI. Commands that need FreeCAD (`chat`, `serve`, `bench`, `mcp`) find it
+like the app does and run inside it, with the app's settings:
 
 ```bash
-# list profiles and tools (any Python 3.8+)
-python -m cad_copilot profiles
-python -m cad_copilot tools
+cad-copilot profiles        # the model profiles
+cad-copilot tools           # the CAD tools
 
-# one-shot request with FreeCAD's interpreter, saving the result
-CAD_COPILOT_ARGS='chat --prompt "a 30 mm cube with a 10 mm through hole on top" --save cube.FCStd' \
-  freecadcmd -c "import os, sys; sys.path.insert(0, os.path.expanduser('~/cad-copilot')); import cad_copilot.cli as c; c.main()"
+# one-shot request, saving the result
+cad-copilot chat --prompt "a 30 mm cube with a 10 mm through hole on top" --save cube.FCStd
 
-# interactive session, from the clone, with a Python matching FreeCAD's version
-FREECAD_LIB=/usr/lib/freecad/lib python -m cad_copilot chat --profile Ollama
+# interactive session
+cad-copilot chat --profile Ollama
 ```
 
 Interactive commands: `/new`, `/undo`, `/compact` (summarize the conversation so far for the model), `/usage`
@@ -681,7 +646,8 @@ here too. `serve` starts the [web server](#run-it-as-a-web-server-instead), and 
 
 `cad-copilot bench` runs CAD tasks against model profiles and checks the geometry each model builds:
 solids, validity, bounding box, volume, holes, PartDesign use, parameters that really drive the model,
-exported files and numeric answers. It needs FreeCAD, like `chat`:
+exported files and numeric answers. It needs FreeCAD, like `chat`, and the task files in `bench/`, so run
+it from a clone of this repository:
 
 ```bash
 python -m cad_copilot bench --profile anthropic --profile openai --repeat 3 --out bench-results
