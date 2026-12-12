@@ -47,6 +47,7 @@ async function main() {
   const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 2, colorScheme: "light" });
   await context.addInitScript(hookViewer);
   const page = await context.newPage();
+  failPage = page;
   page.on("pageerror", (e) => console.error("page error:", e.message));
 
   const shot = async (name, opts = {}) => {
@@ -73,6 +74,12 @@ async function main() {
     }
     await page.waitForTimeout(1500); // the 3D view reloads the changed model
   };
+  // the files panel: hidden at first in windows narrower than 1800 px, shown again with its own button
+  const setFiles = async (open) => {
+    const button = open ? "#files-expand" : "#files-collapse";
+    if (await page.locator(button).isVisible()) await page.click(button);
+    await page.waitForTimeout(400);
+  };
   const typeInto = async (text, record) => {
     await page.click("#input");
     const step = record ? 18 : text.length;
@@ -85,6 +92,9 @@ async function main() {
   fs.mkdirSync(path.join(out, "frames"), { recursive: true });
   await page.goto(base); // the desktop app's login link: it sets the session cookie and opens the app
   await page.waitForSelector("#new-project");
+  // no cost bar in the pictures: the scripted model has no price, so it would read $0
+  // (through the style API: the app's Content Security Policy refuses inline style sheets)
+  await page.evaluate(() => document.querySelector("#cost-bar").style.setProperty("display", "none", "important"));
   await page.waitForTimeout(800);
 
   // a project, then the first request, recorded for the animation (with the files pane folded away)
@@ -93,8 +103,8 @@ async function main() {
   await page.fill("#pd-desc", "Aluminium plate for a 40 mm bearing housing");
   await page.click("#pd-submit");
   await page.waitForFunction(() => !document.querySelector("#project").hidden);
-  await page.click("#files-collapse");
-  await page.waitForTimeout(800);
+  await setFiles(false);
+  await page.waitForTimeout(400);
   await frame(900);
   await typeInto(prompt1, true);
   await frame(700);
@@ -103,8 +113,7 @@ async function main() {
   await frame(3500);
   report.boxes.animation = await box("#project");
   await shot("app-model");
-  await page.click("#files-expand");
-  await page.waitForTimeout(400);
+  await setFiles(true);
   await page.click("#viewer-pane button[data-view='fit']"); // the 3D view is narrower now
 
   // the drawing
@@ -198,4 +207,9 @@ async function main() {
   await browser.close();
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
+let failPage = null;
+main().catch(async (err) => {
+  console.error(err);
+  if (failPage) await failPage.screenshot({ path: path.join(out, "failure.png") }).catch(() => {});
+  process.exit(1);
+});

@@ -445,7 +445,7 @@ How you work in the app:
 material and mass](docs/images/properties.png)
 
 ![The drawing the copilot made and exported in the conversation above: front, top, right and iso views
-with dimensions and hole callouts on an A3 sheet](docs/images/drawing.png)
+with dimensions, hole callouts and centre lines on an A3 sheet with grid zones and a title block](docs/images/drawing.png)
 
 **Search** with **Ctrl+K** (**⌘K** on a Mac) or the search field at the top of the sidebar. One box
 finds:
@@ -465,7 +465,8 @@ labels (`pocket sk`: PocketSketch) and typos (`filet`, `chamfre`). Before you ty
 what you used recently. If nothing fits, the last entry puts your words in the message box as a request
 to the copilot. ↑ and ↓ choose, Enter runs, Esc closes.
 
-![Search: "countersunk" finds the hole feature](docs/images/search.png)
+![Search: "countersunk" finds the copilot's hole tool ("Holes for screws"), or puts the word in the message
+box as a request](docs/images/search.png)
 
 How it behaves:
 
