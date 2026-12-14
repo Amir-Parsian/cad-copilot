@@ -263,6 +263,18 @@ For a local model, start Ollama (`ollama serve`), pull a model with tool-calling
 *Ollama (local)* profile. Small local models often struggle with 30+ tools. In **Settings → Behaviour →
 Enabled tools**, you can disable tools you don't need.
 
+The system prompt and tool definitions take about 22k tokens on every request (about 15k when the
+profile's context window is small: the drawing, assembly, 2D export and manufacturing-check tools are
+then left out until the model asks for them), more than the context Ollama gives a model by default
+(4k tokens on GPUs with less than 24 GiB), and Ollama silently cuts what does not fit. The *Ollama (local)* profile therefore talks to Ollama's native API and asks for the
+profile's **Context window** as `num_ctx` (32k tokens when left on *Automatic*; more needs more GPU
+memory). Ollama's OpenAI-compatible `/v1` endpoint cannot set it; to use it anyway, put `"num_ctx": 0` in
+the profile's options and raise the server's context instead (`OLLAMA_CONTEXT_LENGTH=32768 ollama serve`).
+For other local servers (LM Studio, llama.cpp, vLLM) load the model with at least that context and set
+the profile's context window to match. When a request does not fit the profile's context window, the
+copilot says so instead of letting the server cut it: a turn whose fixed prompt alone does not fit is
+refused.
+
 ## Use it
 
 Create a project, add CAD files if you have some, type a request and press **Enter**:
@@ -326,8 +338,8 @@ Settings (**Settings → Behaviour**): turn automatic compaction off, change how
 verbatim and the share of the context window that triggers it, and pick a cheaper model for the summaries
 (*Summarize with*). Each profile has a **Context window** field: *Automatic* uses the known size for the
 model (or 128k tokens, adjusted when a provider reports its real limit). Set a smaller value to compact
-earlier and keep each request cheaper; for local models, set it to the server's context length (for
-example Ollama's `num_ctx`). In `config.json` these are `context_management`, `keep_recent_turns`,
+earlier and keep each request cheaper; for local models, set it to the server's context length (an
+Ollama profile sends it as `num_ctx`). In `config.json` these are `context_management`, `keep_recent_turns`,
 `compact_threshold` (0.7 = 70%), `summary_profile` (a profile name or id) and each profile's
 `context_window`.
 
@@ -493,7 +505,8 @@ How it behaves:
 - **Conversations are kept.** **⋯ → New conversation** archives the current one; **⋯ → Conversations**
   lists them to reopen, rename or delete. Reopening brings back the chat and its compaction for the
   copilot; the model is the project's and stays as it is (restore a version for an earlier model).
-- **Stop** cancels the current request.
+- **Stop** cancels the current request. If FreeCAD hangs in an operation and does not stop within 5
+  seconds, the app ends it and starts it again with the project as last saved.
 - Long conversations are compacted for the model automatically (see
   [Long conversations](#long-conversations)); **⋯ → Compact conversation** does it on request.
 - When the copilot wants to run Python, the page asks you first (**Run**, **Always allow in this chat**,
@@ -525,7 +538,10 @@ How it behaves:
 requests that carry the session token the app made for this start, so other users and programs on the
 computer cannot use it. The token is kept in files only you can read (`.app/` in the projects folder)
 and is gone when the app stops. The copilot's file tools only reach the project's folder, and Python
-it wants to run needs your approval, but approved Python runs with your user's rights.
+it wants to run needs your approval, but approved Python runs with your user's rights. Browsers
+packaged as snaps or Flatpaks (Ubuntu's Firefox and Chromium) cannot read that folder, so on Linux the
+default browser, and a snap browser's app window, get a sign-in address on `127.0.0.1` with a code
+that works once and expires after three minutes instead.
 
 ### Run it as a web server instead
 
@@ -537,18 +553,22 @@ cad-copilot serve --open
 ```
 
 Like the app, `serve` finds FreeCAD and runs inside it (`--freecad PATH` or `CAD_COPILOT_FREECAD` pick
-one). Then open <http://localhost:8765/>. The server prints where it keeps its settings and projects: the
+one). Then open the address it prints, `http://localhost:8765/login?token=...` (`--open` does that for
+you). The token is new for each start; set `CAD_COPILOT_TOKEN` to keep one. The page works in Chrome, Edge
+and Firefox 90 or newer and in Safari 14.1 or newer (macOS 10.14+, iOS 14.5+); an older browser shows a
+message instead of an empty page. The server also prints where it keeps its settings and projects: the
 app's folders (see *Where things are kept* in [Install and start](#install-and-start)), so the model
 profiles, keys and projects are the same as in the app. `--config FILE` and `--data DIR` (or
 `CAD_COPILOT_CONFIG` and `CAD_COPILOT_DATA`) choose others. Options: `--port`, `--data DIR`,
 `--max-upload-mb` (default 512) and `--host`. You can reload the page or close it mid-turn; the
 copilot keeps working and the page picks the turn up again.
 
-A server started this way has **no login**. By default it listens only on `127.0.0.1`, rejects requests
-that name another host, and accepts changes only from its own page. Anyone who can reach it can use
-your API keys, change the settings, read the projects and (after the approval prompt) run Python on
-the server. If you expose it with `--host 0.0.0.0` or behind a proxy, put an authenticating reverse
-proxy in front of it and list the public name with `--allow-host`.
+Only browsers that opened that address can use the server: other users and programs on the computer
+cannot. By default it listens only on `127.0.0.1`, rejects requests that name another host, and accepts
+changes only from its own page. Running Python without asking can only be switched on in the settings
+file (`"auto_approve_python": true`), not from the page. The server speaks plain HTTP: if you expose it
+with `--host 0.0.0.0` or behind a proxy, put an HTTPS reverse proxy in front of it and list the public
+name with `--allow-host`.
 
 ## Use from an MCP client
 
@@ -584,6 +604,51 @@ the same command and arguments:
     "freecad": {
       "command": "/home/me/.local/bin/cad-copilot",
       "args": ["mcp", "--root", "/home/me/cad"]
+    }
+  }
+}
+```
+
+**On Windows**, every backslash in a JSON string is written twice (`\\`):
+
+```json
+{
+  "mcpServers": {
+    "freecad": {
+      "command": "C:\\Users\\me\\.local\\bin\\cad-copilot.exe",
+      "args": ["mcp", "--root", "C:\\Users\\me\\My CAD"]
+    }
+  }
+}
+```
+
+**Without the `cad-copilot` command** (CAD Copilot installed only as the FreeCAD add-on), the client can
+start FreeCAD's own interpreter. `freecadcmd` takes no arguments for the script it runs, so they go in
+`CAD_COPILOT_ARGS`:
+
+```json
+{
+  "mcpServers": {
+    "freecad": {
+      "command": "/usr/bin/freecadcmd",
+      "args": ["-c", "import cad_copilot.cli as c; c.main()"],
+      "env": {"CAD_COPILOT_ARGS": "mcp --root /home/me/cad"}
+    }
+  }
+}
+```
+
+`CAD_COPILOT_ARGS` is split by the rules of the system it runs on. On Windows backslashes stay as they
+are, and a path with spaces goes in double quotes, written `\"` inside the JSON string. Don't end a
+quoted path with a backslash (`"C:\cad\"`), because `\"` is a literal quote there.
+
+```json
+{
+  "mcpServers": {
+    "freecad": {
+      "command": "C:\\Program Files\\FreeCAD 1.0\\bin\\freecadcmd.exe",
+      "args": ["-c", "import cad_copilot.cli as c; c.main()"],
+      "env": {"CAD_COPILOT_ARGS": "mcp --root \"C:\\Users\\me\\My CAD\""}
     }
   }
 }
@@ -664,7 +729,7 @@ per category, steps, tool calls and errors, `run_python` use, tokens, time, and 
 final `.FCStd`, the exported files and what the checks measured. `--python deny` or `--python off` tests
 the models without `run_python`.
 
-The 33 basic tasks in `bench/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets
+The 33 basic tasks in `cad_copilot/bench/suite/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets
 and chamfers on specific edges, shells, revolve, loft and sweep, spreadsheet parameters, edits to an imported
 STEP file, measurement questions, export and a follow-up turn. The 14 advanced tasks are realistic parts with
 several features each (an enclosure with bosses and a lid lip, a flange, a keyed shaft, a gear, a sheet-metal
@@ -673,10 +738,10 @@ split pass rates by tier. `--table` turns result folders into the model x tier t
 [docs/results.md](docs/results.md), and `--cadgenbench DIR` runs the external
 [CADGenBench](docs/cadgenbench.md) samples and packages a submission. To add a task:
 
-1. Write `bench/tasks/<id>.json`: the request in `turns`, and `checks` such as
+1. Write `cad_copilot/bench/suite/tasks/<id>.json`: the request in `turns`, and `checks` such as
    `{"type": "volume", "value": 23528.76}` or `{"type": "cyl_faces", "radius": 2.5, "count": 4, "through": true}`.
-   For edits, put the start model in `bench/fixtures/` and name it in `start`.
-2. Write the reference solution `bench/solutions/<id>.py` in plain FreeCAD Python and check that it passes:
+   For edits, put the start model in `cad_copilot/bench/suite/fixtures/` and name it in `start`.
+2. Write the reference solution `cad_copilot/bench/suite/solutions/<id>.py` in plain FreeCAD Python and check that it passes:
    `python -m cad_copilot bench --solutions --task <id>`. CI runs every solution, so a broken check can't
    fail a model.
 
@@ -700,11 +765,12 @@ cad_copilot/
   scene/      the model as triangles (tessellation with face/edge names), colours, software renderer + PNG
   web/        the app's interface and server: project store, FreeCAD worker + chat turns, HTTP/SSE server,
               settings, browser UI + WebGL viewer
-  bench/      benchmark: tasks, checks, FreeCAD measuring, runner, cassettes, reports
+  bench/      benchmark: tasks, checks, FreeCAD measuring, runner, cassettes, reports; suite/ holds the
+              built-in tasks, fixtures, reference solutions and custom checks (shipped with the package)
   mcp/        MCP server: protocol, stdio transport, Streamable HTTP for the GUI, --connect relay
   cli.py      `app` (the default), headless runner, `serve`, `bench` and `mcp`
 InitGui.py    FreeCAD add-on entry point
-bench/        benchmark tasks, fixtures, reference solutions, custom checks, cassettes
+bench/        benchmark cassettes (recorded provider exchanges that CI replays)
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the design (the desktop app's two processes,

@@ -39,6 +39,7 @@ from ..llm.types import (
     Usage,
 )
 from ..tools.registry import ToolContext, ToolError, ToolRegistry
+from ..untrusted import clean
 from . import compaction
 from .compaction import Checkpoint, build_view, estimate_message, estimate_messages, estimate_text, estimate_tools
 from .guard import GuardSettings, LoopGuard, nudge_text, stop_text
@@ -49,6 +50,10 @@ from .usage import CostMeter
 # conversation can grow for a while before the next compaction (each one restarts prompt caches).
 COMPACT_TARGET_SHARE = 0.75
 SUMMARY_MAX_TOKENS = 16000
+# Stored (and replayed) in place of a reply that had no text and no tool calls.
+REFUSED_REPLY = "[No reply: the model declined this request.]"
+EMPTY_REPLY = "[No reply: the model returned nothing.]"
+TRUNCATED_REPLY = "[No reply: the output token limit was reached before any text.]"
 
 
 class DirectExecutor:
@@ -72,7 +77,9 @@ class AgentSettings:
     compact_threshold: float = 0.7  # compact when a request would pass this share of the window
     keep_recent_turns: int = 6  # turns that automatic compaction keeps verbatim
     # cost control
-    tool_set: str = "full"  # "lean": specialised tool groups only on request (toolsets.py)
+    # "lean": specialised tool groups only on request (toolsets.py). A profile with a small declared
+    # context window gets that whatever this says (Agent._small_window).
+    tool_set: str = "full"
     guard: GuardSettings = field(default_factory=GuardSettings)  # loop guard (guard.py)
 
 
@@ -96,7 +103,7 @@ class AgentEvent:
 
 @dataclass
 class TurnResult:
-    status: str  # done | cancelled | max_steps | refusal | budget | loop | error
+    status: str  # done | cancelled | max_steps | refusal | truncated | budget | loop | error
     text: str = ""
     error: Optional[str] = None
     steps: int = 0
@@ -156,6 +163,7 @@ class Agent:
         self.guard = LoopGuard(self.settings.guard)
         self.loaded_groups: set = set()
         self._tools_changed = False
+        self._lean = self.settings.tool_set == "lean"  # set by tool_specs(): also for small context windows
 
     # ------------------------------------------------------------------
     def reset(self) -> None:
@@ -181,9 +189,18 @@ class Agent:
         if not self.provider.supports_images:
             disabled.add("capture_view")
         specs = [s for s in specs if s.name not in disabled]
-        if self.settings.tool_set == "lean":
+        self._lean = self.settings.tool_set == "lean" or self._small_window(specs)
+        if self._lean:
             specs = lean_specs(specs, self.loaded_groups | used_groups(self.messages))
         return specs
+
+    def _small_window(self, specs: Sequence[ToolSpec]) -> bool:
+        """True when the system prompt and every tool definition would fill more than half of the
+        profile's declared context window (a local model: 32k tokens by default), leaving too little
+        for the conversation. The specialised tool groups are then loaded on request, as with the
+        lean tool set (toolsets.py)."""
+        window = int(self.settings.context_window or 0)
+        return window > 0 and 2 * self._fixed_tokens(specs) > window
 
     # ------------------------------------------------------------------
     def run(
@@ -206,7 +223,7 @@ class Agent:
             try:
                 blocks.append(TextBlock(self.executor.call(self.context_builder)))
             except Exception as exc:  # context is helpful, not essential
-                blocks.append(TextBlock("<freecad_context>unavailable: %s</freecad_context>" % exc))
+                blocks.append(TextBlock("<freecad_context>unavailable: %s</freecad_context>" % clean(exc, 300)))
         # attachments go before the request: models read an image best with the question after it
         kept, notes = split_supported(images, self.provider.supports_images, self.provider.supports_documents)
         blocks.extend(kept)
@@ -238,12 +255,21 @@ class Agent:
         except CancelledError:
             result.status = "cancelled"
             return
+        warned = False
         for step in range(self.settings.max_steps):
             if cancel.cancelled:
                 result.status = "cancelled"
                 return
             if self._over_budget(result, emit):
                 return
+            problem, fatal = self._window_problem(tools)
+            if problem and fatal:
+                result.status, result.error = "error", problem
+                emit(AgentEvent("error", {"message": problem}))
+                return
+            if problem and not warned:
+                warned = True
+                emit(AgentEvent("error", {"message": problem, "warning": True}))
             result.steps = step + 1
             emit(AgentEvent("status", {"state": "thinking", "step": step + 1}))
             streamed: List[str] = []
@@ -262,7 +288,10 @@ class Agent:
                 emit(AgentEvent("error", {"message": str(exc)}))
                 return
 
-            self.messages.append(resp.message)
+            # A blank reply (refusal, empty or cut-off output) is stored as a short note instead: an empty
+            # assistant turn is rejected by providers on every later request, and the turns must alternate.
+            blank = resp.message.is_blank
+            self.messages.append(_blank_reply(resp.stop_reason) if blank else resp.message)
             self.last_usage = resp.usage
             self.usage.add(resp.usage)
             self._count(resp, emit)
@@ -279,7 +308,15 @@ class Agent:
             calls = resp.message.tool_calls
             if not calls:
                 if resp.stop_reason == STOP_MAX_TOKENS:
-                    emit(AgentEvent("error", {"message": "The reply was cut off at the output token limit."}))
+                    result.status = "truncated"
+                    result.error = ("The reply was cut off at the output token limit" +
+                                    (" before any text." if blank else "; it is incomplete."))
+                    emit(AgentEvent("error", {"message": result.error}))
+                elif blank:
+                    result.status = "error"
+                    result.error = "The model returned an empty reply (stop reason: %s)." % (
+                        resp.raw_stop_reason or resp.stop_reason)
+                    emit(AgentEvent("error", {"message": result.error}))
                 return
 
             results: List[ToolResult] = []
@@ -328,6 +365,31 @@ class Agent:
         tools = self.tool_specs()
         view = build_view(self.messages, self.checkpoint, self.provider.detach)
         return self._estimate_current(view, tools), self.context_window()
+
+    def _window_problem(self, tools: Sequence[ToolSpec]) -> Tuple[Optional[str], bool]:
+        """(message, fatal) when the next request does not fit the profile's declared context window.
+
+        Local servers (Ollama, LM Studio, llama.cpp) often cut an over-long prompt silently instead of
+        reporting an error, so the model would work without its instructions or tools. If even the
+        system prompt and tool definitions do not fit, the turn is refused; a request that is too long
+        only because of the conversation gets a warning (compaction could not shrink it enough)."""
+        if int(self.settings.context_window or 0) <= 0:  # unknown window: the provider reports the limit
+            return None, False
+        window = self.context_window()
+        fixed = int(self._fixed_tokens(tools) * self._ratio)
+        hint = ("Raise the profile's context window (Settings, provider profile: Context window; for Ollama "
+                "this sets num_ctx, for other local servers also raise the server's context length) or "
+                "disable tools you do not need.")
+        if fixed > window:
+            return ("The system prompt and tool definitions alone need about %d tokens, more than this "
+                    "profile's context window of %d tokens, so the model would not see all of its "
+                    "instructions. %s" % (fixed, window, hint)), True
+        size = self._estimate_current(self._request_messages(), tools)
+        if size > window:
+            return ("This request (about %d tokens) is larger than the profile's context window of "
+                    "%d tokens; a local server may silently drop its beginning. Start a new chat, compact "
+                    "the conversation, or %s" % (size, window, hint[0].lower() + hint[1:])), False
+        return None, False
 
     def context_window(self) -> int:
         window = int(self.settings.context_window or 0) or compaction.DEFAULT_CONTEXT_WINDOW
@@ -532,7 +594,7 @@ class Agent:
         started = time.time()
         tool = self.registry.get(call.name)
         emit(AgentEvent("tool_start", {"call": call, "risky": bool(tool and tool.risky)}))
-        if tool is None and call.name == LOAD_TOOL and self.settings.tool_set == "lean":
+        if tool is None and call.name == LOAD_TOOL and self._lean:
             res = self._load_tools(call)
             emit(AgentEvent("tool_end", {"call": call, "result": res, "duration": time.time() - started}))
             return res
@@ -650,6 +712,15 @@ class Agent:
         if self.messages and self.messages[-1].role == "user":
             text = (partial.strip() + "\n\n" if partial.strip() else "") + "[interrupted by the user]"
             self.messages.append(Message("assistant", [TextBlock(text)]))
+
+
+def _blank_reply(stop_reason: str) -> Message:
+    """What is stored for a reply without text or tool calls (see ``Message.is_blank``)."""
+    if stop_reason == STOP_REFUSAL:
+        return Message.assistant(REFUSED_REPLY)
+    if stop_reason == STOP_MAX_TOKENS:
+        return Message.assistant(TRUNCATED_REPLY)
+    return Message.assistant(EMPTY_REPLY)
 
 
 def _error_result(call: ToolCall, text: str) -> ToolResult:

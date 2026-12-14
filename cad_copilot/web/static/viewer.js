@@ -48,6 +48,7 @@
   const PICK_RADIUS = 6; // CSS pixels around the cursor in which edges win over faces
   const SNAP_RADIUS = 12; // CSS pixels around the cursor in which measuring snaps to vertices, midpoints, centres
   const FOV = (30 * Math.PI) / 180; // vertical field of view in perspective
+  const NARROW_PANE = 800; // CSS pixels: a 3D view up to this wide gets the shorter toolbar (app.css)
   const GRID_PIXELS = 16; // the grid's smallest cells are at least this wide on screen
   const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -770,6 +771,8 @@
     }
 
     resize() {
+      const pane = this.container.closest(".viewer-pane");
+      if (pane) pane.classList.toggle("narrow", pane.clientWidth <= NARROW_PANE);  // app.css: a shorter toolbar
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = Math.max(1, Math.round(this.container.clientWidth * dpr));
       const h = Math.max(1, Math.round(this.container.clientHeight * dpr));

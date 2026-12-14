@@ -136,7 +136,9 @@ What this shows, plainly:
   the next step on. A conversation that has already used a group keeps it. This cuts the tool
   definitions by 27% and the turn's input by 22%. Loading a group changes the prefix once, so the
   cache is rebuilt once. It is off by default because a model has to know to ask; the system prompt
-  is unchanged.
+  is unchanged. A profile whose declared context window is small (a local model: 32k tokens by
+  default) gets it whatever the setting says, when every tool definition would take more than half of
+  that window.
 - **Budgets are checked before compaction too**, so a summary request is not sent once a budget is
   used up.
 

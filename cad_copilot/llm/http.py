@@ -10,6 +10,7 @@ and cancellation from another thread.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import random
@@ -235,8 +236,37 @@ class HttpClient:
                 if cancel:
                     cancel.raise_if_cancelled()
                 yield item
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, http.client.HTTPException) as exc:
             # Closing the socket from another thread surfaces as one of these.
+            if cancel and cancel.cancelled:
+                raise CancelledError("cancelled")
+            if isinstance(exc, http.client.HTTPException):  # e.g. IncompleteRead: the server closed mid-chunk
+                raise ConnectionError("connection lost while streaming: %r" % exc)
+            raise
+        finally:
+            if cancel:
+                cancel.unregister(resp)
+            try:
+                resp.close()
+            except Exception:  # pragma: no cover
+                pass
+
+
+    def stream_lines(
+        self, url: str, headers: Dict[str, str], body: Dict[str, Any], cancel: Optional[CancelToken] = None
+    ) -> Iterator[str]:
+        """POST and yield the non-empty lines of a streamed response (newline-delimited JSON, as Ollama's
+        native API sends)."""
+        resp = self._request("POST", url, headers, body, cancel)
+        if cancel:
+            cancel.register(resp)
+        try:
+            for line in _iter_lines(resp):
+                if cancel:
+                    cancel.raise_if_cancelled()
+                if line.strip():
+                    yield line
+        except (OSError, ValueError, AttributeError):
             if cancel and cancel.cancelled:
                 raise CancelledError("cancelled")
             raise

@@ -17,6 +17,7 @@ from cad_copilot import cli
 from cad_copilot.desktop import engine as engine_module
 from cad_copilot.desktop import freecad
 from cad_copilot.desktop.freecad import Engine
+from cad_copilot.desktop.launcher import engine_memory
 
 run_in_freecad = cli.run_in_freecad  # the real one: tests/conftest.py replaces cli's during each test
 
@@ -209,8 +210,7 @@ def test_run_in_freecad_execs_the_engine_the_app_used_last(user_dirs, tmp_path, 
     monkeypatch.setattr(os, "execvpe", fake_exec)
     monkeypatch.setattr(os, "name", "posix")
     remembered = Engine(["/opt/fc/bin/freecadcmd"], "/opt/fc", "used last time")
-    os.makedirs(os.path.join(user_dirs.data, ".app"))
-    with open(os.path.join(user_dirs.data, ".app", "freecad.json"), "w") as fh:
+    with open(engine_memory(), "w") as fh:  # the user's cache folder, where the app writes it
         json.dump(remembered.to_json(), fh)
     monkeypatch.setattr(freecad, "_is_program", lambda p: p == "/opt/fc/bin/freecadcmd")
     argv = ["mcp", "--root", "."]
@@ -223,6 +223,29 @@ def test_run_in_freecad_execs_the_engine_the_app_used_last(user_dirs, tmp_path, 
     assert json.loads(env["CAD_COPILOT_ENGINE_ARGS"]) == argv and env["CAD_COPILOT_CONFIG"] == user_dirs.config
 
 
+def test_run_in_freecad_ignores_an_engine_named_inside_the_projects_folder(user_dirs, tmp_path, monkeypatch, capsys):
+    """The projects folder holds files from other people (shared projects, imported models): a
+    ``freecad.json`` there, or a program inside it, must never be started as FreeCAD."""
+    monkeypatch.setattr(os, "execvpe", lambda *a: pytest.fail("started %r as FreeCAD" % (a[0],)))
+    monkeypatch.setattr(os, "name", "posix")
+    planted = os.path.join(user_dirs.data, "shared-project", "freecadcmd")
+    monkeypatch.setattr(freecad, "_is_program", lambda p: p == planted)
+    os.makedirs(os.path.join(user_dirs.data, ".app"))
+    with open(os.path.join(user_dirs.data, ".app", "freecad.json"), "w") as fh:  # where it used to be read
+        json.dump(Engine([planted], user_dirs.data, "planted").to_json(), fh)
+    args = parse(["mcp", "--root", "."])
+    cli.apply_standalone_defaults(args)
+    assert run_in_freecad(args, ["mcp", "--root", "."]) == 2
+    # nor when the remembered engine itself points into the projects folder
+    with open(engine_memory(), "w") as fh:
+        json.dump(Engine([planted], user_dirs.data, "planted").to_json(), fh)
+    assert run_in_freecad(args, ["mcp", "--root", "."]) == 2
+    # nor when the cache folder is made to be inside the projects folder
+    monkeypatch.setenv("CAD_COPILOT_CACHE", os.path.join(user_dirs.data, ".app"))
+    assert run_in_freecad(args, ["mcp", "--root", "."]) == 2
+    assert "cad-copilot install-freecad" in capsys.readouterr().err
+
+
 def test_run_in_freecad_tries_the_next_engine_when_one_cannot_start(user_dirs, monkeypatch, capsys):
     tried = []
 
@@ -233,7 +256,7 @@ def test_run_in_freecad_tries_the_next_engine_when_one_cannot_start(user_dirs, m
     monkeypatch.setattr(os, "execvpe", fake_exec)
     monkeypatch.setattr(os, "name", "posix")
     engines = [Engine(["/a/freecadcmd"], "A", "x"), Engine(["/b/FreeCAD", "-c"], "B", "x")]
-    monkeypatch.setattr(freecad, "candidates", lambda explicit, remembered: engines)
+    monkeypatch.setattr(freecad, "candidates", lambda explicit, remembered, exclude=(): engines)
     args = parse(["chat"])
     assert run_in_freecad(args, ["chat"]) == 2
     assert tried == ["/a/freecadcmd", "/b/FreeCAD"]

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -28,8 +29,12 @@ def _have_playwright():
 pytestmark = pytest.mark.skipif(not _have_playwright(), reason="node with playwright is not installed")
 
 
+TOKEN = "edit-test-token"  # serve never runs without a session token; requests carry it as a cookie
+
+
 def _call(base, method, path, body=None, data=None, ctype="application/json"):
-    headers = {"X-CAD-Copilot": "1"}
+    port = urllib.parse.urlsplit(base).port
+    headers = {"X-CAD-Copilot": "1", "Cookie": "cad_copilot_%d=%s" % (port, TOKEN)}
     if body is not None:
         data = json.dumps(body).encode()
     if data is not None:
@@ -74,13 +79,13 @@ def test_edit_properties_in_the_page(tmp_path, App):
     finally:
         App.closeDocument(doc.Name)
 
-    env = dict(os.environ, PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    env = dict(os.environ, PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""), CAD_COPILOT_TOKEN=TOKEN)
     server = subprocess.Popen(
         [sys.executable, "-m", "cad_copilot", "--config", str(tmp_path / "config.json"), "serve", "--port", "0",
          "--data", str(tmp_path / "data")],
         cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
-        base = None
+        base = login = None
         deadline = time.time() + 120
         lines = []
         while time.time() < deadline:
@@ -89,9 +94,10 @@ def test_edit_properties_in_the_page(tmp_path, App):
                 break
             lines.append(line)
             if line.startswith("Open http"):
-                base = line.split()[1].rstrip("/")
+                login = line.split()[1]  # http://localhost:PORT/login?token=...
+                base = login.split("/login?")[0]
                 break
-        assert base, "".join(lines)
+        assert base and login.endswith("/login?token=" + TOKEN), "".join(lines)
         pid = _call(base, "POST", "/api/projects", {"name": "Plate"})["id"]
         with open(path, "rb") as fh:
             up = _call(base, "POST", "/api/projects/%s/files?name=plate.FCStd&import=1" % pid, data=fh.read(),
@@ -103,7 +109,7 @@ def test_edit_properties_in_the_page(tmp_path, App):
         out = os.environ.get("CAD_COPILOT_SHOTS") or str(tmp_path / "shots")
         os.makedirs(out, exist_ok=True)
         run = subprocess.run(["node", os.path.join(HERE, "browser_edit.js")], cwd=HERE, capture_output=True, text=True,
-                             timeout=300, env=dict(os.environ, URL=base + "/", PID=pid, OUT=out))
+                             timeout=300, env=dict(os.environ, URL=base + "/", LOGIN=login, PID=pid, OUT=out))
         print(run.stdout, run.stderr)
         assert run.returncode == 0, run.stdout + run.stderr
         assert "length after: 12.7 mm" in run.stdout

@@ -6,7 +6,7 @@ import copy
 import json
 from typing import Optional
 
-from ..config import Profile, Settings
+from ..config import Profile, Settings, key_follows
 from ..llm.presets import PRESETS, PRESETS_BY_ID
 from .qt import QtCore, QtGui, QtWidgets
 
@@ -19,6 +19,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.settings = copy.deepcopy(settings)
         self._current: Optional[Profile] = None
         self._loading = False
+        self._key_edited = False  # the user typed in the API key field of the profile shown
 
         lay = QtWidgets.QVBoxLayout(self)
         tabs = QtWidgets.QTabWidget()
@@ -90,6 +91,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.f_key.setPlaceholderText("kept in the %s" % storage["label"] if storage["secure"]
                                       else "kept in the settings file (owner-only permissions)")
         self.f_key.setToolTip(storage["note"])
+        self.f_key.textEdited.connect(self._on_key_edited)
         self.f_key_env = QtWidgets.QLineEdit()
         self.f_key_env.setPlaceholderText("e.g. ANTHROPIC_API_KEY - used when the key field is empty, "
                                           "read only after you allow the service")
@@ -103,7 +105,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.f_window.setToolTip(
             "The model's context window in tokens. Automatic uses the known size for the model name or the "
             "preset, else 128k, and learns the real limit when the provider reports it. A smaller value "
-            "makes the copilot compact long conversations earlier, which keeps each request cheaper.")
+            "makes the copilot compact long conversations earlier, which keeps each request cheaper. For Ollama "
+            "this is also the context size the server allocates (num_ctx; 32k when automatic).")
         self.f_stream = QtWidgets.QCheckBox("Stream responses")
         self.f_options = QtWidgets.QPlainTextEdit()
         self.f_options.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
@@ -175,7 +178,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.f_headers.setText(json.dumps(p.extra_headers) if p.extra_headers else "")
         preset = PRESETS_BY_ID.get(p.preset)
         self.f_note.setText(preset.note if preset else "")
+        self._key_edited = False
         self._loading = False
+
+    def _on_key_edited(self, _text: str) -> None:
+        self._key_edited = True
 
     def _store_current(self) -> bool:
         p = self._current
@@ -189,17 +196,27 @@ class SettingsDialog(QtWidgets.QDialog):
         except ValueError as exc:
             QtWidgets.QMessageBox.warning(self, "Invalid JSON", "Options / headers: %s" % exc)
             return False
+        kind, url, key = self.f_kind.currentText(), self.f_url.text().strip(), self.f_key.text().strip()
+        if key and key == p.api_key and not self._key_edited and not key_follows(p, kind, url):
+            # The saved key was typed for another server: never send it to the new one.
+            key = ""
+            self.f_key.clear()
+            QtWidgets.QMessageBox.information(
+                self, "API key removed",
+                "The base URL of '%s' now points to another server, so its saved API key was removed "
+                "and will not be sent there. Enter the key for the new server." % p.name)
         p.name = self.f_name.text().strip() or p.name
-        p.kind = self.f_kind.currentText()
-        p.base_url = self.f_url.text().strip()
+        p.kind = kind
+        p.base_url = url
         p.model = self.f_model.currentText().strip()
-        p.api_key = self.f_key.text().strip()
+        p.api_key = key
         p.api_key_env = self.f_key_env.text().strip()
         p.max_tokens = int(self.f_max.value())
         p.context_window = int(self.f_window.value())
         p.stream = self.f_stream.isChecked()
         p.options = options
         p.extra_headers = headers
+        self._key_edited = False  # the key in the field now belongs to the URL just stored
         return True
 
     def _add(self, preset_id: str) -> None:
@@ -351,6 +368,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.g_loop_guard.setToolTip("The same call again and again, repeated failures, or many steps without a change")
         self.g_loop_guard.setChecked(bool(s.loop_guard))
         self.g_lean = QtWidgets.QCheckBox("Lean tool set: drawing, assembly and cutting-file tools only on request")
+        self.g_lean.setToolTip("Smaller requests. Always on for a model with a small context window, such as a "
+                               "local one.")
         self.g_lean.setChecked(s.tool_set == "lean")
         self.g_tools = QtWidgets.QListWidget()
         for t in build_registry():

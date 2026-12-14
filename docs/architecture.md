@@ -130,8 +130,9 @@ totals on disk (`UsageLedger`: per project in the web app) and checks the budget
 the agent reports them in `usage` events (`cost`) and `budget` events. `agent/guard.py` is the loop guard:
 after each step it compares the tool calls, their results and the document's fingerprint
 (`FreeCADContext.document_fingerprint`) with the steps before, and either appends a nudge to the tool
-results or ends the turn with status "loop" (`loop_guard` events). `agent/toolsets.py` is the opt-in lean
-tool set (`load_tools`). Request bodies keep a stable prefix for prompt caching; Anthropic gets cache
+results or ends the turn with status "loop" (`loop_guard` events). `agent/toolsets.py` is the lean
+tool set (`load_tools`): opt-in, and used automatically when every tool definition would take more than
+half of the profile's declared context window (a local model). Request bodies keep a stable prefix for prompt caching; Anthropic gets cache
 breakpoints after the system prompt and at the end of the request. Measurements and numbers:
 [cost.md](cost.md).
 
@@ -296,7 +297,11 @@ is the same page the web app serves, so there is one UI to maintain.
   the engine that worked last time, programs on `PATH`, an importable FreeCAD or `$FREECAD_LIB`, and
   the usual installation places per platform. `--freecad` or `$CAD_COPILOT_FREECAD` narrow the search
   to one path. The launcher starts the candidates in turn and keeps the first whose server answers;
-  that one is remembered in `<projects>/.app/freecad.json`.
+  that one is remembered in the user's cache folder (`~/.cache/cad-copilot/freecad.json`,
+  `%LOCALAPPDATA%\cad-copilot\cache` on Windows, or `$CAD_COPILOT_CACHE`), never in the projects folder:
+  a shared or downloaded projects folder must not choose the program that runs. Only absolute paths to
+  existing programs are run; the `PATH` search skips relative entries and the projects folder, and the
+  engine runs with its own program folder, not the projects folder, as its current folder.
 - **Getting FreeCAD** (`desktop/install_freecad.py`). `cad-copilot install-freecad`, and the launcher
   when it finds no FreeCAD at a terminal, download FreeCAD's official release for the platform from
   FreeCAD's GitHub releases, check it against GitHub's SHA-256 digest and install it per user where
@@ -324,6 +329,19 @@ is the same page the web app serves, so there is one UI to maintain.
   is a crash, and the `Supervisor` starts the engine again on the same port with the same token, up
   to 3 times in 2 minutes. The page notices through the presence stream and reloads its state;
   projects are saved after every turn, so little is lost.
+- **A hung engine.** FreeCAD can spin forever in an operation (a boolean, a fillet) while holding
+  Python's global lock; then nothing in the engine answers, not Stop, not Quit, not the lifeline.
+  The engine runs in a process group of its own (`start_new_session` on POSIX,
+  `CREATE_NEW_PROCESS_GROUP` and `taskkill /T` on Windows), so `EngineProcess.kill` can always end it
+  with everything it started: SIGTERM, then SIGKILL after 5 seconds. The launcher also serves
+  `EngineControl`, a private address of its own (`/api/info` gives the page its URL and key, and the
+  page's CSP allows it): when a turn has not ended 5 seconds after **Stop**, the page asks it to
+  `restart`, which ends the engine (not counted as a crash) for the `Supervisor` to start a fresh one.
+  **Quit** goes there too: the launcher stops the engine (it saves if it answers; it is ended if it
+  does not) and only then answers, so the page says "has quit" once FreeCAD is gone. Closing the
+  window, Ctrl+C, SIGTERM and `atexit` stop the engine the same way. The conversation is saved
+  before each step's tools run, so the restarted engine shows the call that hung, answered as not
+  finished (`session.read_session`).
 - **Window** (`desktop/window.py`). `--window auto` tries pywebview (if installed), then a
   Chromium-family browser in app mode with a profile of its own under `<projects>/.app/window`
   (closing the window ends the browser process, which ends the app), then a tab in the default
@@ -336,7 +354,11 @@ is the same page the web app serves, so there is one UI to maintain.
   (`cad_copilot_<port>`, HttpOnly, SameSite=Strict), which `GET /login?token=...` sets. A browser is
   not given that address on its command line, where other users could read it: it opens
   `<projects>/.app/open.html`, a file only the user can read, which forwards to it. `serve` without
-  `--managed` has no token, as before.
+  `--managed` makes its own token (or takes `$CAD_COPILOT_TOKEN`) and prints the `/login` address;
+  `--open` goes through a private temporary file the same way. Requests whose `Origin` is not the
+  server's own, and API requests a browser marks `Sec-Fetch-Site: cross-site`/`same-site`, are refused.
+  Running Python without asking (`auto_approve_python`) can be switched off from the page but only
+  switched on in the settings file.
 - **Settings without FreeCAD's dialogs.** `GET/PUT /api/settings` and the page's Settings dialog
   (`static/settings.js`, `web/settings.py`) edit the same `config.json` the Qt dialog does. API keys
   never leave the engine: the page sees `has_saved_key` and whether the profile's environment
@@ -612,7 +634,7 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
 - **Cassettes** wrap the provider's `HttpClient` (`post_json`, `stream_sse`, `get_json`), so every adapter
   is recorded and replayed the same way. Replay is sequential and checks only the URL and the number of
   messages per request, because tool results may differ slightly between FreeCAD versions.
-- **Reference solutions** (`bench/solutions/<id>.py`) run through the same pipeline (`--solutions`) and must
+- **Reference solutions** (`cad_copilot/bench/suite/solutions/<id>.py`) run through the same pipeline (`--solutions`) and must
   pass their task's checks; a FreeCAD test enforces it.
 
 ## MCP server

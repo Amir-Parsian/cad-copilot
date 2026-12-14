@@ -7,7 +7,7 @@ on:
 
 jobs:
   unit:
-    name: Unit tests (Python ${{ matrix.python }})
+    name: Unit tests (Python ${{ matrix.python }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -19,6 +19,12 @@ jobs:
             os: ubuntu-latest
           - python: "3.13"
             os: ubuntu-latest
+          # no FreeCAD here: the parts that differ by platform (paths, command lines, processes, the
+          # desktop app's launcher and window) are covered by the unit tests
+          - python: "3.12"
+            os: windows-latest
+          - python: "3.12"
+            os: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

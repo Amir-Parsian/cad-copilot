@@ -20,6 +20,7 @@ import math
 import warnings
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
+from ..untrusted import quote
 from .materials import object_material
 from .registry import Tool, ToolContext, ToolError
 
@@ -143,12 +144,126 @@ def is_link(obj) -> bool:
     return obj.TypeId in ("App::Link", "App::LinkElement")
 
 
+def frame_placement(frame):
+    """Placement from the local coordinates of a container (App::Part, assembly, Body) to document
+    coordinates; the identity for None (the document itself)."""
+    if frame is None:
+        return _freecad().Placement()
+    return document_placement(frame)
+
+
+def feature_frame(obj):
+    """The container a new Part feature made from ``obj`` goes into, so that it sits where ``obj`` is:
+    ``obj``'s App::Part or assembly (the one above a Body, which holds only PartDesign features), or
+    None at the top level."""
+    node = geo_parent(obj)
+    while node is not None and node.TypeId == "PartDesign::Body":
+        node = geo_parent(node)
+    return node
+
+
+def to_frame(obj, frame):
+    """Placement taking ``obj.Shape`` into the local coordinates of ``frame`` (None: the document)."""
+    return frame_placement(frame).inverse().multiply(frame_placement(geo_parent(obj)))
+
+
+def add_to_frame(obj, frame) -> None:
+    """Put a new top-level object into ``frame`` (an App::Part or assembly); nothing for None."""
+    if frame is not None and geo_parent(obj) is None:
+        frame.addObject(obj)
+
+
+def is_identity(pl, tol: float = 1e-9) -> bool:
+    try:
+        return pl.isIdentity(tol)
+    except Exception:  # pragma: no cover - older FreeCAD
+        return pl.Base.Length <= tol and abs(pl.Rotation.Angle) <= tol
+
+
 def center_of(geom):
     """Center of a conic curve/surface: 'Location' in new FreeCAD, 'Center' in older versions."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         loc = getattr(geom, "Location", None)
         return loc if loc is not None else geom.Center
+
+
+# Part features that build their solid from another object's solid and take its place in the model,
+# with the properties that hold the object they replace. A cut's Tool is not listed: it adds no material
+# to the result, so it may be used again.
+REPLACING_LINKS = {
+    "Part::Fillet": ("Base",),
+    "Part::Chamfer": ("Base",),
+    "Part::Cut": ("Base",),
+    "Part::Fuse": ("Base", "Tool"),
+    "Part::Common": ("Base", "Tool"),
+    "Part::MultiFuse": ("Shapes",),
+    "Part::MultiCommon": ("Shapes",),
+    "Part::Thickness": ("Faces",),
+    "Part::Refine": ("Source",),
+    "Part::Offset": ("Source",),
+}
+
+
+def _linked(value) -> List[Any]:
+    """The objects in a link property value: obj, [obj, ...], (obj, [subs]) or [(obj, [subs]), ...]."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        if len(value) == 2 and hasattr(value[0], "TypeId") and isinstance(value[1], (list, tuple, str)):
+            return [value[0]]  # (obj, [subs])
+        out: List[Any] = []
+        for v in value:
+            out.extend(_linked(v))
+        return out
+    return [value] if hasattr(value, "TypeId") else []
+
+
+def _is_cutter(obj) -> bool:
+    """True if ``obj`` is the Tool of a Part cut (e.g. the fused tools of a multi-tool cut)."""
+    return any(o.TypeId == "Part::Cut" and getattr(o, "Tool", None) is obj for o in getattr(obj, "InList", None) or [])
+
+
+def replaced_by(obj) -> List[Any]:
+    """The Part features that took ``obj``'s place (e.g. the Fillet whose Base is ``obj``)."""
+    out = []
+    for o in getattr(obj, "InList", None) or []:
+        props = REPLACING_LINKS.get(o.TypeId, ())
+        if not props or o in out or _is_cutter(o):
+            continue
+        for prop in props:
+            try:
+                if any(t is obj for t in _linked(getattr(o, prop, None))):
+                    out.append(o)
+                    break
+            except Exception:
+                continue
+    return out
+
+
+def replacement_chain(obj) -> List[Any]:
+    """Every feature downstream of ``obj`` in its chain of replacements (Box -> Fillet -> Holes gives
+    [Fillet, Holes]); empty if nothing replaced ``obj``."""
+    chain: List[Any] = []
+    seen = {obj.Name}
+    todo = replaced_by(obj)
+    while todo:
+        o = todo.pop(0)
+        if o.Name in seen:
+            continue
+        seen.add(o.Name)
+        chain.append(o)
+        todo.extend(replaced_by(o))
+    return chain
+
+
+def final_results(obj) -> List[Any]:
+    """The ends of the chain of features that replaced ``obj``: the current results to use instead."""
+    return [o for o in replacement_chain(obj) if not replaced_by(o)]
+
+
+def _ref(obj) -> str:
+    return obj.Name if obj.Label == obj.Name else "%s (label %r)" % (obj.Name, obj.Label)
 
 
 class Later:
@@ -222,7 +337,7 @@ class FreeCADContext(ToolContext):
         for o in doc.Objects:
             if o.Label.lower() == lowered or o.Name.lower() == lowered:
                 return o
-        names = ["%s (%s)" % (o.Name, o.Label) if o.Label != o.Name else o.Name for o in doc.Objects]
+        names = ["%s (%s)" % (o.Name, quote(o.Label)) if o.Label != o.Name else o.Name for o in doc.Objects]
         hint = ", ".join(names[:40]) or "the document is empty"
         raise ToolError("no object named %r. Objects: %s" % (ref, hint))
 
@@ -233,11 +348,32 @@ class FreeCADContext(ToolContext):
             raise ToolError("%s has no shape" % obj.Name)
         return obj
 
+    def check_not_replaced(self, obj) -> None:
+        """Refuse to build a new Part feature on ``obj`` when a later feature already replaced it.
+
+        Such an object is the hidden base of e.g. a Part fillet or a hole cut; a second feature on it
+        would add another, overlapping solid next to the existing result instead of changing that
+        result. The error names the object to use instead.
+        """
+        results = final_results(obj)
+        if not results:
+            return
+        direct = replaced_by(obj)
+        names = " / ".join(_ref(o) for o in results)
+        by = ", ".join(_ref(o) for o in direct)
+        if direct != results:
+            by += " (whose current result is %s)" % names
+        raise ToolError(
+            "%s was already replaced by %s: it is the hidden base of a later feature, so a new feature on it "
+            "would add a second, overlapping solid. Use %s instead (its edge and face names differ from "
+            "%s's; look them up with get_topology)." % (_ref(obj), by, names, obj.Name)
+        )
+
     def shape_of(self, obj):
-        """The shape to measure: in document coordinates for links and for parts inside App::Part
-        containers or assemblies (so moved assembly parts measure where they are); otherwise
+        """The shape to measure: in document coordinates for links and for objects inside App::Part
+        containers, assemblies or Bodies (so moved parts measure where they are); otherwise
         ``obj.Shape`` as it is."""
-        if is_link(obj) or in_container(obj):
+        if is_link(obj) or geo_parent(obj) is not None:
             try:
                 shape = global_shape(obj)
                 if not shape.isNull():
@@ -357,6 +493,9 @@ class FreeCADContext(ToolContext):
                 d["error"] = msg
         if not getattr(obj, "Visibility", True):
             d["visible"] = False
+        results = final_results(obj)
+        if results:
+            d["replaced_by"] = ", ".join(o.Name for o in results)
         shape = getattr(obj, "Shape", None)
         if shape is not None and obj.TypeId not in ("App::Origin", "App::Line", "App::Plane"):
             if obj.TypeId.startswith("Sketcher::"):
@@ -365,7 +504,7 @@ class FreeCADContext(ToolContext):
                 if detail:
                     d.update(self.shape_summary(shape))
             else:
-                d.update(self.shape_summary(shape))
+                d.update(self.shape_summary(self.shape_of(obj)))
                 if d.get("solids"):
                     assigned = object_material(obj)
                     if assigned is not None:
@@ -379,6 +518,9 @@ class FreeCADContext(ToolContext):
                 pass
         if detail and hasattr(obj, "Placement"):
             d["placement"] = self.describe_placement(obj.Placement)
+            parent = geo_parent(obj)
+            if parent is not None and not is_identity(frame_placement(parent)):
+                d["global_placement"] = self.describe_placement(document_placement(obj))
         return d
 
     @staticmethod

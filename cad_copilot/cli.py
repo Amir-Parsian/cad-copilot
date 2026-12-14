@@ -23,6 +23,10 @@ Inside FreeCAD's own Python the commands run in that process and, like the FreeC
 their settings in ``<FreeCAD user data>/cad_copilot/``:
 
     CAD_COPILOT_ARGS='mcp --root ~/cad' freecadcmd -c "import cad_copilot.cli as c; c.main()"
+
+``CAD_COPILOT_ARGS`` is split like a command line of the system it runs on (see
+:func:`split_command_line`): shell quoting on Linux and macOS, Windows rules on Windows,
+where backslashes in paths stay as they are (``mcp --root "C:\\Users\\me\\My CAD"``).
 """
 
 from __future__ import annotations
@@ -131,14 +135,25 @@ def engine_environment(args: argparse.Namespace, argv: List[str], extra: Optiona
     return env
 
 
-def _remembered_engine(args: argparse.Namespace) -> Any:
-    """The FreeCAD the desktop app used last time with these projects (``<projects>/.app/freecad.json``)."""
+def _projects_folder(args: argparse.Namespace) -> str:
     from .config import data_dir
-    from .desktop.freecad import Engine
 
     data = getattr(args, "data", None) or data_dir(standalone=True)
+    return os.path.abspath(os.path.expanduser(data))
+
+
+def _remembered_engine(args: argparse.Namespace) -> Any:
+    """The FreeCAD the desktop app used last time. It is remembered in the user's own cache folder
+    (``desktop.launcher.engine_memory``), never in the projects folder: a projects folder can be shared
+    or downloaded, and must not be able to choose the program that runs."""
+    from .desktop.freecad import Engine, _inside
+    from .desktop.launcher import engine_memory
+
+    memory = engine_memory()
+    if _inside(memory, _projects_folder(args)):
+        return None
     try:
-        with open(os.path.join(data, ".app", "freecad.json"), "r", encoding="utf-8") as fh:
+        with open(memory, "r", encoding="utf-8") as fh:
             return Engine.from_json(json.load(fh))
     except (OSError, ValueError):
         return None
@@ -183,7 +198,7 @@ def run_in_freecad(args: argparse.Namespace, argv: List[str]) -> int:
     if os.environ.get("CAD_COPILOT_ENGINE_ARGS"):  # this already is the FreeCAD we started: no loop
         return _no_freecad()
     explicit = getattr(args, "freecad", None)
-    engines = freecad.candidates(explicit, _remembered_engine(args))
+    engines = freecad.candidates(explicit, _remembered_engine(args), exclude=[_projects_folder(args)])
     if not engines:
         print(freecad.not_found_message(explicit), file=sys.stderr)
         return 2
@@ -820,7 +835,7 @@ def build_parser() -> argparse.ArgumentParser:
     bench = sub.add_parser("bench", help="benchmark model profiles on CAD tasks with geometric checks (needs FreeCAD)")
     bench.add_argument("--profile", action="append", metavar="NAME[=MODEL]",
                        help="profile to benchmark, optionally with another model (repeatable; default: the active one)")
-    bench.add_argument("--tasks", help="tasks folder or task file (default: bench/tasks)")
+    bench.add_argument("--tasks", help="tasks folder or task file (default: the built-in suite)")
     bench.add_argument("--task", action="append", metavar="ID", help="only these tasks; wildcards allowed (repeatable)")
     bench.add_argument("--category", action="append", help="only tasks in this category (repeatable)")
     bench.add_argument("--tier", action="append", metavar="TIER",
@@ -892,13 +907,85 @@ def build_parser() -> argparse.ArgumentParser:
     add_allow_flag(models)
     models.set_defaults(func=cmd_models, model=None)
     add_consent_parser(sub)
+    # Global options also work after the command ("cad-copilot bench --config x.json"). SUPPRESS keeps a
+    # command that doesn't repeat them from overwriting the value given before it.
+    for p in sub.choices.values():
+        p.add_argument("--config", default=argparse.SUPPRESS, help="settings file (default: per-user config.json)")
     return ap
+
+
+def split_command_line(text: str, windows: Optional[bool] = None) -> List[str]:
+    """Split ``text`` (e.g. ``$CAD_COPILOT_ARGS``) into arguments the way this system's programs do.
+
+    On Linux and macOS that is shell quoting (:func:`shlex.split`). On Windows it is the rule of
+    the C runtime and ``CommandLineToArgvW``, the inverse of :func:`subprocess.list2cmdline`:
+    backslashes are literal unless they come before a double quote, so ``C:\\Users\\me\\cad``
+    stays intact; arguments with spaces go in double quotes; single quotes are ordinary characters.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows:
+        return shlex.split(text)
+    args: List[str] = []
+    buf: List[str] = []
+    in_arg = in_quotes = False
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            j = i
+            while j < n and text[j] == "\\":
+                j += 1
+            count = j - i
+            if j < n and text[j] == '"':
+                # 2n backslashes and a quote: n backslashes, and the quote opens or closes;
+                # 2n+1 backslashes and a quote: n backslashes and a literal quote
+                buf.append("\\" * (count // 2))
+                if count % 2:
+                    buf.append('"')
+                    j += 1
+            else:
+                buf.append("\\" * count)
+            in_arg = True
+            i = j
+        elif c == '"':
+            in_arg = True
+            if in_quotes and text[i + 1:i + 2] == '"':  # "" inside quotes: a literal quote
+                buf.append('"')
+                i += 2
+                continue
+            in_quotes = not in_quotes
+            i += 1
+        elif c in " \t\r\n" and not in_quotes:
+            if in_arg:
+                args.append("".join(buf))
+                buf, in_arg = [], False
+            i += 1
+        else:
+            buf.append(c)
+            in_arg = True
+            i += 1
+    if in_arg:
+        args.append("".join(buf))
+    return args
+
+
+def join_command_line(args: List[str], windows: Optional[bool] = None) -> str:
+    """The inverse of :func:`split_command_line`: one string that splits back into ``args``.
+    :func:`shlex.quote` on Linux and macOS, :func:`subprocess.list2cmdline` on Windows."""
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        import subprocess
+
+        return subprocess.list2cmdline([str(a) for a in args])
+    return " ".join(shlex.quote(str(a)) for a in args)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     if argv is None:
         env = os.environ.get("CAD_COPILOT_ARGS")
-        argv = shlex.split(env) if env else sys.argv[1:]
+        argv = split_command_line(env) if env else sys.argv[1:]
     utf8_output()
     parser = build_parser()
     argv = _default_to_app(list(argv))

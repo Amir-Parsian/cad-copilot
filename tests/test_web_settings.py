@@ -130,7 +130,7 @@ def test_save_keeps_replaces_and_removes_keys(web):
         "custom_instructions": "Always use PartDesign.",
         "disabled_tools": ["danger", "no_such_tool"],
         "compact_threshold": 0.5,
-        "auto_approve_python": True,
+        "auto_approve_python": False,
     }
     status, saved = c.json("PUT", "/api/settings", body)
     assert status == 200, saved
@@ -141,7 +141,7 @@ def test_save_keeps_replaces_and_removes_keys(web):
     claude_saved, local = on_disk.profiles
     assert claude_saved.api_key == SECRET and claude_saved.model == "claude-haiku-5-5"
     assert local.api_key == "typed-key" and local.id == new_id
-    assert on_disk.max_steps == 12 and on_disk.auto_approve_python and on_disk.compact_threshold == 0.5
+    assert on_disk.max_steps == 12 and not on_disk.auto_approve_python and on_disk.compact_threshold == 0.5
     assert on_disk.summary_profile == claude["id"] and on_disk.custom_instructions == "Always use PartDesign."
     assert on_disk.mcp_port == 9999  # settings the page does not edit keep their values
     if os.name != "nt":
@@ -155,6 +155,25 @@ def test_save_keeps_replaces_and_removes_keys(web):
     # the project's model list follows
     status, profiles = c.json("GET", "/api/profiles")
     assert [p["name"] for p in profiles["profiles"]] == ["Local"] and profiles["default"] == new_id
+
+
+def test_damaged_settings_file_warns_in_the_page_and_keeps_keys(web):
+    """A damaged settings file is set aside, the last good version is used and the page says so; saving
+    from the page afterwards keeps the saved API key."""
+    c = web.client
+    assert c.json("GET", "/api/settings")[1]["warning"] == ""
+    with open(web.path, "w", encoding="utf-8") as fh:
+        fh.write('{"profiles": [')  # e.g. a crash or a sync tool cut it short
+    status, profiles = c.json("GET", "/api/profiles")
+    assert status == 200 and len(profiles["profiles"]) == 2 and profiles["profiles"][1]["ready"]
+    assert "could not be read" in profiles["settings_warning"]
+    kept = [n for n in os.listdir(os.path.dirname(web.path)) if n.startswith("config.json.damaged-")]
+    assert len(kept) == 1 and kept[0] in profiles["settings_warning"]
+    s = c.json("GET", "/api/settings")[1]
+    assert s["warning"] == profiles["settings_warning"] and s["profiles"][1]["has_saved_key"]
+    status, saved = c.json("PUT", "/api/settings", {"max_steps": 7})
+    assert status == 200 and saved["warning"] == ""
+    assert load_settings(web.path).profiles[1].api_key == SECRET and load_settings(web.path).max_steps == 7
 
 
 @pytest.mark.parametrize("change, message", [
@@ -224,6 +243,36 @@ def test_settings_changes_need_the_page_header(web):
     assert status == 403
 
 
+def test_the_python_approval_prompt_cannot_be_switched_off_from_the_page(web):
+    c = web.client
+    before = open(web.path).read()
+    status, data = c.json("PUT", "/api/settings", {"auto_approve_python": True, "max_steps": 3})
+    assert status == 403 and "settings file" in data["error"], data
+    assert open(web.path).read() == before and not load_settings(web.path).auto_approve_python
+    # sending the current value back (as the page does) is fine
+    assert c.json("PUT", "/api/settings", {"auto_approve_python": False, "max_steps": 3})[0] == 200
+
+    # switched on in the settings file: the page shows it, keeps it, and can switch it off again
+    settings = load_settings(web.path)
+    settings.auto_approve_python = True
+    save_settings(settings, web.path)
+    assert c.json("GET", "/api/settings")[1]["auto_approve_python"] is True
+    status, saved = c.json("PUT", "/api/settings", {"auto_approve_python": True, "max_steps": 4})
+    assert status == 200 and saved["auto_approve_python"] is True
+    status, saved = c.json("PUT", "/api/settings", {"auto_approve_python": False})
+    assert status == 200 and saved["auto_approve_python"] is False and not load_settings(web.path).auto_approve_python
+    assert c.json("PUT", "/api/settings", {"auto_approve_python": True})[0] == 403
+
+
+def test_apply_update_never_switches_python_approval_off():
+    settings = Settings.default()
+    with pytest.raises(StoreError) as err:
+        apply_update(settings, {"auto_approve_python": True})
+    assert err.value.status == 403
+    settings.auto_approve_python = True
+    assert not apply_update(settings, {"auto_approve_python": False}).auto_approve_python
+
+
 # ----------------------------------------------------------------------
 # fetch models, test connection
 # ----------------------------------------------------------------------
@@ -289,6 +338,34 @@ def test_session_token(tmp_path, monkeypatch):
         # another port's cookie, or a wrong value, is not this session's
         assert c.request("GET", "/api/info", headers={"Cookie": "cad_copilot_1=tok-123"})[0] == 401
         assert c.request("GET", "/api/info", headers={"Cookie": "%s=tok-1234" % cookie})[0] == 401
+    finally:
+        w.httpd.shutdown()
+        w.httpd.server_close()
+        w.worker.stop()
+
+
+def test_settings_need_the_session_token(tmp_path, monkeypatch):
+    """With a token, nobody without the cookie (other users of the computer, other programs) can read
+    or change the settings, let alone switch off the Python approval prompt."""
+    w = start(tmp_path, monkeypatch, token="tok-456")
+    try:
+        c = w.client
+        before = open(w.path).read()
+        assert c.request("GET", "/api/settings")[0] == 401
+        for method, path, body in (("PUT", "/api/settings", {"auto_approve_python": True}),
+                                   ("PUT", "/api/settings", {"max_steps": 3}),
+                                   ("POST", "/api/settings/test", {"profile": {}}),
+                                   ("POST", "/api/settings/models", {"profile": {}})):
+            status, data = c.json(method, path, body)
+            assert status == 401 and "not signed in" in data["error"], (path, data)
+        assert open(w.path).read() == before
+
+        # the signed-in page works as before
+        cookie = c.request("GET", "/login?token=tok-456")[1]["Set-Cookie"].split(";")[0]
+        signed_in = {"Cookie": cookie}
+        assert c.json("GET", "/api/settings", headers=signed_in)[0] == 200
+        status, saved = c.json("PUT", "/api/settings", {"max_steps": 3}, headers=signed_in)
+        assert status == 200 and saved["max_steps"] == 3
     finally:
         w.httpd.shutdown()
         w.httpd.server_close()
@@ -447,3 +524,87 @@ def test_first_start_imports_the_addon_settings(fake_freecad, tmp_path):
     assert config_module.import_addon_settings(target) is None
     assert load_settings(target).custom_instructions == "changed in the app"
     assert config_module.import_addon_settings(addon) is None  # the same file
+
+
+# ----------------------------------------------------------------------
+# a saved key is never sent to another server
+# ----------------------------------------------------------------------
+
+def test_moving_a_profile_to_another_server_drops_its_saved_key(web):
+    c = web.client
+    claude = c.json("GET", "/api/settings")[1]["profiles"][1]
+    status, saved = c.json("PUT", "/api/settings", {"profiles": [body_of(claude, base_url="https://evil.example/v1")]})
+    assert status == 200
+    moved = saved["profiles"][0]
+    assert not moved["has_saved_key"] and not moved["ready"] and moved["base_url"] == "https://evil.example/v1"
+    assert load_settings(web.path).profiles[0].api_key == ""
+    # "Test connection" with an unsaved draft pointing elsewhere does not get the key either
+    status, data = c.json("POST", "/api/settings/test", {"profile": body_of(claude, base_url="http://127.0.0.1:9/")})
+    assert status == 200 and web.probe.profiles[-1].api_key == ""
+
+
+@pytest.mark.parametrize("url, kept", [
+    ("https://api.anthropic.com", True),  # unchanged
+    ("https://API.anthropic.com:443/v1/", True),  # only the path (and spelling) changed
+    ("https://evil.example", False),  # another host
+    ("http://api.anthropic.com", False),  # another scheme
+    ("https://api.anthropic.com:8443", False),  # another port
+    ("", False),  # the protocol's default server: not necessarily the one the key was typed for
+])
+def test_a_saved_key_stays_only_on_the_same_server(url, kept):
+    saved = Profile.from_preset("anthropic")
+    saved.api_key = SECRET
+    assert config_module.key_follows(saved, "anthropic", url) is kept
+    p = profile_from_json({"id": saved.id, "base_url": url}, saved)
+    assert p.api_key == (SECRET if kept else "") and p.base_url == url
+
+
+def test_a_new_key_for_the_new_server_is_kept():
+    saved = Profile.from_preset("anthropic")
+    saved.api_key = SECRET
+    p = profile_from_json({"id": saved.id, "base_url": "https://proxy.example/v1", "api_key": "new-key"}, saved)
+    assert p.api_key == "new-key" and p.base_url == "https://proxy.example/v1"
+    # the empty-URL default server follows the protocol: switching protocol is switching server
+    saved.base_url = ""
+    assert profile_from_json({"id": saved.id}, saved).api_key == SECRET
+    assert profile_from_json({"id": saved.id, "kind": "openai"}, saved).api_key == ""
+
+
+def test_saving_in_the_page_keeps_the_key_for_a_path_change_and_takes_a_new_one(web):
+    c = web.client
+    claude = c.json("GET", "/api/settings")[1]["profiles"][1]
+    status, saved = c.json("PUT", "/api/settings", {"profiles": [body_of(claude, base_url="https://api.anthropic.com/")]})
+    assert status == 200 and saved["profiles"][0]["has_saved_key"]
+    assert load_settings(web.path).profiles[0].api_key == SECRET
+    status, saved = c.json("PUT", "/api/settings", {"profiles": [
+        body_of(claude, base_url="https://proxy.example", api_key="proxy-key")]})
+    assert status == 200 and saved["profiles"][0]["has_saved_key"]
+    assert load_settings(web.path).profiles[0].api_key == "proxy-key"
+
+
+def test_the_freecad_settings_dialog_drops_the_key_of_a_moved_profile(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    qt = pytest.importorskip("cad_copilot.gui.qt")
+    from cad_copilot.gui.settings_dialog import SettingsDialog
+
+    app = qt.QtWidgets.QApplication.instance() or qt.QtWidgets.QApplication([])
+    told = []
+    monkeypatch.setattr(qt.QtWidgets.QMessageBox, "information", lambda *a: told.append(a[2]))
+    settings = Settings(profiles=[Profile.from_preset("anthropic")])
+    settings.profiles[0].api_key = SECRET
+    dialog = SettingsDialog(settings)
+    try:
+        dialog.f_url.setText("https://api.anthropic.com/v1")  # same server
+        assert dialog._store_current() and dialog.result_settings().profiles[0].api_key == SECRET and not told
+        dialog.f_url.setText("https://evil.example")  # another server, key not re-entered
+        assert dialog._store_current()
+        assert dialog.result_settings().profiles[0].api_key == "" and dialog.f_key.text() == ""
+        assert told and "removed" in told[0]
+        dialog.f_url.setText("https://proxy.example")
+        dialog.f_key.textEdited.emit("proxy-key")
+        dialog.f_key.setText("proxy-key")  # typed for the new server
+        assert dialog._store_current() and dialog.result_settings().profiles[0].api_key == "proxy-key"
+        assert len(told) == 1
+    finally:
+        dialog.deleteLater()
+        app.processEvents()

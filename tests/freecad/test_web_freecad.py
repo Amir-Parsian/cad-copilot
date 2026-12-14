@@ -227,7 +227,7 @@ def test_materials_survive_a_server_restart(web, plate_step):
     assert result["material"] == "Aluminium 6061-T6" and result["density_source"] == "assigned"
     assert abs(result["mass_g"] - plate_g) < 1e-6
     rt = fresh._runtimes[pid]
-    assert "[Aluminium 6061-T6]" in fresh.in_project(rt, lambda: fresh.backend.describe(rt.ctx))
+    assert '["Aluminium 6061-T6"]' in fresh.in_project(rt, lambda: fresh.backend.describe(rt.ctx))
 
 
 def test_mesh_selection_and_fillet_of_picked_edges(web, plate_step):
@@ -688,3 +688,50 @@ def test_mesh_ribbon_commands_measure_repair_and_convert(web, tmp_path, App):
                                         "size": "#10-32 UNF", "kind": "tapped", "through_all": False, "depth": 0.25,
                                         "thread_depth": 0.2, "units": "in"})
     assert res["result"]["callout"] == "Ø.159 ↧.25, #10-32 UNF-2B ↧.20"
+
+
+def test_damaged_model_falls_back_to_backup(web, plate_step, App):
+    """A truncated model.FCStd (FreeCAD would open it with shapes missing) is set aside and FreeCAD's
+    newest backup of it is opened instead; with no usable backup the project starts empty. The damaged
+    files are never deleted, and the user is told."""
+    svc, worker, provider, new_service = web
+    pid = svc.create_project("Plate")["id"]
+    base = upload(svc, pid, plate_step)["imported"]["objects"][0]
+    # a second save: FreeCAD keeps the version with the plate as its backup (by its default preferences)
+    assert svc.run_command(pid, "set_material", {"objects": [base], "material": "Aluminium 6061-T6"})["changed"]
+    folder, model = svc.store.project_dir(pid), svc.store.model_path(pid)
+    if not svc.store.model_backups(pid):  # backups turned off in this FreeCAD's preferences
+        svc.in_project(svc._runtimes[pid], lambda: App.ActiveDocument.saveCopy(
+            os.path.join(folder, "model.20260101-000000.FCBak")))
+    backup = svc.store.model_backups(pid)[0]
+    svc.worker.call(svc.backend.close_document, svc._runtimes[pid].doc_name)
+
+    with open(model, "rb") as fh:
+        data = fh.read()
+    with open(model, "wb") as fh:
+        fh.write(data[: len(data) // 2])  # e.g. the disk filled up or the computer crashed mid-save
+    fresh = new_service()
+    tree = fresh.tree(pid)
+    assert [n["label"] for n in tree["objects"]] == [base]
+    notice, = tree["notices"]
+    assert os.path.basename(backup) in notice and "could not be opened" in notice
+    assert fresh.project(pid)["notices"] == [notice]
+    damaged = [n for n in os.listdir(folder) if n.startswith("model.damaged-")]
+    assert len(damaged) == 1 and damaged[0] in notice
+    assert os.path.getsize(os.path.join(folder, damaged[0])) == len(data) // 2
+    assert abs(volume_of(fresh.export_model(pid, "brep")[0]) - BOX_VOLUME) < 1e-6
+    fresh.worker.call(fresh.backend.close_document, fresh._runtimes[pid].doc_name)
+
+    # nothing usable left: the project starts with an empty model, the damaged files stay
+    for path in [model] + fresh.store.model_backups(pid):
+        with open(path, "r+b") as fh:
+            fh.truncate(100)
+    before = set(App.listDocuments())
+    third = new_service()
+    tree = third.tree(pid)
+    assert tree["objects"] == [] and "empty model" in tree["notices"][0]
+    assert set(App.listDocuments()) - before == {third._runtimes[pid].doc_name}  # no half-open documents
+    names = os.listdir(folder)
+    assert len([n for n in names if n.startswith("model.damaged-")]) == 2
+    assert any(n.endswith(".FCBak.damaged") for n in names)
+    assert os.path.getsize(model) > 100  # a new, valid model

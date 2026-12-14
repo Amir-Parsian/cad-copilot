@@ -529,13 +529,41 @@ class ViewGeom:
                             % (self.view.Label, len(items), "edges" if m.group(1) == "Edge" else "vertices"))
         return ("edge", items[i]) if m.group(1) == "Edge" else ("vertex", items[i])
 
+    def _grid(self, kind: str, tol: float) -> Dict[Tuple[int, int], List[int]]:
+        """Indices of the circles (kind 'circle') or vertices by grid cell of size ``tol``, built once, so
+        that looking up the circle or vertex at a point does not scan every edge (models with many holes)."""
+        grids = self.__dict__.setdefault("_grids", {})
+        grid = grids.get((kind, tol))
+        if grid is None:
+            grid = grids[(kind, tol)] = {}
+            if kind == "circle":
+                points = [(i, c) for i, (c, _r) in self.circles().items()]
+            else:
+                points = list(enumerate(self.vertices))
+            for i, p in points:
+                grid.setdefault((int(math.floor(p[0] / tol)), int(math.floor(p[1] / tol))), []).append(i)
+        return grid
+
+    def circles(self) -> Dict[int, Tuple[P2, float]]:
+        """{edge index: (centre, radius)} of the full circles."""
+        if "_circles" not in self.__dict__:
+            self._circles: Dict[int, Tuple[P2, float]] = {}
+            for i, e in enumerate(self.edges):
+                info = edge_info(e)
+                if info["kind"] == "circle":
+                    self._circles[i] = (info["center"], info["radius"])
+        return self._circles
+
+    def _near(self, kind: str, p: P2, tol: float) -> List[int]:
+        grid = self._grid(kind, tol)
+        cx, cy = int(math.floor(p[0] / tol)), int(math.floor(p[1] / tol))
+        return sorted(i for dx in (-1, 0, 1) for dy in (-1, 0, 1) for i in grid.get((cx + dx, cy + dy), ()))
+
     def find_circle(self, center: P2, radius: float, tol: float = 0.02) -> Optional[int]:
         best = None
-        for i, e in enumerate(self.edges):
-            info = edge_info(e)
-            if info["kind"] != "circle" or abs(info["radius"] - radius) > tol:
-                continue
-            if math.hypot(info["center"][0] - center[0], info["center"][1] - center[1]) > tol:
+        for i in self._near("circle", center, tol):
+            c, r = self.circles()[i]
+            if abs(r - radius) > tol or math.hypot(c[0] - center[0], c[1] - center[1]) > tol:
                 continue
             if self.visible(i):
                 return i
@@ -543,7 +571,8 @@ class ViewGeom:
         return best
 
     def find_vertex(self, p: P2, tol: float = 0.02) -> Optional[int]:
-        for i, q in enumerate(self.vertices):
+        for i in self._near("vertex", p, tol):
+            q = self.vertices[i]
             if abs(q[0] - p[0]) <= tol and abs(q[1] - p[1]) <= tol:
                 return i
         return None
@@ -599,6 +628,15 @@ class Projector:
         return abs(abs(dot(normalized(axis), self.axes[2])) - 1.0) < 1e-6
 
 
+def is_circle(edge: Any) -> bool:
+    """Whether an edge lies on a circle. A degenerated edge (the apex of a cone, the poles of a sphere)
+    has no curve at all, and FreeCAD raises when asked for it."""
+    try:
+        return type(edge.Curve).__name__ == "Circle"
+    except Exception:
+        return False
+
+
 def find_holes(shape: Any) -> List[Dict[str, Any]]:
     """Cylindrical holes of a solid: axis, diameter, through or depth, counterbore / countersink head."""
     groups: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
@@ -635,35 +673,73 @@ def find_holes(shape: Any) -> List[Dict[str, Any]]:
         d = sub(other["foot"], g["foot"])
         return math.sqrt(max(0.0, dot(d, d) - dot(d, g["axis"]) ** 2)) < 1e-3
 
+    # the faces around each circular edge and each face's vertices, looked up once: a plate with many
+    # holes has faces with thousands of vertices, met again at every hole
+    circle_faces: Dict[int, List[Tuple[Any, Any]]] = {}
+    for f in shape.Faces:
+        for e in f.Edges:
+            if is_circle(e):
+                circle_faces.setdefault(e.hashCode(), []).append((e, f))
+    face_data: Dict[int, List[Tuple[Any, Any, List[Vec]]]] = {}
+
+    def faces_of(e: Any) -> List[Any]:
+        out: List[Any] = []
+        for e2, f in circle_faces.get(e.hashCode(), []):
+            if e2.isSame(e) and not any(f.isSame(o) for o in out):
+                out.append(f)
+        return out
+
+    def data_of(f: Any) -> Tuple[Any, List[Vec]]:
+        """(surface, vertex points) of a face."""
+        bucket = face_data.setdefault(f.hashCode(), [])
+        for f2, surf, pts in bucket:
+            if f2.isSame(f):
+                return surf, pts
+        surf, pts = f.Surface, [as_vec(v.Point) for v in f.Vertexes]
+        bucket.append((f, surf, pts))
+        return surf, pts
+
+    def ring(g: Dict[str, Any], pts: List[Vec]) -> Tuple[bool, Optional[float]]:
+        """(all points within the hole radius, the radius of the points outside it if they are all on one
+        circle around the axis)."""
+        lo = hi = None
+        for p in pts:
+            d = _dist_to_axis(p, g)
+            if d > g["radius"] + 1e-4:
+                lo, hi = (d, d) if lo is None else (min(lo, d), max(hi, d))
+                if hi - lo >= 1e-4:
+                    return False, None
+        return lo is None, hi
+
     def end(g: Dict[str, Any], t_end: float) -> Dict[str, Any]:
         """What closes this end of the hole: open (maybe with a head) or a bottom."""
         own = g["faces"]
-        edges = [e for f in own for e in f.Edges if type(e.Curve).__name__ == "Circle"
+        edges = [e for f in own for e in f.Edges if is_circle(e)
                  and abs(e.Curve.Radius - g["radius"]) < 1e-4
                  and abs(dot(sub(as_vec(e.Vertexes[0].Point), g["foot"]), g["axis"]) - t_end) < 1e-4]
         result: Dict[str, Any] = {"open": True}
         for e in edges:
-            for nf in shape.ancestorsOfType(e, type(own[0])):
+            for nf in faces_of(e):
                 if any(nf.isSame(f) for f in own):
                     continue
-                kind = type(nf.Surface).__name__
-                dists = [_dist_to_axis(as_vec(v.Point), g) for v in nf.Vertexes]
-                if kind == "Plane" and max(dists) <= g["radius"] + 1e-4:
-                    return {"open": False}  # flat bottom
+                surf, pts = data_of(nf)
+                kind = type(surf).__name__
                 if kind == "Plane":
-                    outer = [d for d in dists if d > g["radius"] + 1e-4]
-                    if outer and max(outer) - min(outer) < 1e-4:  # annular step: a counterbore?
+                    inside, outer = ring(g, pts)
+                    if inside:
+                        return {"open": False}  # flat bottom
+                    if outer is not None:  # annular step: a counterbore?
                         for other in cylinders:
-                            if other is not g and on_axis(g, other) and abs(other["radius"] - max(outer)) < 1e-4:
+                            if other is not g and on_axis(g, other) and abs(other["radius"] - outer) < 1e-4:
                                 ends = (other["t0"], other["t1"])
                                 if min(abs(t - t_end) for t in ends) < 1e-4:
                                     result["head"] = {"kind": "counterbore", "diameter": 2 * other["radius"],
                                                       "depth": other["t1"] - other["t0"], "cylinder": other}
                 if kind == "Cone":
-                    rmax = max(dists)
+                    rmax = max(_dist_to_axis(p, g) for p in pts)
                     if rmax <= g["radius"] + 1e-4:
                         return {"open": False}  # drill point
-                    angle = math.degrees(nf.Surface.SemiAngle) * 2.0
+                    angle = math.degrees(surf.SemiAngle) * 2.0
                     result["head"] = {"kind": "countersink", "diameter": 2 * rmax, "angle": abs(angle)}
         return result
 

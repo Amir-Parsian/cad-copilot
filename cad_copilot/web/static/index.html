@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/static/attachments.css">
   <link rel="stylesheet" href="/static/dfm.css">
   <link rel="stylesheet" href="/static/welcome.css">
+  <script src="/static/compat.js" defer></script>
   <script src="/static/viewmath.js" defer></script>
   <script src="/static/viewer.js" defer></script>
   <script src="/static/consent.js" defer></script>
@@ -30,6 +31,7 @@
   <script src="/static/app.js" defer></script>
 </head>
 <body>
+<noscript><div class="boot-failure"><h1>CAD Copilot needs JavaScript</h1><p>Turn JavaScript on for this page and reload it.</p></div></noscript>
 <div class="app">
   <aside class="sidebar" id="sidebar">
     <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>CAD Copilot</span>
@@ -301,7 +303,8 @@
       </section>
 
       <section id="st-panel-behaviour" role="tabpanel" aria-labelledby="st-tab-behaviour" class="st-behaviour" hidden>
-        <label class="check"><input id="st-auto" type="checkbox"> Run Python code from the copilot without asking</label>
+        <label class="check"><input id="st-auto" type="checkbox"> Run Python code from the copilot without asking
+          <span class="muted small">(switched on only in the settings file)</span></label>
         <label class="check"><input id="st-context" type="checkbox"> Send a summary of the model and the selection with each message</label>
         <label>Model calls allowed per request
           <input id="st-steps" type="number" min="1" max="500"></label>
@@ -348,7 +351,8 @@
         <label class="check"><input id="st-loop-guard" type="checkbox"> Stop the copilot when it goes round in circles
           (the same call again and again, repeated failures, no change to the model)</label>
         <label class="check"><input id="st-lean" type="checkbox"> Lean tool set: send the drawing, assembly and
-          cutting-file tools only when the copilot asks for them (smaller requests)</label>
+          cutting-file tools only when the copilot asks for them (smaller requests; always on for a model
+          with a small context window, such as a local one)</label>
 
         <h3 id="st-tools-title">Tools the copilot may use</h3>
         <ul id="st-tools" class="st-tools" aria-labelledby="st-tools-title"></ul>

@@ -232,7 +232,8 @@ a.btn { text-decoration: none; display: inline-block; }
   width: 100%; text-align: left; border: 0; background: transparent; padding: 7px 10px; border-radius: 5px;
   cursor: pointer; display: flex; justify-content: space-between; gap: 12px;
 }
-.menu button:hover, .menu button:focus-visible { background: var(--sunken); }
+.menu button:hover { background: var(--sunken); }
+.menu button:focus-visible { background: var(--sunken); }  /* own rule: Safari < 15.4 drops a list with it */
 .menu button.danger { color: var(--danger); }
 .menu .hint { color: var(--muted); font-size: 12px; }
 
@@ -310,7 +311,8 @@ a.btn { text-decoration: none; display: inline-block; }
 .rp-menu button {
   padding: 7px 8px; border: 0; border-radius: 5px; background: transparent; text-align: left; cursor: pointer;
 }
-.rp-menu button:hover, .rp-menu button:focus-visible { background: var(--sunken); }
+.rp-menu button:hover { background: var(--sunken); }
+.rp-menu button:focus-visible { background: var(--sunken); }
 .rp-menu .rp-own { color: var(--accent); }
 
 /* chat | 3D view | files; a hidden 3D view or files panel leaves a slim button in its column */
@@ -416,6 +418,15 @@ dialog {
   background: var(--panel); color: var(--text); box-shadow: var(--shadow);
 }
 dialog::backdrop { background: rgba(10, 14, 20, 0.45); }
+/* <dialog> before Safari 15.4 (compat.js) */
+dialog:not([open]) { display: none; }
+dialog.dialog-polyfill { position: absolute; left: 0; right: 0; margin: auto; }
+dialog.dialog-polyfill[open] { display: block; }
+dialog.dialog-polyfill-modal {
+  position: fixed; top: 0; bottom: 0; z-index: 1001; overflow: auto;
+  height: -webkit-fit-content; height: -moz-fit-content; height: fit-content; max-height: calc(100% - 6px - 2em);
+}
+.dialog-polyfill-backdrop { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1000; background: rgba(10, 14, 20, 0.45); }
 .dialog-form { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
 .dialog-form label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 13px; }
 .dialog-form input:not([type="file"]), .dialog-form textarea {
@@ -625,8 +636,12 @@ dialog.settings-dialog[open] { display: flex; }
 }
 .viewer-label, .viewer-note {
   position: absolute; left: 8px; max-width: calc(100% - 16px); padding: 2px 8px; border-radius: 4px; font-size: 12px;
-  background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--border);
+  background: var(--panel); border: 1px solid var(--border);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none;
+}
+/* with var() inside, an unknown color-mix() would leave no background at all (Safari < 16.2) */
+@supports (background: color-mix(in srgb, red 50%, transparent)) {
+  .viewer-label, .viewer-note { background: color-mix(in srgb, var(--panel) 88%, transparent); }
 }
 .viewer-label { bottom: 8px; }
 .viewer-note { top: 8px; color: var(--warn); pointer-events: auto; }
@@ -693,7 +708,8 @@ body.dragging .files-expand { background: var(--accent-soft); color: var(--accen
   position: absolute; top: 4px; right: 4px; background: var(--panel); border: 1px solid var(--border);
   opacity: 0; transition: opacity 0.12s;
 }
-.code-block:hover .code-copy, .code-block .code-copy:focus-visible, .code-block .code-copy.done { opacity: 1; }
+.code-block:hover .code-copy, .code-block .code-copy.done { opacity: 1; }
+.code-block .code-copy:focus-visible { opacity: 1; }  /* on its own: a browser that does not know it drops the rule */
 @media (hover: none) { .code-block .code-copy { opacity: 1; } }
 
 .msg-assistant ol, .msg-assistant ul { margin: 0 0 8px; }
@@ -761,7 +777,8 @@ dialog.cost-dialog { width: min(720px, calc(100vw - 32px)); max-height: calc(100
   background: var(--border);
 }
 .splitter::after { content: ""; position: absolute; inset: 0 -4px; }  /* easier to grab */
-.splitter:hover, .splitter:focus-visible, body.resizing .splitter { background: var(--accent-soft); }
+.splitter:hover, body.resizing .splitter { background: var(--accent-soft); }
+.splitter:focus-visible { background: var(--accent-soft); }
 .splitter:hover::before, body.resizing .splitter::before { background: var(--accent); }
 .splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .workspace.viewer-collapsed .splitter { visibility: hidden; }
@@ -802,7 +819,7 @@ body.resizing .viewer-canvas { pointer-events: none; }
 .triad-z { stroke: #2f6fde; fill: #2f6fde; }
 .viewer-grid-label {
   position: absolute; right: 70px; bottom: 10px; padding: 1px 7px; border-radius: 4px; font-size: 11.5px; color: var(--muted);
-  background: color-mix(in srgb, var(--panel) 82%, transparent); border: 1px solid var(--border); pointer-events: auto;
+  background: var(--panel); border: 1px solid var(--border); pointer-events: auto;
   font-variant-numeric: tabular-nums;
 }
 .viewer-hud {
@@ -813,7 +830,7 @@ body.resizing .viewer-canvas { pointer-events: none; }
 .viewer-hud .viewer-note { position: static; max-width: 100%; }
 .viewer-panel {
   width: 280px; max-width: 100%; padding: 6px 8px 8px; border-radius: var(--radius); border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--panel) 94%, transparent); box-shadow: 0 2px 10px rgba(16, 24, 40, 0.12); font-size: 12.5px;
+  background: var(--panel); box-shadow: 0 2px 10px rgba(16, 24, 40, 0.12); font-size: 12.5px;
 }
 .vp-head { display: flex; align-items: center; gap: 4px; }
 .vp-title { flex: 1; font-weight: 600; }
@@ -849,7 +866,7 @@ body.resizing .viewer-canvas { pointer-events: none; }
 .viewer-dim.exact { background: #b9500a; }
 .viewer-snap {
   transform: translate(10px, 6px); padding: 0 5px; border-radius: 4px; font-size: 11px; color: var(--text);
-  background: color-mix(in srgb, var(--panel) 90%, transparent); border: 1px solid #e0620c;
+  background: var(--panel); border: 1px solid #e0620c;
 }
 .viewer-snap.left { transform: translate(calc(-100% - 10px), 6px); }
 .mo-dim { stroke: #e0620c; stroke-width: 2; }
@@ -864,8 +881,21 @@ body.resizing .viewer-canvas { pointer-events: none; }
 }
 /* the folded panels' rotated labels: their unrotated box would widen the page by a few pixels */
 .viewer-expand, .files-expand { overflow: hidden; }
-/* a narrow 3D view keeps its toolbar on one row: Back, Bottom and Left stay on the view cube and keys 4-6 */
-.viewer-pane { container: viewer-pane / inline-size; }
-@container viewer-pane (max-width: 800px) {
-  .view-buttons [data-view="back"], .view-buttons [data-view="bottom"], .view-buttons [data-view="left"] { display: none; }
+/* a narrow 3D view keeps its toolbar on one row: Back, Bottom and Left stay on the view cube and keys 4-6
+   (viewer.js sets the class: container queries need Safari 16) */
+.viewer-pane.narrow .view-buttons [data-view="back"], .viewer-pane.narrow .view-buttons [data-view="bottom"],
+.viewer-pane.narrow .view-buttons [data-view="left"] { display: none; }
+/* slightly see-through panels over the 3D view, where the browser can mix colours */
+@supports (background: color-mix(in srgb, red 50%, transparent)) {
+  .viewer-grid-label { background: color-mix(in srgb, var(--panel) 82%, transparent); }
+  .viewer-panel { background: color-mix(in srgb, var(--panel) 94%, transparent); }
+  .viewer-snap { background: color-mix(in srgb, var(--panel) 90%, transparent); }
 }
+/* compat.js: the app could not start in this browser */
+.boot-failure {
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 2000; overflow: auto; padding: 3em 1.5em;
+  background: #fff; color: #1d2330; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.boot-failure h1 { font-size: 22px; margin: 0 auto 0.5em; max-width: 40em; }
+.boot-failure p, .boot-failure pre { margin: 0 auto 1em; max-width: 40em; }
+.boot-failure pre { white-space: pre-wrap; font-size: 13px; color: #c0392b; }

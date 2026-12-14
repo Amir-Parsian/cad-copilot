@@ -488,10 +488,12 @@ def test_tool_paths_stay_in_project_folder(tmp_path):
     for bad in ("../x.step", "/etc/passwd", "~/x.step", "sub/../../x.step", ".", ""):
         with pytest.raises(ToolError):
             resolve_path(ctx, bad)
-    if hasattr(os, "symlink"):
+    try:
         os.symlink(str(tmp_path), str(root / "escape"))
-        with pytest.raises(ToolError):
-            resolve_path(ctx, "escape/x.step")
+    except (AttributeError, NotImplementedError, OSError):  # Windows without the right to make links
+        return
+    with pytest.raises(ToolError):
+        resolve_path(ctx, "escape/x.step")
 
 
 # ----------------------------------------------------------------------
@@ -506,6 +508,33 @@ def test_mutations_need_header_and_known_host(web):
     assert c.json("GET", "/api/projects", headers={"Host": "localhost:1234"})[0] == 200
 
 
+def test_requests_from_other_web_pages_are_refused(web):
+    c = web.client
+    own = "http://127.0.0.1:%d" % web.httpd.server_address[1]
+    for origin in ("http://evil.example", "http://127.0.0.1:1", "null", own.replace("http:", "ftp:"),
+                   "http://127.0.0.1.evil.example:%d" % web.httpd.server_address[1]):
+        status, res = c.json("POST", "/api/projects", {"name": "x"}, headers={"Origin": origin})
+        assert status == 403 and "other web pages" in res["error"], origin
+        status, res = c.json("PUT", "/api/settings", {"max_steps": 3}, headers={"Origin": origin})
+        assert status == 403, origin
+        assert c.json("GET", "/api/projects", headers={"Origin": origin})[0] == 403, origin
+    # a DNS-rebound page whose Host and Origin agree is still refused by the host check
+    status, res = c.json("POST", "/api/projects", {"name": "x"},
+                         headers={"Host": "evil.example:80", "Origin": "http://evil.example"})
+    assert status == 403 and "host" in res["error"]
+    for site in ("cross-site", "same-site"):
+        assert c.json("GET", "/api/projects", headers={"Sec-Fetch-Site": site})[0] == 403, site
+        assert c.json("POST", "/api/projects", {"name": "x"}, headers={"Sec-Fetch-Site": site})[0] == 403, site
+
+    # the app's own page
+    assert c.json("POST", "/api/projects", {"name": "x"}, headers={"Origin": own, "Sec-Fetch-Site": "same-origin"})[0] == 201
+    assert c.json("POST", "/api/projects", {"name": "y"}, headers={"Origin": own.upper()})[0] == 201
+    assert c.json("GET", "/api/projects", headers={"Sec-Fetch-Site": "none"})[0] == 200  # typed into the address bar
+    assert c.json("GET", "/api/projects", headers={"Host": "localhost", "Origin": "http://localhost:80"})[0] == 200
+    # a link from elsewhere may still open the page itself (which then needs the session cookie)
+    assert c.request("GET", "/", headers={"Sec-Fetch-Site": "cross-site"})[0] == 200
+
+
 def test_static_files(web):
     c = web.client
     status, headers, body = c.request("GET", "/")
@@ -516,6 +545,23 @@ def test_static_files(web):
     assert c.request("GET", "/favicon.svg")[1]["Content-Type"] == "image/svg+xml"
     assert c.request("GET", "/static/..%2Fserver.py")[0] == 404
     assert c.request("GET", "/static/missing.js")[0] == 404
+
+
+def test_desktop_engine_tells_the_page_the_apps_own_address(web):
+    """As the desktop app's engine, the page learns where to reach the app when the engine hangs,
+    and may connect there."""
+    assert "control" not in web.client.json("GET", "/api/info")[1]
+    assert "connect-src 'self';" in web.client.request("GET", "/")[1]["Content-Security-Policy"]
+    control = {"url": "http://127.0.0.1:1234", "key": "k" * 40}
+    httpd = make_server(web.service, "127.0.0.1", 0, control=control)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        c = Client("http://127.0.0.1:%d" % httpd.server_address[1])
+        assert c.json("GET", "/api/info")[1]["control"] == control
+        assert "connect-src 'self' http://127.0.0.1:1234;" in c.request("GET", "/")[1]["Content-Security-Policy"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 # ----------------------------------------------------------------------
@@ -613,6 +659,40 @@ def test_stop_busy_and_upload_during_turn(web):
     assert next(e for e in events if e["kind"] == "turn_end")["status"] == "cancelled"
     assert events[-1]["status"] == "cancelled"
     assert c.json("POST", "/api/projects/%s/stop" % pid) == (200, {"stopping": False})
+
+
+def test_a_turn_is_saved_before_its_tools_run(web):
+    """If FreeCAD hangs in a tool (and the desktop app ends it) or crashes, the restarted engine shows
+    the conversation up to that tool, answered as not finished, and the copilot can go on from there."""
+    c = web.client
+    pid = new_project(c)
+    seen = {}
+
+    def look(request, on_event, cancel):  # the next model call: the tool has run by now
+        with open(web.store.conversation_path(pid)) as fh:
+            seen["saved"] = fh.read()
+        return ChatResponse(Message("assistant", [TextBlock("Added the rib.")]), STOP_END)
+
+    web.provider.script = [[ToolCall("t1", "add_object", {"name": "rib"})], look]
+    c.chat(pid, "add a rib")
+    assert [(e["kind"], e.get("state")) for e in web.new_service().transcript(pid)] == [
+        ("user", None), ("tool", "ok"), ("assistant", None)]
+
+    # as saved while the tool ran: what a restarted engine finds
+    web.store.save_conversation(pid, seen["saved"])
+    service = web.new_service()
+    entries = service.transcript(pid)
+    assert [(e["kind"], e.get("state")) for e in entries] == [("user", None), ("tool", "error")]
+    assert "the CAD engine stopped while this tool was running" in entries[1]["result"]
+    web.httpd.app.service = service
+    web.provider.script = ["Let me check the model first."]
+    web.provider.requests.clear()
+    c.chat(pid, "go on")
+    history = web.provider.requests[0]
+    assert history[1].tool_calls[0].id == "t1"
+    result = history[2].tool_results[0]
+    assert result.tool_call_id == "t1" and result.is_error and "do not retry" in result.text
+    assert history[2].content[-1].text == "go on"
 
 
 def test_undo_reset_and_restart(web):
@@ -750,6 +830,83 @@ def test_mesh_endpoint_etag_gzip_and_updates(web):
     assert c.request("GET", "/api/projects/%s/mesh" % pid, headers={"If-None-Match": etag})[0] == 304
     assert web.backend.threads == {"cad-copilot-freecad"}
     assert c.request("GET", "/api/projects/zzzzzzzzzzzz/mesh")[0] == 404
+
+
+def test_damaged_model_restored_from_newest_good_backup(web):
+    """A model that cannot be opened is set aside (never deleted) and the newest backup that opens takes
+    its place; the user is told in the tree (fetched when the project opens) and in the project."""
+    c = web.client
+    pid = new_project(c)
+    folder = web.store.project_dir(pid)
+    model = web.store.model_path(pid)
+    with open(model, "w") as fh:
+        fh.write('["bracket.step", "tool:ri')  # cut short
+    for name, content, age in [("model.20260101-000000.FCBak", '["old"]', 300),
+                               ("model.20260102-000000.FCBak", '["bracket.step"]', 200),
+                               ("model.20260103-000000.FCBak", "garbage", 100)]:  # newest, but unusable
+        path = os.path.join(folder, name)
+        with open(path, "w") as fh:
+            fh.write(content)
+        os.utime(path, (time.time() - age, time.time() - age))
+    status, tree = c.json("GET", "/api/projects/%s/tree" % pid)
+    assert status == 200 and [n["name"] for n in tree["objects"]] == ["bracket.step"]
+    notice, = tree["notices"]
+    assert "model.20260102-000000.FCBak" in notice and "could not be opened" in notice
+    names = sorted(os.listdir(folder))
+    damaged = [n for n in names if n.startswith("model.damaged-") and n.endswith(".FCStd")]
+    assert len(damaged) == 1 and damaged[0] in notice
+    with open(os.path.join(folder, damaged[0])) as fh:
+        assert fh.read() == '["bracket.step", "tool:ri'
+    assert "model.20260103-000000.FCBak.damaged" in names  # tried, set aside (FreeCAD would rotate it away)
+    assert "model.20260101-000000.FCBak" in names and "model.20260102-000000.FCBak" in names
+    with open(model) as fh:
+        assert json.load(fh) == ["bracket.step"]
+    assert c.json("GET", "/api/projects/%s" % pid)[1]["notices"] == [notice]
+
+
+def test_damaged_model_without_backup_starts_empty_and_keeps_it(web):
+    c = web.client
+    pid = new_project(c)
+    model = web.store.model_path(pid)
+    with open(model, "w") as fh:
+        fh.write("not a model")
+    status, tree = c.json("GET", "/api/projects/%s/tree" % pid)
+    assert status == 200 and tree["objects"] == []
+    notice, = tree["notices"]
+    assert "no backup" in notice and "empty model" in notice
+    folder = web.store.project_dir(pid)
+    damaged = [n for n in os.listdir(folder) if n.startswith("model.damaged-")]
+    assert len(damaged) == 1 and damaged[0] in notice
+    with open(os.path.join(folder, damaged[0])) as fh:
+        assert fh.read() == "not a model"
+    # the project works again: the copilot's changes are saved in a new model.FCStd
+    web.provider.script = [[ToolCall("t1", "add_object", {"name": "rib"})], "done"]
+    c.chat(pid, "add a rib")
+    with open(model) as fh:
+        assert json.load(fh) == ["tool:rib"]
+
+
+def test_check_fcstd(tmp_path):
+    import zipfile
+
+    from cad_copilot.web.store import check_fcstd
+
+    path = str(tmp_path / "m.FCStd")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Document.xml", '<Document><Objects Count="2" Dependencies="1"></Objects></Document>')
+        zf.writestr("Box.Shape.brp", "x" * 5000)
+    assert check_fcstd(path) == 2
+    with open(path, "rb") as fh:
+        data = fh.read()
+    for bad in (data[: len(data) // 2], b"", b"hello"):
+        with open(path, "wb") as fh:
+            fh.write(bad)
+        with pytest.raises(ValueError, match="damaged"):
+            check_fcstd(path)
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("other.txt", "x")
+    with pytest.raises(ValueError, match="Document.xml"):
+        check_fcstd(path)
 
 
 def test_tree_endpoint_etag_and_updates(web):

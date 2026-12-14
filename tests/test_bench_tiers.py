@@ -31,7 +31,7 @@ CGB_DATA = os.path.join(ROOT, "tests", "data", "cadgenbench")
 # ----------------------------------------------------------------------
 
 def test_advanced_tier_is_complete():
-    suite = load_suite(os.path.join(ROOT, "bench", "tasks"))
+    suite = load_suite()  # the built-in suite, inside the package
     basic, advanced = suite.select(tiers=["basic"]), suite.select(tiers=["advanced"])
     assert len(basic) == 33 and 12 <= len(advanced) <= 15
     assert {t.tier for t in suite.tasks} == {"basic", "advanced"}

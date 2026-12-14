@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from . import drawing_annotations as annot
 from . import drawing_features as feat
 from . import drawing_sheet as sheet
+from .drawing_budget import DrawingBudget
 from .drawing_geometry import (
     ISO_AXES, ORTHO, P2, Projector, ViewGeom, add_string_property, apply_metadata, as_float, as_vec, axis_name,
     cross, dim_text, dimension_geometry, dimension_refs, dot, edge_info, edge_points, find_holes, group_holes,
@@ -238,11 +239,33 @@ def model_size(ctx: FreeCADContext, shape: Any, role: str) -> P2:
     return (x1 - x0, y1 - y0)
 
 
+def _update(obj: Any, prop: str, value: Any, tol: float = 0.0, changes: Optional[Dict[str, set]] = None) -> None:
+    """Set a property only if it changes (by more than ``tol``): setting one, even to its current value,
+    makes TechDraw project the view again on the next recompute, which is slow for big models.
+    ``changes`` collects the names of the properties set, by object name."""
+    current = getattr(obj, prop, None)
+    if isinstance(value, (int, float)) and current is not None:
+        try:
+            if abs(as_float(current) - float(value)) <= tol:
+                return
+        except (TypeError, ValueError, AttributeError):
+            pass
+    elif current == value:
+        return
+    setattr(obj, prop, value)
+    if changes is not None:
+        changes.setdefault(obj.Name, set()).add(prop)
+
+
+POSITION_TOL = 1e-3  # sheet mm: moving a view by less is not worth projecting it again
+
+
 def relayout(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], sizes: Optional[Dict[str, P2]] = None,
-             strict: bool = False) -> Dict[str, Any]:
+             strict: bool = False, reserve: Optional[Dict[str, P2]] = None) -> Dict[str, Any]:
     """Choose the scale (if 'auto') and place every view, honouring each view's margins.
 
-    ``sizes`` gives the model-mm size of views (by name) that are not projected yet.
+    ``sizes`` gives the model-mm size of views (by name) that are not projected yet. ``reserve`` gives
+    the size of free views (by name) that are not on the page yet but get room in the layout.
     """
     views = part_views(page)
     refresh_parts_list(ctx, page, meta)
@@ -273,6 +296,10 @@ def relayout(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], sizes: Option
                 margins[v.Name] = meta["margins"][v.Name]
             elif role == "section":
                 margins[v.Name] = (sheet.DEFAULT_MARGIN, sheet.DEFAULT_MARGIN, SECTION_MARGIN, sheet.DEFAULT_MARGIN)
+    for name, size in (reserve or {}).items():
+        extras.append((name, size[0], size[1]))
+        if name in meta["margins"]:
+            margins[name] = meta["margins"][name]
     fixed = meta.get("scale_mode") != "auto"
     current = view_scale(views[0]) if views else 1.0
     scale = meta.get("scale") if fixed else None
@@ -287,19 +314,31 @@ def relayout(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], sizes: Option
                                                                        need[0], need[1]))
     s = res["scale"]
     pos = res["positions"]
-    page.Scale = s
+    objs = views + ([grp] if grp is not None else [])
+    clean = [o for o in objs if "Touched" not in (getattr(o, "State", None) or ["Touched"])]
+    changes: Dict[str, set] = {}
     if grp is not None:
-        grp.ScaleType = "Custom"
-        grp.Scale = s
+        _update(grp, "ScaleType", "Custom", changes=changes)
+        _update(grp, "Scale", s, changes=changes)
         front = pos.get("front", (0.0, 0.0))
-        grp.X, grp.Y = front
+        _update(grp, "X", front[0], POSITION_TOL, changes)
+        _update(grp, "Y", front[1], POSITION_TOL, changes)
         for role, v in by_role.items():
-            v.X, v.Y = pos[role][0] - front[0], pos[role][1] - front[1]
+            _update(v, "X", pos[role][0] - front[0], POSITION_TOL, changes)
+            _update(v, "Y", pos[role][1] - front[1], POSITION_TOL, changes)
     for v in views:
         if v.Name in pos:
-            v.ScaleType = "Custom"
-            v.Scale = res.get("scales", {}).get(v.Name, s)
-            v.X, v.Y = pos[v.Name]
+            _update(v, "ScaleType", "Custom", changes=changes)
+            _update(v, "Scale", res.get("scales", {}).get(v.Name, s), changes=changes)
+            _update(v, "X", pos[v.Name][0], POSITION_TOL, changes)
+            _update(v, "Y", pos[v.Name][1], POSITION_TOL, changes)
+    _update(page, "Scale", s)  # last: views that still follow the page's scale would be projected again
+    # A view that was up to date and has only moved keeps its projection, which does not depend on the
+    # position: projecting it again is what makes big drawings slow. (A new group scale rescales its views.)
+    rescaled = grp is not None and bool(changes.get(grp.Name, set()) - {"X", "Y"})
+    for o in clean:
+        if not rescaled and changes.get(o.Name) and changes[o.Name] <= {"X", "Y"}:
+            o.purgeTouched()
     tpl = page.Template
     if tpl is not None and "scale" in dict(tpl.EditableTexts):
         texts = dict(tpl.EditableTexts)
@@ -475,9 +514,15 @@ def _overall_circle(geom: ViewGeom, axis: int) -> Optional[int]:
     return None
 
 
+MAX_POSITIONS = 12  # hole positions dimensioned one by one per group and direction; more would bury the view
+
+
 def plan_auto(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], views: List[Any], overall: bool,
-              holes: bool) -> Tuple[List[Dict[str, Any]], List[str], List[Dict[str, Any]]]:
-    """Dimensions to add: overall sizes and hole callouts / positions. Returns (planned, notes, hole groups)."""
+              holes: bool, budget: Optional[DrawingBudget] = None
+              ) -> Tuple[List[Dict[str, Any]], List[str], List[Dict[str, Any]]]:
+    """Dimensions to add: overall sizes and hole callouts / positions. Returns (planned, notes, hole groups).
+
+    Hole groups are left out (and recorded in ``budget``) once the time budget is used up."""
     roles = meta["views"]
     notes: List[str] = []
     planned: List[Dict[str, Any]] = []
@@ -534,6 +579,9 @@ def plan_auto(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], views: List[
         groups = group_holes(found)
         for g in groups:
             g["status"] = "not dimensioned"
+            if budget is not None and budget.exceeded():
+                budget.skip("%s: not dimensioned, the time_budget is used up" % g["callout"])
+                continue
             target = None
             for v in ortho:
                 if not projectors[v.Name].along(g["axis"]):
@@ -569,6 +617,12 @@ def plan_auto(ctx: FreeCADContext, page: Any, meta: Dict[str, Any], views: List[
                 datum_i = datum[0]
                 base = geom.vertices[datum_i][axis]
                 seen: List[float] = []
+                distinct = {round(p2[axis], 3) for _h, p2, _i in circles if abs(p2[axis] - base) >= 1e-3}
+                if len(distinct) > MAX_POSITIONS:
+                    notes.append("%s: the %d hole %s positions are not dimensioned one by one (more than %d); "
+                                 "dimension the pattern's pitch explicitly"
+                                 % (g["callout"], len(distinct), label, MAX_POSITIONS))
+                    continue
                 for h_, p2, _idx in circles:
                     coord = p2[axis]
                     if abs(coord - base) < 1e-3 or any(abs(coord - s) < 1e-3 for s in seen):

@@ -1,10 +1,11 @@
 // Drives the web app in Chromium (Playwright): edit a property in the Properties panel, see a refused
 // value, rename the object, and suppress and move features from the design tree.
-// Run by test_web_edit_browser.py with URL, PID and OUT (a folder for screenshots) in the environment.
+// Run by test_web_edit_browser.py with URL, LOGIN (the sign-in address `serve` prints), PID and OUT (a folder
+// for screenshots) in the environment.
 "use strict";
 const { chromium } = require("playwright");
 
-const { URL: BASE, PID, OUT } = process.env;
+const { URL: BASE, LOGIN, PID, OUT } = process.env;
 const log = (...a) => console.log(...a);
 let page = null;
 
@@ -15,6 +16,7 @@ async function main() {
   page.on("pageerror", (e) => errors.push(String(e)));
   // (the refused value below is a 422 answer, which the console reports as a failed resource)
   page.on("console", (m) => { if (m.type() === "error" && !/status of 422/.test(m.text())) errors.push(m.text()); });
+  if (LOGIN) await page.goto(LOGIN);  // sets the session cookie, then shows the app
   await page.goto(`${BASE}#/p/${PID}`);
   const item = (name) => page.locator(`[role=treeitem][data-name="${name}"] > .tree-row`);
   await item("Body").waitFor();

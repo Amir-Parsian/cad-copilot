@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from . import drawing_annotations as annot
 from . import drawing_features as feat
 from . import drawing_sheet as sheet
+from .drawing_budget import DEFAULT_TIME_BUDGET, DrawingBudget, iso_estimate
 from .drawing_dxf import to_dxf
 from .drawing_geometry import (
     ISO_AXES, ORTHO, VIEW_ROLES, Projector, ViewGeom, add_string_property, as_vec, axis_name,
@@ -193,11 +194,16 @@ def register(reg: ToolRegistry) -> None:
                                   "on when the drawing shows an assembly."),
             "balloons": boolean("Item balloons pointing at each part (default: on with a parts list)."),
             "label": string("Label for the drawing page."),
+            "time_budget": num("Seconds the drawing may take (default %g; 0 = no limit). For heavy models the "
+                               "isometric view is left out (and reported under 'skipped') when projecting it "
+                               "would exceed the budget." % DEFAULT_TIME_BUDGET,
+                               default=DEFAULT_TIME_BUDGET, minimum=0),
         },
         mutates=True,
         category="drawing",
     )
     def create_drawing(ctx: FreeCADContext, a: Dict[str, Any]):
+        budget = DrawingBudget(a.get("time_budget", DEFAULT_TIME_BUDGET))
         doc = ctx.active_doc()
         if a.get("objects"):
             objs = []
@@ -253,13 +259,18 @@ def register(reg: ToolRegistry) -> None:
             grp.Source = objs
             set_if_present(grp, "AutoDistribute", False)  # placed by our layout, also without the GUI
             set_enum(grp, "ProjectionType", projection.replace("_", " "))
+            # the group's scale before its views exist: changing it later projects all of them at once
+            first = sheet.layout_views(width, height, {r: sizes[r] for r in ortho},
+                                       [(r, sizes[r][0], sizes[r][1]) for r in views if r not in ortho],
+                                       {"iso": [4.0, 4.0, 4.0, 4.0]}, projection, scale=scale)
+            grp.ScaleType = "Custom"
+            grp.Scale = first["scale"]
             for role in ["front"] + [r for r in ortho if r != "front"]:
                 item = grp.addProjection(ORTHO[role][0])
                 created[role] = item
             grp.Label = "Views"
-        for role in views:
-            if role in created:
-                continue
+
+        def add_view(role: str) -> Any:
             v = doc.addObject("TechDraw::DrawViewPart", "View")
             page.addView(v)
             v.Source = objs
@@ -269,22 +280,51 @@ def register(reg: ToolRegistry) -> None:
                 direction, xdir = ORTHO[role][1], ORTHO[role][2]
             v.Direction = ctx.App.Vector(*direction)
             v.XDirection = ctx.App.Vector(*xdir)
-            created[role] = v
-        for role, v in created.items():
             meta["views"][v.Name] = role
             if role in ORTHO:
                 set_if_present(v, "HardHidden", bool(a["hidden_lines"]))
-                if v.TypeId != "TechDraw::DrawProjGroupItem":
-                    v.Label = role.capitalize()
+                v.Label = role.capitalize()
             else:
                 v.Label = "Isometric"
-            if role == "iso":
                 meta["margins"][v.Name] = [4.0, 4.0, 4.0, 4.0]
-        relayout(ctx, page, meta, {v.Name: sizes[role] for role, v in created.items()}, strict=True)
-        doc.recompute()
-        settle(ctx, created.values())
+            return v
+
+        for role, v in created.items():  # the projection group's items
+            meta["views"][v.Name] = role
+            set_if_present(v, "HardHidden", bool(a["hidden_lines"]))
+        for role in views:
+            if role not in created and role != "iso":
+                created[role] = add_view(role)
+        # Every view is projected once (hidden-line removal is what takes the time): the orthographic
+        # views first, with room kept for the isometric view, then the isometric view if the time budget
+        # allows. relayout only sets what changes, so laying the views out again projects nothing again.
+        reserve = {"iso": sizes["iso"]} if "iso" in views else {}
+        if reserve:
+            meta["margins"]["iso"] = [4.0, 4.0, 4.0, 4.0]
+        ortho_time = 0.0
+        if created:
+            relayout(ctx, page, meta, {v.Name: sizes[role] for role, v in created.items()}, strict=True,
+                     reserve=reserve)
+            started = budget.elapsed()
+            doc.recompute()
+            settle(ctx, created.values())
+            ortho_time = budget.elapsed() - started
+        if reserve:
+            estimate = iso_estimate(ortho_time, len(shape.Edges))
+            if not created or budget.allows(estimate):
+                v = created["iso"] = add_view("iso")
+                reserve = {}
+                relayout(ctx, page, meta, {o.Name: sizes[role] for role, o in created.items()}, strict=True)
+                doc.recompute()
+                settle(ctx, [v])
+            else:
+                budget.skip("iso view: projecting it would take about %.0f s, more than is left of the %g s "
+                            "time_budget; ask again with a larger time_budget to include it"
+                            % (estimate, budget.seconds))
         # the views now have their real (projected) size: lay them out again with it
-        relayout(ctx, page, meta, {v.Name: ViewGeom(v).size for v in created.values()}, strict=scale is not None)
+        relayout(ctx, page, meta, {v.Name: ViewGeom(v).size for v in created.values()}, strict=scale is not None,
+                 reserve=reserve)
+        meta["margins"].pop("iso", None)
         balloons = None
         if parts is not None and a.get("balloons") is not False:
             doc.recompute()
@@ -298,6 +338,7 @@ def register(reg: ToolRegistry) -> None:
         doc.recompute()
         settle(ctx, created.values())
         out = page_summary(ctx, page, meta)
+        budget.report(out)
         out["title_block"] = {k: v for k, v in dict(tpl.EditableTexts).items() if v}
         if balloons and balloons.get("not_visible"):
             out["balloons_missing"] = "items %s are hidden in %s and have no balloon" % (
@@ -330,11 +371,15 @@ def register(reg: ToolRegistry) -> None:
             "tolerance": tolerance_schema(),
             "position": vec2("explicit: label position relative to the view centre, in sheet mm (default: "
                              "placed beside the view)"),
+            "time_budget": num("auto: seconds for planning the dimensions (default %g; 0 = no limit); hole groups "
+                               "left when it is used up are reported under 'skipped'." % DEFAULT_TIME_BUDGET,
+                               default=DEFAULT_TIME_BUDGET, minimum=0),
         },
         mutates=True,
         category="drawing",
     )
     def add_dimensions(ctx: FreeCADContext, a: Dict[str, Any]):
+        budget = DrawingBudget(a.get("time_budget", DEFAULT_TIME_BUDGET))
         page = get_page(ctx, a.get("page"))
         meta = load_meta(page)
         views = part_views(page)
@@ -387,7 +432,7 @@ def register(reg: ToolRegistry) -> None:
             groups: List[Dict[str, Any]] = []
         else:
             chosen = [find_view(page, r, meta) for r in a["views"]] if a.get("views") else views
-            planned, notes, groups = plan_auto(ctx, page, meta, chosen, a["overall"], a["holes"])
+            planned, notes, groups = plan_auto(ctx, page, meta, chosen, a["overall"], a["holes"], budget)
             for p in planned:
                 if p["role"] in existing:
                     continue
@@ -416,7 +461,7 @@ def register(reg: ToolRegistry) -> None:
             out["layout_problems"] = problems
         if a["mode"] == "auto" and not created:
             out["note"] = "nothing new to add: the drawing already has these dimensions"
-        return out
+        return budget.report(out)
 
     # ------------------------------------------------------------------
     @reg.tool(

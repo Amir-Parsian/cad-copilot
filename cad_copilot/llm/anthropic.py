@@ -149,7 +149,11 @@ class AnthropicProvider(Provider):
         for msg in messages:
             if msg.role == "assistant":
                 raw = msg.raw_for(self.kind)
-                content = raw if raw is not None else self._assistant_blocks(msg)
+                if isinstance(raw, list):  # the API rejects empty text blocks
+                    raw = [b for b in raw if not (isinstance(b, dict) and b.get("type") == "text"
+                                                  and not str(b.get("text") or "").strip())]
+                # a blank turn (refusal, empty reply) is never replayed as it is: empty content is rejected
+                content = raw if raw is not None and not msg.is_blank else self._assistant_blocks(msg)
                 out.append({"role": "assistant", "content": content})
             else:
                 out.append({"role": "user", "content": self._user_blocks(msg)})
@@ -158,7 +162,7 @@ class AnthropicProvider(Provider):
     def _assistant_blocks(self, msg: Message) -> List[Dict[str, Any]]:
         blocks: List[Dict[str, Any]] = []
         for b in msg.content:
-            if isinstance(b, TextBlock) and b.text:
+            if isinstance(b, TextBlock) and b.text.strip():
                 blocks.append({"type": "text", "text": b.text})
             elif isinstance(b, ToolCall):
                 blocks.append({"type": "tool_use", "id": _tool_id(b.id), "name": b.name, "input": b.arguments or {}})
@@ -275,8 +279,9 @@ class AnthropicProvider(Provider):
         model: Optional[str] = None
         stop_reason: Optional[str] = None
         stop_details: Any = None
+        complete = False
 
-        for event, data in self.http.stream_sse(url, self._headers(), body, cancel):
+        for event, data in self._stream_events(url, self._headers(), body, cancel):
             if not data or data == "[DONE]":
                 continue
             try:
@@ -338,7 +343,11 @@ class AnthropicProvider(Provider):
                     retryable=kind in ("overloaded_error", "api_error", "rate_limit_error"),
                 )
             elif etype == "message_stop":
+                complete = True
                 break
+        # The stop reason (message_delta) comes after the last content block, so the reply is whole with it.
+        if not complete and stop_reason is None:
+            raise self._incomplete("stop_reason or message_stop event")
 
         raw_content: List[Dict[str, Any]] = []
         blocks: List[Any] = []

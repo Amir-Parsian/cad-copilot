@@ -4,7 +4,15 @@ The page never receives an API key. A profile says only whether a key is saved
 (``has_saved_key``) or comes from the environment (``env_key``; the environment
 is read only once the user allowed the profile's service, until then
 ``env_pending``). When the page sends a profile without ``api_key``, the saved
-key stays; an empty string removes it.
+key stays; an empty string removes it. The saved key stays only while the
+profile's base URL points to the same server (scheme, host and port): a profile
+moved to another server drops it, so the key is never sent anywhere the user did
+not type it for.
+
+Running the copilot's Python without asking (``auto_approve_python``) can be
+switched off here but not on: that takes the settings file (or the FreeCAD
+add-on's own Settings dialog), so nobody who gets hold of the page or its API
+can quietly remove the approval prompt.
 
 Nothing here imports FreeCAD.
 """
@@ -18,7 +26,7 @@ from dataclasses import fields
 from typing import Any, Dict, Iterable, List, Optional
 
 from .. import keystore
-from ..config import Profile, Settings
+from ..config import Profile, Settings, key_follows
 from ..llm import PROVIDER_KINDS, consent
 from ..llm.presets import PRESETS, PRESETS_BY_ID
 from . import consent_api
@@ -32,7 +40,7 @@ MAX_JSON_FIELD = 20000
 MAX_INSTRUCTIONS = 20000
 
 # Settings the page edits; the others (the FreeCAD panel's own) keep their values.
-_BOOLS = ("auto_approve_python", "include_context", "context_management", "loop_guard")
+_BOOLS = ("include_context", "context_management", "loop_guard")
 # Budgets (docs/cost.md): name -> (what the page calls it, largest value, whole number)
 _BUDGETS = {
     "budget_turn_usd": ("the budget per request", 100000.0, False),
@@ -149,7 +157,8 @@ def _json_object(value: Any, what: str, strings_only: bool = False) -> Dict[str,
 
 def profile_from_json(data: Any, saved: Optional[Profile] = None) -> Profile:
     """A profile sent by the page, checked. ``saved`` is the stored profile with the same id: it
-    supplies the API key when the page sent none, and the fields the page left out."""
+    supplies the API key when the page sent none (unless the profile now points to another server),
+    and the fields the page left out."""
     if not isinstance(data, dict):
         raise StoreError("each profile must be an object")
     pid = data.get("id")
@@ -188,6 +197,8 @@ def profile_from_json(data: Any, saved: Optional[Profile] = None) -> Profile:
         extra_headers=_json_object(get("extra_headers"), what + "the extra headers", strings_only=True),
         context_window=_number(get("context_window") or 0, what + "the context window", 0, 10000000),
     )
+    if saved is not None and not key_follows(saved, kind, base_url):
+        profile.api_key = ""  # the saved key was typed for another server: never send it to this one
     if data.get("api_key") is not None:  # absent or null: keep the saved key
         profile.api_key = _text(data["api_key"], what + "the API key", 2000)
     return profile
@@ -227,6 +238,12 @@ def apply_update(settings: Settings, data: Any, tool_names: Iterable[str] = ()) 
     for name in _BOOLS:
         if name in data:
             setattr(new, name, _bool(data[name], name))
+    if "auto_approve_python" in data:
+        value = _bool(data["auto_approve_python"], "auto_approve_python")
+        if value and not settings.auto_approve_python:
+            raise StoreError("Running Python without asking cannot be switched on here. Set "
+                             "\"auto_approve_python\": true in the settings file instead.", 403)
+        new.auto_approve_python = value
     if "max_steps" in data:
         new.max_steps = _number(data["max_steps"], "max model calls per request", 1, 500)
     if "keep_recent_turns" in data:

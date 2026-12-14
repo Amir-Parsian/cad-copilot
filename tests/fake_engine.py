@@ -4,6 +4,10 @@ Started like the real one (``<command> engine_boot.py`` with the command line in
 ``$CAD_COPILOT_ENGINE_ARGS``), it answers ``/api/info`` on the port it is given,
 checks the session cookie, and stops with exit code 0 when its standard input
 closes or on ``POST /api/quit``. ``POST /crash`` makes it die with exit code 7.
+``POST /hang`` makes it hang as FreeCAD does in an operation that never ends: holding Python's
+global lock, so that nothing in it answers any more, not even its lifeline. With ``?child=1`` it
+first starts a child process (its id in ``<data>/child.pid``). With ``$FAKE_ENGINE_STUBBORN`` set
+it ignores SIGTERM.
 With ``$FAKE_ENGINE_FAIL`` set it prints that text and leaves with exit code 3.
 
 Every start adds a line to ``<data>/starts.log``; a clean stop writes ``<data>/saved``.
@@ -11,6 +15,8 @@ Every start adds a line to ``<data>/starts.log``; a clean stop writes ``<data>/s
 
 import json
 import os
+import signal
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +33,8 @@ def main() -> None:
         sys.stdout.flush()
         os._exit(3)
     os.makedirs(data, exist_ok=True)
+    if os.environ.get("FAKE_ENGINE_STUBBORN") and hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     with open(os.path.join(data, "starts.log"), "a") as fh:
         fh.write("%d\n" % os.getpid())
 
@@ -53,7 +61,9 @@ def main() -> None:
                 return self.reply(401, {"error": "not signed in"})
             if self.path == "/api/info":
                 return self.reply(200, {"version": "test", "freecad": "9.9", "pid": os.getpid(), "args": args,
-                                        "boot": sys.argv[1:], "root": os.environ.get("CAD_COPILOT_ROOT")})
+                                        "boot": sys.argv[1:], "root": os.environ.get("CAD_COPILOT_ROOT"),
+                                        "control": {"url": os.environ.get("CAD_COPILOT_CONTROL"),
+                                                    "key": os.environ.get("CAD_COPILOT_CONTROL_KEY")}})
             self.reply(404, {})
 
         def do_POST(self):
@@ -61,6 +71,16 @@ def main() -> None:
                 return self.reply(401, {"error": "not signed in"})
             if self.path == "/crash":
                 leave(7, False)
+            if self.path.startswith("/hang"):
+                if "child=1" in self.path:
+                    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+                    with open(os.path.join(data, "child.pid"), "w") as fh:
+                        fh.write(str(child.pid))
+                self.reply(200, {"hanging": True})
+                self.wfile.flush()
+                # a C loop that never lets go of the global lock, like OpenCASCADE in a boolean
+                threading.Thread(target=lambda: sum(range(1 << 62)), daemon=True).start()
+                return
             if self.path == "/api/quit":
                 self.reply(200, {"quitting": True})
                 threading.Timer(0.1, leave, (0, True)).start()

@@ -9,7 +9,7 @@ import urllib.error
 import pytest
 
 from cad_copilot.agent.session import messages_from_json, messages_to_json, transcript_markdown
-from cad_copilot.config import Profile, Settings, load_settings, save_settings
+from cad_copilot.config import Profile, Settings, config_warning, load_settings, save_settings
 from cad_copilot.llm.http import CancelledError, CancelToken, HttpClient, HTTPStatusError, iter_sse
 from cad_copilot.llm.types import ImageBlock, Message, TextBlock, ToolCall, ToolResult
 
@@ -99,6 +99,28 @@ def test_stream_cancelled_mid_way():
         next(gen)
 
 
+def test_stream_cut_mid_chunk_is_a_connection_error():
+    import http.client
+
+    class CutResp(FakeResp):
+        def __iter__(self):
+            yield b"data: 1\n"
+            yield b"\n"
+            raise http.client.IncompleteRead(b"da")
+
+    gen = HttpClient(opener=lambda req, timeout: CutResp([])).stream_sse("https://x", {}, {})
+    assert next(gen) == (None, "1")
+    with pytest.raises(ConnectionError, match="IncompleteRead"):
+        next(gen)
+
+
+def test_blank_assistant_turns_are_repaired_on_load():
+    blank = Message("assistant", [TextBlock("")], raw={"provider": "anthropic", "content": []})
+    loaded = messages_from_json(messages_to_json([Message.user("hi"), blank, Message.user("again")]))
+    assert [m.role for m in loaded] == ["user", "assistant", "user"]
+    assert loaded[1].text.strip() and loaded[1].raw is None and not loaded[1].is_blank
+
+
 def test_settings_roundtrip(tmp_path):
     path = str(tmp_path / "sub" / "config.json")
     s = Settings.default()
@@ -122,6 +144,112 @@ def test_settings_tolerate_unknown_and_bad_files(tmp_path):
     assert s.profiles[0].name == "A"
     path.write_text("{broken")
     assert load_settings(str(path)).profiles  # falls back to defaults
+
+
+def _keyed_settings(key="sk-keep-me"):
+    s = Settings.default()
+    s.profiles[0].api_key = key
+    s.profiles.append(Profile(id="abcd1234", name="Mine", kind="openai", model="m", api_key="sk-mine"))
+    return s
+
+
+def _damaged(folder, name="config.json"):
+    return sorted(n for n in os.listdir(str(folder)) if n.startswith(name + ".damaged-"))
+
+
+@pytest.mark.parametrize("damage", [
+    '{"profiles": [{"id": "a", "name": "A", "kind": "openai", "model": "m", "api_ke',  # truncated
+    "",  # emptied
+    "[1, 2, 3]",  # not an object
+    '{"profiles": "many"}',
+    '{"profiles": [{"id": "a", "name": "A", "kind": "openai", "model": 5}]}',
+    '{"profiles": [{"id": "a", "name": "A"}]}',
+    '{"max_steps": "forty", "profiles": []}',
+    '{"auto_approve_python": "yes"}',
+])
+def test_damaged_settings_restored_from_backup_and_kept(tmp_path, capsys, damage):
+    """A damaged settings file is set aside (not lost), the last good version (.bak) is used and put
+    back, the user is warned, and the next save keeps every API key."""
+    path = str(tmp_path / "config.json")
+    save_settings(_keyed_settings(), path)
+    assert os.path.isfile(path + ".bak")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(damage)
+    loaded = load_settings(path)
+    assert loaded.profiles[0].api_key == "sk-keep-me" and loaded.get_profile("Mine").api_key == "sk-mine"
+    kept = _damaged(tmp_path)
+    assert len(kept) == 1
+    with open(str(tmp_path / kept[0]), encoding="utf-8") as fh:
+        assert fh.read() == damage  # byte for byte
+    err = capsys.readouterr().err
+    assert "could not be read" in err and kept[0] in err and ".bak" in err
+    assert kept[0] in config_warning(path)
+    # the good version is back in place: later loads are quiet and the next save loses nothing
+    assert load_settings(path).get_profile("Mine").api_key == "sk-mine"
+    assert capsys.readouterr().err == ""
+    loaded.custom_instructions = "changed"
+    save_settings(loaded, path)
+    again = load_settings(path)
+    assert again.custom_instructions == "changed" and again.get_profile("Mine").api_key == "sk-mine"
+    assert again.profiles[0].api_key == "sk-keep-me"
+    assert config_warning(path) == ""  # saved again by the user: the warning has served its purpose
+    assert _damaged(tmp_path) == kept
+
+
+def test_damaged_settings_without_backup_never_overwritten(tmp_path, capsys):
+    path = str(tmp_path / "config.json")
+    damaged = '{"profiles": [{"id": "a", "name": "A", "kind": "anthropic", "model": "m", "api_key": "sk-precious"'
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(damaged)
+    s = load_settings(path)
+    assert s.profiles and all(p.api_key == "" for p in s.profiles)  # defaults
+    kept = _damaged(tmp_path)
+    assert len(kept) == 1 and "Default settings" in config_warning(path)
+    assert "could not be read" in capsys.readouterr().err
+    save_settings(s, path)  # the defaults are saved: the damaged file is still there, untouched
+    with open(str(tmp_path / kept[0]), encoding="utf-8") as fh:
+        assert fh.read() == damaged
+    assert load_settings(path).profiles
+
+
+def test_save_sets_a_damaged_file_aside_first(tmp_path):
+    """A file damaged after it was loaded is set aside before the save replaces it."""
+    path = str(tmp_path / "config.json")
+    save_settings(_keyed_settings(), path)
+    s = load_settings(path)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("{oops")
+    save_settings(s, path)
+    kept = _damaged(tmp_path)
+    assert len(kept) == 1 and "kept as" in config_warning(path)
+    assert load_settings(path).get_profile("Mine").api_key == "sk-mine"
+
+
+def test_settings_backup_used_and_save_is_atomic(tmp_path, monkeypatch):
+    from cad_copilot import config as config_module
+
+    path = str(tmp_path / "config.json")
+    save_settings(_keyed_settings(), path)
+    with open(path + ".bak", encoding="utf-8") as fh:
+        assert json.load(fh)["profiles"][0]["api_key"] == "sk-keep-me"
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(path + ".bak").st_mode) == 0o600
+    # a failed write (disk full, crash) leaves the old file whole and no temporary file behind
+    s = load_settings(path)
+    s.custom_instructions = "new"
+
+    def broken_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config_module.os, "replace", broken_replace)
+    with pytest.raises(OSError):
+        save_settings(s, path)
+    monkeypatch.undo()
+    assert sorted(os.listdir(str(tmp_path))) == ["config.json", "config.json.bak"]
+    assert load_settings(path).custom_instructions == ""
+    # main file gone missing mid-way is not "damaged": defaults, no warning
+    os.remove(path)
+    assert load_settings(path).profiles and config_warning(path) == ""
 
 
 def test_profile_key_resolution(monkeypatch):
@@ -184,7 +312,7 @@ def test_format_tool_text():
 
 
 def test_cli_lists(capsys, tmp_path, monkeypatch):
-    from cad_copilot.cli import main
+    from cad_copilot.cli import join_command_line, main
 
     cfg = str(tmp_path / "c.json")
     assert main(["--config", cfg, "profiles"]) == 0
@@ -192,7 +320,7 @@ def test_cli_lists(capsys, tmp_path, monkeypatch):
     assert "Anthropic" in out and "claude-opus-5-5" in out
     assert main(["tools"]) == 0
     assert "create_sketch" in capsys.readouterr().out
-    monkeypatch.setenv("CAD_COPILOT_ARGS", "--config %s config-path" % cfg)
+    monkeypatch.setenv("CAD_COPILOT_ARGS", join_command_line(["--config", cfg, "config-path"]))
     assert main() == 0
     assert capsys.readouterr().out.strip() == cfg
 

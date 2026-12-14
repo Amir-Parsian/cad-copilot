@@ -268,7 +268,7 @@ def test_without_freecad_the_message_names_the_one_command():
 
 def test_the_app_offers_to_install_freecad_in_a_terminal(tmp_path, monkeypatch, capsys):
     engines = []
-    monkeypatch.setattr(freecad, "candidates", lambda explicit=None, remembered=None: list(engines))
+    monkeypatch.setattr(freecad, "candidates", lambda explicit=None, remembered=None, exclude=(): list(engines))
     monkeypatch.delenv(freecad.ENV_VAR, raising=False)
     release = Release("26.3", "https://page", assets(NAMES_26))
     monkeypatch.setattr(install_freecad, "fetch_release", lambda *a: release)

@@ -22,6 +22,7 @@ import os
 import queue
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -36,7 +37,7 @@ from ..agent.prompts import build_system_prompt
 from ..agent.session import agent_to_json, load_agent, messages_from_json, read_session
 from ..agent.guard import NUDGE_PREFIX as LOOP_GUARD_PREFIX
 from ..agent.usage import CostMeter, UsageLedger
-from ..config import Settings, load_settings
+from ..config import Settings, config_warning, load_settings
 from ..llm import attachments as llm_attachments
 from ..llm.http import CancelToken
 from . import consent_api
@@ -46,6 +47,7 @@ from ..scene.ribbon import COMMAND_TOOLS, NO_UNDO_COMMANDS, CommandError, descri
 from ..tools import standards
 from ..tools.materials import MATERIALS
 from ..tools.registry import ToolError, truncate
+from ..untrusted import clean, quote
 from .attachments import AttachmentStore, block_meta
 from .conversations import ConversationArchive, user_texts
 from .conversation import (IMAGE_REF, changed_model, clean_notices, image_ref, make_notice, notices_before,
@@ -54,7 +56,8 @@ from . import demos as demo_files
 from .features import features_public
 from .history import HistoryError, ModelHistory, public
 from .settings import apply_update, profile_from_json, public_settings
-from .store import MODEL_FILE, MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, clean_text, file_kind
+from .store import (MODEL_FILE, MODEL_KINDS, UPLOAD_EXTENSIONS, NotFound, Project, ProjectStore, StoreError, check_fcstd,
+                    clean_text, file_kind)
 from .templates import find_template, templates_public
 
 # One project is one document, which the server opens and saves itself.
@@ -207,7 +210,20 @@ class FreeCADBackend:
         from ..tools.fc import FreeCADContext
 
         if os.path.isfile(path):
-            doc = self.App.openDocument(path)
+            declared = check_fcstd(path)  # ValueError if damaged
+            before = set(self.App.listDocuments())
+            try:
+                doc = self.App.openDocument(path)
+                if declared and not doc.Objects:
+                    raise ValueError("%s opened as an empty model although it holds %d objects"
+                                     % (os.path.basename(path), declared))
+            except Exception:
+                for name in set(self.App.listDocuments()) - before:  # what a failed open left behind
+                    try:
+                        self.App.closeDocument(name)
+                    except Exception:  # pragma: no cover
+                        pass
+                raise
         else:
             doc = self.App.newDocument("Project")
             doc.saveAs(path)
@@ -568,6 +584,8 @@ class _Runtime:
         # errors and notices shown in the conversation, saved with it (web/conversation.py)
         self.notices: List[Dict[str, Any]] = []
         self.ledger: Optional[UsageLedger] = None  # tokens and cost of the project (usage.json)
+        # what the user must hear about opening the model (e.g. it was damaged and restored from a backup)
+        self.model_notices: List[str] = []
 
     @property
     def busy(self) -> bool:
@@ -663,7 +681,7 @@ class ProjectService:
                 except project_lock.ProjectLocked as exc:
                     raise StoreError(str(exc), 423)
                 fresh = not os.path.exists(self.store.model_path(rt.pid))
-                rt.doc_name = self.backend.open_document(self.store.model_path(rt.pid), project.name)
+                rt.doc_name = self._open_model(rt, project.name)
                 opened = True
             self.backend.activate(rt.doc_name)
             if rt.ctx is None:
@@ -673,6 +691,47 @@ class ProjectService:
             return fn()
 
         return self.worker.call(job)
+
+    def _open_model(self, rt: _Runtime, label: str) -> str:
+        """Open the project's model (on the FreeCAD thread). A model that cannot be opened is set aside
+        (renamed, never deleted) and replaced by its newest backup that opens; with none, the project
+        starts with an empty model. Either way the user is told (``rt.model_notices``)."""
+        path = self.store.model_path(rt.pid)
+        try:
+            return self.backend.open_document(path, label)
+        except Exception as exc:
+            if isinstance(exc, PermissionError) or not os.path.isfile(path):
+                raise  # not a damaged file
+            error = _one_line(exc) or type(exc).__name__
+        kept = self.store.set_model_aside(rt.pid, path)
+        name: Optional[str] = None
+        unusable = []
+        for backup in self.store.model_backups(rt.pid):
+            try:
+                self.store.restore_model(rt.pid, backup)
+                name = self.backend.open_document(path, label)
+            except Exception:
+                if os.path.exists(path):
+                    os.remove(path)  # the copy; the backup itself is set aside below
+                try:
+                    unusable.append(os.path.basename(self.store.set_model_aside(rt.pid, backup)))
+                except OSError:
+                    unusable.append(os.path.basename(backup))
+                continue
+            notice = ("The model could not be opened (%s), so it was restored from FreeCAD's backup %s, saved %s. "
+                      "Changes made after that backup are missing. The damaged file is kept as %s."
+                      % (error, os.path.basename(backup), time.strftime("%Y-%m-%d %H:%M", time.localtime(
+                          os.path.getmtime(backup))), kept))
+            break
+        else:
+            name = self.backend.open_document(path, label)  # a new, empty model
+            notice = ("The model could not be opened (%s) and %s, so the project starts with an empty model. "
+                      "The damaged file is kept as %s; nothing was deleted."
+                      % (error, "no backup of it could be opened either (%s)" % ", ".join(unusable) if unusable
+                         else "it has no backup", kept))
+        rt.model_notices.append(notice)
+        print("CAD Copilot: project %s: %s" % (rt.pid, notice), file=sys.stderr)
+        return name
 
     def freecad_version(self) -> str:
         if self._version is None:
@@ -718,10 +777,15 @@ class ProjectService:
                          "materials": [m.name for m in MATERIALS]},
         }
 
+    def _settings_warning(self) -> str:
+        """Why the settings file could not be read (it was set aside), if that happened."""
+        return config_warning(self.settings_path) if self.settings_path else ""
+
     def profiles(self) -> Dict[str, Any]:
         settings = self.load_settings()
         active = settings.active()
         return {
+            "settings_warning": self._settings_warning(),
             "default": active.id if active is not None else "",
             "profiles": [
                 dict({"id": p.id, "name": p.name, "model": p.model, "kind": p.kind,
@@ -742,8 +806,10 @@ class ProjectService:
         return {"features": features_public([t.name for t in self._tools()], self.load_settings().disabled_tools)}
 
     def settings(self) -> Dict[str, Any]:
-        return public_settings(self.load_settings(), self._tools(), self.settings_path,
+        data = public_settings(self.load_settings(), self._tools(), self.settings_path,
                                self.save_settings is not None)
+        data["warning"] = self._settings_warning()
+        return data
 
     def update_settings(self, data: Any) -> Dict[str, Any]:
         if self.save_settings is None:
@@ -820,6 +886,7 @@ class ProjectService:
             "transcript": self.transcript(pid),
             "turn": {"id": rt.turn.id} if rt is not None and rt.busy else None,
             "default_format": default_format(p),
+            "notices": list(rt.model_notices) if rt is not None else [],
         })
         rt = self._rt(pid)
         data["history"] = self._hist(rt).summary()
@@ -981,9 +1048,12 @@ class ProjectService:
         group?, children?}]} (see cad_copilot/scene/tree.py)."""
         rt = self._rt(pid)
         try:
-            return self.in_project(rt, lambda: self.backend.tree(rt.ctx))
+            data = self.in_project(rt, lambda: self.backend.tree(rt.ctx))
         except ToolError as exc:
             raise StoreError(str(exc), 409)
+        if rt.model_notices:  # e.g. the model was restored from a backup when it was opened for this tree
+            data = dict(data, notices=list(rt.model_notices))
+        return data
 
     def properties(self, pid: str, name: str, element: str = "") -> Dict[str, Any]:
         """What the Properties panel shows for an object, or for one of its faces or edges:
@@ -1208,7 +1278,8 @@ class ProjectService:
         text = self.backend.describe(rt.ctx)
         names = [f["name"] for f in self.store.list_files(rt.pid)]
         if names:
-            line = "Project files (relative paths for import_file/export_file): " + ", ".join(names[:80])
+            line = ("Project files (relative paths for import_file/export_file): "
+                    + ", ".join(quote(n, 160) for n in names[:80]))
             if len(names) > 80:
                 line += ", ... (%d more)" % (len(names) - 80)
         else:
@@ -1255,6 +1326,13 @@ class ProjectService:
         status = "error"
 
         def forward(ev: AgentEvent) -> None:
+            if ev.kind == "assistant_message" and ev.data["message"].tool_calls:
+                # Saved before its tools run: if FreeCAD hangs in one (and is ended) or crashes, the
+                # conversation still shows the calls, answered as not finished (session.read_session).
+                try:
+                    self.store.save_conversation(rt.pid, agent_to_json(agent, meta={"project": rt.pid}))
+                except Exception:
+                    pass
             data = event_json(ev)
             if data is not None:
                 self._keep(rt, agent, ev, data)
@@ -1914,7 +1992,7 @@ def format_selection(selection: List[Dict[str, Any]]) -> str:
         name = item["object"]
         label = item.get("label")
         if label and label != name:
-            name += ' "%s"' % label.replace('"', "'")
+            name += ' "%s"' % clean(label).replace('"', "'")
         elements = item.get("elements") or []
         parts.append(name + (": " + ", ".join(elements) if elements else ""))
     return "; ".join(parts)

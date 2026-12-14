@@ -89,7 +89,10 @@ def test_the_wheel_holds_everything_the_app_needs(tmp_path):
     assert not [n for n in names if "__pycache__" in n or n.endswith(".pyc")]
     assert not [n for n in names if not n.startswith(("cad_copilot/", "cad_copilot-"))], "files outside the package"
     for must in ("cad_copilot/web/static/index.html", "cad_copilot/web/static/app.js",
-                 "cad_copilot/resources/icons/copilot.svg", "cad_copilot/desktop/engine_boot.py"):
+                 "cad_copilot/resources/icons/copilot.svg", "cad_copilot/desktop/engine_boot.py",
+                 # the built-in benchmark suite: "cad-copilot bench" works after a plain pip install
+                 "cad_copilot/bench/suite/checks.py", "cad_copilot/bench/suite/tasks/box-basic.json",
+                 "cad_copilot/bench/suite/solutions/box-basic.py", "cad_copilot/bench/suite/fixtures/block.step"):
         assert must in names
     assert "Version: %s" % cad_copilot.__version__ in metadata and "License-Expression: MIT" in metadata
     assert "Requires-Python: >=3.8" in metadata

@@ -83,3 +83,8 @@ def test_welcome_screen_in_a_browser(web, tmp_path):  # noqa: F811
     assert d["replies"][-1] == "Done: the box has a hole." and d["tools"] == ["add_object", "add_object"]
     assert "Tokens" not in d["status"]
     assert seen["reopen"] == "Open sample project" and seen["projectsAfter"] == 2
+
+    wide, narrow = seen["wide"], seen["narrow"]
+    assert wide["pane"]["width"] > 800 and narrow["pane"]["width"] <= 800
+    assert wide["views"] == ["fit", "iso", "front", "top", "right", "back", "bottom", "left"]
+    assert narrow["views"] == ["fit", "iso", "front", "top", "right"]  # the rest stay on the view cube

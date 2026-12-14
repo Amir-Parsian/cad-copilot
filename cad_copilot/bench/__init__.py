@@ -1,6 +1,6 @@
 """Benchmark harness: run CAD tasks against model profiles and check the geometry.
 
-* ``tasks``    - load and validate task files (``bench/tasks/*.json``).
+* ``tasks``    - load and validate task files (built-in: ``suite/tasks/*.json``).
 * ``checks``   - evaluate a task's checks against a *shape description* (plain data, no FreeCAD).
 * ``measure``  - build that description from the FreeCAD document after a run (FreeCAD side).
 * ``cassette`` - record provider HTTP exchanges and replay them without API keys.

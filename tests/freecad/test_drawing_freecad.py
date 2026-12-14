@@ -86,6 +86,30 @@ def test_drawing_dimensions_and_exports(run, doc, bracket, tmp_path):
     assert run.raw("export_drawing", path=str(tmp_path / "bracket.pdf")).is_error  # no overwrite by default
 
 
+def test_holes_are_found_on_models_with_cones_and_spheres(run, doc, App):
+    """A cone's apex and a sphere's poles are degenerated edges without a curve (FreeCAD raises when
+    asked for it): the hole search skips them instead of failing the whole dimensioning."""
+    import Part
+
+    shape = Part.makeBox(60, 40, 20).cut(Part.makeCylinder(4, 20, App.Vector(30, 20, 0)))
+    shape = shape.fuse(Part.makeCone(8, 0, 12, App.Vector(12, 12, 20)))
+    shape = shape.fuse(Part.makeSphere(6, App.Vector(48, 28, 22)))
+    degenerated = 0
+    for e in shape.Edges:
+        try:
+            e.Curve
+        except Exception:
+            degenerated += 1
+    assert degenerated  # what the test is about
+    obj = doc.addObject("Part::Feature", "Plate")
+    obj.Shape = shape
+    doc.recompute()
+    page = run("create_drawing", sheet="A3", views=["front", "top"])
+    dims = run("add_dimensions", page=page["page"])
+    assert [g["callout"] for g in dims["hole_groups"]] == ["Ø8 THRU"]
+    assert {d["role"] for d in dims["added"]} >= {"overall:X", "overall:Y", "overall:Z"}
+
+
 def test_section_explicit_dimensions_and_info(run, doc, bracket, tmp_path):
     make_drawing(run, views=["front", "top"], scale="1:1")
     sec = run("add_section_view", base_view="top", normal=[1, 0, 0], point=[12, 25, 4])

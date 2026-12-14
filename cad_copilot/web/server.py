@@ -2,7 +2,9 @@
 
 JSON API (all paths under ``/api``)::
 
-    GET    /info                              version, FreeCAD version, upload and download formats
+    GET    /info                              version, FreeCAD version, upload and download formats; as the
+                                           desktop app's engine also ``control``, the app's own address
+                                           for when the engine hangs (desktop/engine.py EngineControl)
     GET    /profiles                          model profiles (never API keys)
     GET    /settings                          model profiles and behaviour for the Settings dialog (never API keys)
     PUT    /settings                          save them; a profile without api_key keeps its saved key
@@ -61,28 +63,36 @@ JSON API (all paths under ``/api``)::
 
 Requests that change something must carry the ``X-CAD-Copilot`` header. Browsers
 only send custom headers from pages on the same origin, so other web sites
-cannot drive the copilot through the user's browser. The ``Host`` header is
-checked too (against DNS rebinding) when the server listens on a loopback
-address.
+cannot drive the copilot through the user's browser. A request whose ``Origin``
+is not this server's own is refused, and so are API requests a browser marks as
+coming from another site (``Sec-Fetch-Site``). The ``Host`` header is checked
+too (against DNS rebinding) when the server listens on a loopback address.
 
-With a session token (the desktop app always sets one, ``serve`` on request),
-every request must carry the token in a cookie. ``GET /login?token=...`` sets
-the cookie; the app opens that address through a private file, so the token
-never shows in a process list.
+With a session token (``serve`` always makes one, the desktop app too), every
+request must carry the token in a cookie. ``GET /login?token=...`` sets the
+cookie; the app opens that address through a private file, so the token never
+shows in a process list. Browsers that cannot read that file (the snap and
+Flatpak browsers of Linux distributions cannot read hidden folders) are given
+``GET /login?ticket=...`` instead: a code made from the token that works once
+and only for a few minutes (:func:`login_ticket`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import html
 import json
 import mimetypes
 import os
+import pathlib
 import re
+import secrets
 import shutil
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -169,6 +179,21 @@ _CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self'; scrip
         "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 
 
+TICKET_SECONDS = 180
+
+
+def _ticket_mac(token: str, body: str) -> str:
+    return hmac.new(token.encode(), ("cad-copilot login ticket " + body).encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def login_ticket(token: str, now: Optional[float] = None) -> str:
+    """A sign-in code for ``/login?ticket=``: it works once, for TICKET_SECONDS, and only for the
+    engine with this session token. Unlike the token it can go on a command line (a browser's), where
+    other users of the computer may see it: by then it has been used, or soon expires."""
+    body = "%d.%s" % (int((time.time() if now is None else now) + TICKET_SECONDS), secrets.token_urlsafe(12))
+    return body + "." + _ticket_mac(token, body)
+
+
 class HttpError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
@@ -180,7 +205,8 @@ class WebApp:
 
     def __init__(self, service: Any, allowed_hosts: Optional[Iterable[str]] = None,
                  max_upload: int = DEFAULT_MAX_UPLOAD, keepalive: float = 15.0, token: Optional[str] = None,
-                 on_quit: Optional[Callable[[], None]] = None) -> None:
+                 on_quit: Optional[Callable[[], None]] = None,
+                 control: Optional[Dict[str, str]] = None) -> None:
         self.service = service
         self.allowed_hosts = None if allowed_hosts is None else {h.lower() for h in allowed_hosts}
         self.max_upload = max_upload
@@ -188,12 +214,16 @@ class WebApp:
         self.token = token or None
         self.cookie_name = "cad_copilot"  # make_server adds the port: cookies are shared between ports
         self.on_quit = on_quit
+        # the desktop app's own address ({url, key}): the page may connect to it, beside its own origin
+        self.control = control
+        self.csp = _CSP if not control else _CSP.replace("connect-src 'self'", "connect-src 'self' " + control["url"])
         # open pages (desktop app): each holds a /api/presence stream and says /api/bye when it closes
         self.presence_interval = 2.0
         self._pages = 0
         self._bye_at: Optional[float] = None
         self._last_closed = 0.0
         self._pages_lock = threading.Lock()
+        self._used_tickets: Dict[str, int] = {}  # login tickets already used -> when they expire
 
     def page_opened(self) -> None:
         with self._pages_lock:
@@ -227,6 +257,29 @@ class WebApp:
                 return True
         return False
 
+    def redeem_ticket(self, ticket: str, now: Optional[float] = None) -> bool:
+        """True, once, for a fresh :func:`login_ticket` made with this app's token."""
+        if self.token is None:
+            return False
+        parts = (ticket or "").split(".")
+        if len(parts) != 3 or not parts[0].isdigit():
+            return False
+        body = parts[0] + "." + parts[1]
+        if not hmac.compare_digest(parts[2].encode(), _ticket_mac(self.token, body).encode()):
+            return False
+        now = time.time() if now is None else now
+        expires = int(parts[0])
+        if not now <= expires <= now + TICKET_SECONDS + 1:
+            return False
+        with self._pages_lock:
+            used = self._used_tickets
+            for old in [k for k, v in used.items() if v < now]:
+                del used[old]
+            if parts[1] in used:
+                return False
+            used[parts[1]] = expires
+        return True
+
     def host_allowed(self, host_header: Optional[str]) -> bool:
         if self.allowed_hosts is None:
             return True
@@ -236,6 +289,22 @@ class WebApp:
         elif host.count(":") == 1:
             host = host.split(":", 1)[0]
         return host in self.allowed_hosts
+
+    @staticmethod
+    def origin_allowed(origin: Optional[str], host_header: Optional[str]) -> bool:
+        """True without an ``Origin`` header, or when it is this server's own address (the ``Host``
+        the browser sent). Requests from other pages, and from opaque origins ("null"), are refused."""
+        if origin is None:
+            return True
+        parts = urllib.parse.urlsplit(origin.strip().lower())
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            return False
+        default = ":443" if parts.scheme == "https" else ":80"
+
+        def bare(netloc: str) -> str:
+            return netloc[:-len(default)] if netloc.endswith(default) else netloc
+
+        return bare(parts.netloc) == bare((host_header or "").strip().lower())
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -264,6 +333,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self.app.host_allowed(self.headers.get("Host")):
                 raise HttpError(403, "this host name is not allowed; open the app via localhost")
+            if not self.app.origin_allowed(self.headers.get("Origin"), self.headers.get("Host")):
+                raise HttpError(403, "requests from other web pages are not allowed")
+            site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+            if url.path.startswith("/api/") and site not in ("", "same-origin", "none"):
+                raise HttpError(403, "requests from other web pages are not allowed")
             if method != "GET" and self.headers.get(CSRF_HEADER) is None:
                 raise HttpError(403, "missing %s header" % CSRF_HEADER)
             if url.path != "/login" and not self.app.signed_in(self.headers.get("Cookie")):
@@ -364,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
             # files are data: never let one run scripts, even an SVG opened directly
             extra["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
         else:
-            extra.setdefault("Content-Security-Policy", _CSP)
+            extra.setdefault("Content-Security-Policy", self.app.csp)
         ctype = ctype or mimetypes.guess_type(path)[0] or "application/octet-stream"
         self._headers(200, ctype, size, extra)
         with open(path, "rb") as fh:
@@ -398,8 +472,15 @@ class Handler(BaseHTTPRequestHandler):
         if app.token is None:
             self._headers(303, _CONTENT_TYPES[".html"], 0, {"Location": "/", "Cache-Control": "no-store"})
             return
-        given = self.query.get("token") or ""
-        if not hmac.compare_digest(given.encode(), app.token.encode()):
+        if "ticket" in self.query:
+            valid = app.redeem_ticket(self.query["ticket"])
+        else:
+            valid = hmac.compare_digest((self.query.get("token") or "").encode(), app.token.encode())
+        if not valid and app.signed_in(self.headers.get("Cookie")):
+            # e.g. the sign-in page reloaded after its ticket was used: this browser is signed in already
+            self._headers(303, _CONTENT_TYPES[".html"], 0, {"Location": "/", "Cache-Control": "no-store"})
+            return
+        if not valid:
             return self._page(403, "This link has expired", "It belongs to an earlier CAD Copilot session. "
                               "Start CAD Copilot again to open the app.")
         # SameSite=Strict: the cookie is not sent on the navigation that brought the browser here (from a
@@ -465,6 +546,8 @@ class Handler(BaseHTTPRequestHandler):
     def h_info(self) -> None:
         info = self.svc.info()
         info["max_upload_bytes"] = self.app.max_upload
+        if self.app.control:
+            info["control"] = self.app.control
         self._json(info)
 
     def h_profiles(self) -> None:
@@ -694,15 +777,17 @@ def is_loopback(host: str) -> bool:
 
 def make_server(service: Any, host: str = "127.0.0.1", port: int = 8765, allow_hosts: Iterable[str] = (),
                 max_upload: int = DEFAULT_MAX_UPLOAD, token: Optional[str] = None,
-                on_quit: Optional[Callable[[], None]] = None) -> ThreadingHTTPServer:
+                on_quit: Optional[Callable[[], None]] = None,
+                control: Optional[Dict[str, str]] = None) -> ThreadingHTTPServer:
     """An HTTP server for ``service``. Host checking is on when listening on a loopback address.
-    With ``token``, requests need the session cookie (see ``/login``); ``on_quit`` enables ``POST /api/quit``."""
+    With ``token``, requests need the session cookie (see ``/login``); ``on_quit`` enables ``POST /api/quit``.
+    ``control`` (``{url, key}``) is the desktop app's own address, for the page (see ``/info``)."""
     allowed: Optional[set] = None
     if is_loopback(host):
         allowed = set(LOOPBACK_NAMES) | {host.lower()} | {h.lower() for h in allow_hosts}
     elif allow_hosts:
         allowed = {h.lower() for h in allow_hosts}
-    app = WebApp(service, allowed, max_upload, token=token, on_quit=on_quit)
+    app = WebApp(service, allowed, max_upload, token=token, on_quit=on_quit, control=control)
     handler = type("CopilotHandler", (Handler,), {"app": app})
     ThreadingHTTPServer.allow_reuse_address = True
     httpd = ThreadingHTTPServer((host, port), handler)
@@ -755,8 +840,9 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
     """Run the web app. FreeCAD must be importable; it runs on the calling (main) thread.
 
     ``managed`` is how the desktop app (``cad-copilot app``) runs it as its engine: the server stops
-    when its standard input closes or the page asks it to quit. ``token`` (default:
-    ``$CAD_COPILOT_TOKEN``) makes every request need the session cookie.
+    when its standard input closes or the page asks it to quit. Every request needs the session
+    cookie for ``token`` (default: ``$CAD_COPILOT_TOKEN``, else a new random one for this start),
+    which ``/login?token=...`` (the address printed and opened) sets.
     """
     from ..config import config_path, import_addon_settings, save_settings
     from ..config import data_dir as default_data_dir
@@ -764,7 +850,9 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
     from .service import FreeCADBackend, FreeCADWorker, ProjectService
     from .store import ProjectStore
 
-    token = token or os.environ.get("CAD_COPILOT_TOKEN") or None
+    # Never without a token: other users of the computer (or web pages, via DNS rebinding) could
+    # otherwise reach the port and use the copilot, its settings and its Python.
+    token = token or os.environ.get("CAD_COPILOT_TOKEN") or secrets.token_urlsafe(32)
     config_file = settings_path or config_path()
     from ..llm import consent
 
@@ -783,7 +871,11 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
                              desktop=managed)
     # answer the page before stopping
     on_quit = (lambda: threading.Timer(0.3, stop.set).start()) if managed else None
-    httpd = make_server(service, host, port, allow_hosts, max_upload_mb * 1024 * 1024, token=token, on_quit=on_quit)
+    control = None
+    if managed and os.environ.get("CAD_COPILOT_CONTROL", "").startswith("http://127.0.0.1:"):
+        control = {"url": os.environ["CAD_COPILOT_CONTROL"], "key": os.environ.get("CAD_COPILOT_CONTROL_KEY", "")}
+    httpd = make_server(service, host, port, allow_hosts, max_upload_mb * 1024 * 1024, token=token, on_quit=on_quit,
+                        control=control)
     shown = "localhost" if is_loopback(host) else host
     url = "http://%s:%d/" % (shown if ":" not in shown else "[%s]" % shown, httpd.server_address[1])
     print("CAD Copilot %s (FreeCAD %s)" % (__version__, service.freecad_version() or "?"))
@@ -792,23 +884,32 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
 
     print("API keys: %s" % keystore.status()["label"])
     print("Projects: %s" % store.root)
-    if token and not managed:
-        url += "login?token=" + urllib.parse.quote(token, safe="")
     if not managed:
+        url += "login?token=" + urllib.parse.quote(token, safe="")
         print("Open %s  (Ctrl+C to stop)" % url)
-    if not is_loopback(host) and not token:
-        print("WARNING: listening on %s without authentication. Anyone who can reach this address can use the "
-              "copilot, your API keys and the projects. Put it behind an authenticating proxy." % host, file=sys.stderr)
+    if not is_loopback(host):
+        print("WARNING: listening on %s over plain HTTP: the session token and everything else can be read on "
+              "the network. Put it behind an HTTPS reverse proxy." % host, file=sys.stderr)
     sys.stdout.flush()
     thread = threading.Thread(target=httpd.serve_forever, name="cad-copilot-http", daemon=True)
     thread.start()
     if managed:
         _stop_when_stdin_closes(stop)
         _stop_when_pages_closed(httpd.app, stop)  # type: ignore[attr-defined]
+    page_dir = None
     if open_browser:
         import webbrowser
 
-        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+        from ..desktop.launcher import open_page
+
+        # the browser is started with a private file that leads to the address, so the token never
+        # shows on a command line other users of the computer can read
+        page_dir = tempfile.mkdtemp(prefix="cad-copilot-")
+        page = os.path.join(page_dir, "open.html")
+        with open(page, "w", encoding="utf-8") as fh:
+            fh.write(open_page(url))
+        page_url = pathlib.Path(page).as_uri()
+        threading.Timer(0.5, lambda: webbrowser.open(page_url)).start()
     try:
         worker.run(until=stop.is_set)  # FreeCAD jobs run here, on the main thread
     except KeyboardInterrupt:
@@ -823,5 +924,7 @@ def serve(host: str = "127.0.0.1", port: int = 8765, data_dir: Optional[str] = N
     finally:
         httpd.shutdown()
         httpd.server_close()
+        if page_dir is not None:
+            shutil.rmtree(page_dir, ignore_errors=True)
     sys.stdout.flush()
     return 0

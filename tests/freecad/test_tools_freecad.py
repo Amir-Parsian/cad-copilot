@@ -414,3 +414,85 @@ def test_hole_argument_errors(run, doc):
     assert res.is_error and "has no Face99" in res.text
     out = run("hole", object=obj, face=cyl, positions=[[30, 20, 0]], size="M3", depth=3)
     assert out["axis"] == [0, 0, 1]
+
+
+def _states(doc):
+    return {o.Name: list(o.State) for o in doc.Objects if "Touched" in o.State or "Invalid" in o.State}
+
+
+def test_sketch_on_body_face_attaches_to_tip_without_cycle(run, doc):
+    # "Body.Face6": the Body's shape is its Tip's, but the Body also contains the new sketch, so
+    # attaching to the Body itself made a dependency cycle while the tool reported success
+    body = run("create_body")["created"]["name"]
+    sk = run("create_sketch", body=body, geometry=[{"type": "rectangle", "center": [0, 0], "centered": True,
+                                                    "width": 40, "height": 40}],
+             constraints=[{"type": "DistanceX", "args": [0, 1, 0, 2, 40]}])
+    pad = run("extrude", profile=sk["created"], length=10)["created"]["name"]
+    top = run("get_topology", object=body, kind="faces", at="max_z")["elements"][0]["name"]
+    hole = run("create_sketch", attach_object=body, attach_face=top,
+               geometry=[{"type": "circle", "center": [0, 0], "radius": 5}])
+    assert hole["body"] == body and hole["normal"] == [0, 0, 1]
+    assert hole["attached_to"] == [{"object": pad, "elements": [top]}]
+    hsk = doc.getObject(hole["created"])
+    assert doc.getObject(body) not in hsk.OutListRecursive
+    assert hsk not in hsk.OutListRecursive
+    # editing an earlier dimension still recomputes the whole chain cleanly
+    run("edit_sketch", sketch=sk["created"], set_values=[{"constraint": sk["constraints_added"][0], "value": 50}])
+    doc.recompute()
+    assert _states(doc) == {}
+    assert doc.getObject(pad).Shape.Volume == approx(50 * 40 * 10)
+    pocket = run("pocket", profile=hole["created"], depth=4)
+    assert pocket["created"]["volume"] == approx(50 * 40 * 10 - PI * 25 * 4)
+
+
+def test_sketch_attach_refuses_dependency_cycle(run, doc):
+    body = run("create_body")["created"]["name"]
+    sk = run("create_sketch", body=body, geometry=[{"type": "rectangle", "corner": [0, 0], "width": 20, "height": 20}])
+    run("extrude", profile=sk["created"], length=10)
+    mirror = doc.addObject("Part::Mirroring", "Mirror")  # depends on the Body
+    mirror.Source = doc.getObject(body)
+    mirror.Normal = (1, 0, 0)
+    doc.recompute()
+    top = run("get_topology", object="Mirror", kind="faces", at="max_z")["elements"][0]["name"]
+    n_before = len(doc.Objects)
+    res = run.raw("create_sketch", body=body, attach_object="Mirror", attach_face=top,
+                  geometry=[{"type": "circle", "center": [0, 0], "radius": 2}])
+    assert res.is_error and "circular dependency" in res.text
+    assert len(doc.Objects) == n_before
+    # an empty Body has no Tip to attach to
+    empty = run("create_body")["created"]["name"]
+    res = run.raw("create_sketch", attach_object=empty, attach_face="Face1",
+                  geometry=[{"type": "circle", "center": [0, 0], "radius": 2}])
+    assert res.is_error and "no solid feature" in res.text
+
+
+@pytest.mark.parametrize("kind,extra,holes", [
+    ("linear", dict(direction="x", spacing=10, count=5), 5),
+    ("polar", dict(axis="z", count=4), 4),
+    ("mirror", dict(plane="YZ"), 2),
+])
+def test_partdesign_pattern_becomes_body_tip(run, doc, tmp_path, App, kind, extra, holes):
+    """The pattern must be the Body's Tip, so the Body and exports match what the tool reports."""
+    body = run("create_body", label="Plate")["created"]["name"]
+    sk = run("create_sketch", body=body, plane="XY",
+             geometry=[{"type": "rectangle", "center": [0, 0], "centered": True, "width": 80, "height": 80}])
+    run("extrude", profile=sk["created"], length=5)
+    hole = run("create_sketch", body=body, plane="XY", geometry=[{"type": "circle", "center": [-20, 20], "radius": 3}])
+    pocket = run("pocket", profile=hole["created"], through_all=True, symmetric=True)["created"]["name"]
+    pat = run("pattern", object=pocket, kind=kind, **extra)["created"]
+    expected = 6400 * 5 - holes * PI * 9 * 5
+    assert pat["volume"] == approx(expected)
+    b = doc.getObject(body)
+    assert b.Tip.Name == pat["name"]
+    assert b.Shape.Volume == approx(expected)
+    assert run("measure", a=body)["volume"] == approx(expected)
+    step = str(tmp_path / "plate.step")
+    run("export_file", path=step)
+    other = App.newDocument("PatternImport")
+    App.setActiveDocument(other.Name)
+    try:
+        run("import_file", path=step)
+        solids = [o for o in other.Objects if hasattr(o, "Shape") and o.Shape.Solids]
+        assert solids and solids[0].Shape.Volume == approx(expected)
+    finally:
+        App.closeDocument(other.Name)

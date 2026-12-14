@@ -26,6 +26,13 @@ def _never_start_freecad(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_cache_folder(tmp_path_factory, monkeypatch):
+    """The app remembers the FreeCAD it used last in the user's cache folder (launcher.engine_memory), and
+    the headless commands start that FreeCAD: tests neither read nor write the real one."""
+    monkeypatch.setenv("CAD_COPILOT_CACHE", str(tmp_path_factory.mktemp("cache")))
+
+
+@pytest.fixture(autouse=True)
 def _consent_and_keys():
     """Tests talk to fake or scripted model servers: every service counts as allowed, and keys stay in
     the settings file. tests/test_consent.py and tests/test_keystore.py set up their own."""

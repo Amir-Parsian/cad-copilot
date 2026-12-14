@@ -19,7 +19,7 @@ from cad_copilot.bench.runner import BenchOptions, FreeCADBackend, ProfileRef, r
 from cad_copilot.bench.tasks import load_suite
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-TASKS = os.path.join(ROOT, "bench", "tasks")
+TASKS = os.path.join(ROOT, "cad_copilot", "bench", "suite", "tasks")
 CGB_DATA = os.path.join(ROOT, "tests", "data", "cadgenbench")
 
 

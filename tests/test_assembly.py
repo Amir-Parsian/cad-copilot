@@ -165,7 +165,7 @@ def test_components_grounding_and_dof():
 def test_assembly_summary_groups_repeated_parts():
     asm, parts, group = fake_assembly()
     group.Group.append(joint("Joint", "Revolute", [parts[0], ["Face1", "Face1"]], [parts[1], ["Face2", "Face2"]]))
-    assert assembly_summary(asm) == ("; parts: Housing (Housing_1, grounded), Bolt x3 (Bolt_1, Bolt_2, Bolt_3); "
+    assert assembly_summary(asm) == ('; parts: "Housing" (Housing_1, grounded), "Bolt" x3 (Bolt_1, Bolt_2, Bolt_3); '
                                      "joints: Joint Revolute(Housing_1, Bolt_1)")
     group.Group.pop()
     assert assembly_summary(asm).endswith("; no joints yet")

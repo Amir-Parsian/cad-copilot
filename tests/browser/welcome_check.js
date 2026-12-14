@@ -88,6 +88,18 @@ const { chromium } = require("playwright");
   await page.waitForSelector(".demo-banner");
   out.projectsAfter = await page.$$eval("#project-list > li", (ns) => ns.length);
 
+  // a narrow 3D view has a shorter toolbar: viewer.js sets a class (no container queries, for Safari 14)
+  const pane = () => page.$eval("#viewer-pane", (n) => ({ width: n.clientWidth, narrow: n.classList.contains("narrow") }));
+  const views = () => page.$$eval(".view-buttons [data-view]",
+    (ns) => ns.filter((n) => getComputedStyle(n).display !== "none").map((n) => n.dataset.view));
+  await page.setViewportSize({ width: 2400, height: 900 });
+  await page.waitForFunction(() => !document.querySelector("#viewer-pane").classList.contains("narrow"));
+  out.wide = { pane: await pane(), views: await views() };
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.waitForFunction(() => document.querySelector("#viewer-pane").classList.contains("narrow"));
+  out.narrow = { pane: await pane(), views: await views() };
+  await page.screenshot({ path: `${shots}/narrow.png` });
+
   await browser.close();
   process.stdout.write(JSON.stringify(out));
 })().catch((e) => { console.error(e); process.exit(1); });

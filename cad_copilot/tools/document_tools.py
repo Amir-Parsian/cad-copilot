@@ -10,6 +10,7 @@ from .drawing_pages import drawing_summary
 from .fc import PREPARE_SUFFIX, FreeCADContext, center_of, global_placement, r, rv
 from .io_tools import resolve_in_root
 from .registry import ToolError, ToolRegistry, array, boolean, enum, integer, string, vec3
+from .units import quantity_text
 
 _HELPER_TYPES = {"App::Origin", "App::Line", "App::Plane", "App::Point", "App::LocalCoordinateSystem"}
 _SKIP_PROPS = {"Shape", "Proxy", "ExpressionEngine", "Label2", "Visibility", "AttacherType", "_Body", "AttacherEngine"}
@@ -30,7 +31,7 @@ def _fmt(ctx: FreeCADContext, value: Any, depth: int = 0) -> Any:
         return r(value, 6)
     tname = type(value).__name__
     if tname == "Quantity":
-        return value.UserString
+        return quantity_text(value)  # exact, in mm/deg/...: not the user's unit schema or decimals
     if tname == "Vector":
         return rv(value, 6)
     if tname == "Placement":

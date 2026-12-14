@@ -17,7 +17,6 @@ import glob
 import importlib.util
 import os
 import re
-import shutil
 import sys
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence
@@ -153,24 +152,75 @@ def _standard_places(platform: str, environ: Mapping[str, str]) -> List[str]:
     return places
 
 
+def _inside(path: str, folder: str) -> bool:
+    path, folder = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(folder))
+    try:
+        return os.path.commonpath([path, folder]) == folder
+    except ValueError:  # e.g. on different drives
+        return False
+
+
+def _runnable(engine: Engine, exclude: Sequence[str] = ()) -> bool:
+    """Only an absolute path to an existing program runs as FreeCAD (never a bare name or a relative path,
+    which the system would look up in the current folder), and nothing inside ``exclude``: the projects
+    folder can come from someone else, so a program (or FreeCAD library) in it is never run unasked."""
+    program = engine.command[0]
+    if not os.path.isabs(program) or not _is_program(program):
+        return False
+    return not any(_inside(p, folder) for p in [program] + list(engine.env.values()) for folder in exclude if folder)
+
+
+def _remembered(engine: Engine) -> bool:
+    """The engine that worked last time, as stored, has the shape :func:`from_path` gives one: a FreeCAD
+    program (with ``-c`` for the GUI program), or a Python pointed at FreeCAD's library folder."""
+    program, lib = engine.command[0], engine.env.get("FREECAD_LIB")
+    if set(engine.env) - {"FREECAD_LIB"}:
+        return False
+    if lib is not None:
+        return (engine.command == [program] and os.path.isabs(lib)
+                and any(os.path.isfile(os.path.join(lib, n)) for n in _MODULE_FILES))
+    return engine.command == _for_program(program, "").command
+
+
+def _which(name: str, path: Optional[str], environ: Mapping[str, str], exclude: Sequence[str]) -> Optional[str]:
+    """``shutil.which`` over the absolute folders on PATH only, and none inside ``exclude``: an empty or
+    relative entry (and, on Windows, the current folder that ``shutil.which`` searches first) would find a
+    program in whatever folder the app happens to be started from."""
+    names = [name]
+    if os.name == "nt":
+        exts = [e for e in (environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if e]
+        if not any(name.lower().endswith(e.lower()) for e in exts):
+            names = [name + e for e in exts]
+    for folder in (path or "").split(os.pathsep):
+        if not folder or not os.path.isabs(folder) or any(_inside(folder, f) for f in exclude if f):
+            continue
+        for n in names:
+            program = os.path.join(folder, n)
+            if _is_program(program):
+                return program
+    return None
+
+
 def candidates(explicit: Optional[str] = None, remembered: Optional[Engine] = None,
-               environ: Optional[Mapping[str, str]] = None, platform: Optional[str] = None) -> List[Engine]:
+               environ: Optional[Mapping[str, str]] = None, platform: Optional[str] = None,
+               exclude: Sequence[str] = ()) -> List[Engine]:
     """Every FreeCAD found, in the order to try. ``explicit`` (the --freecad option) or
-    ``$CAD_COPILOT_FREECAD`` narrow the search to that path alone."""
+    ``$CAD_COPILOT_FREECAD`` narrow the search to that path alone. Nothing found inside a folder
+    in ``exclude`` (the projects folder) is used, and only absolute paths to existing programs are."""
     environ = os.environ if environ is None else environ
     platform = sys.platform if platform is None else platform
     if explicit:
-        return from_path(explicit, "--freecad")
+        return [e for e in from_path(explicit, "--freecad") if _runnable(e)]
     if environ.get(ENV_VAR):
-        return from_path(environ[ENV_VAR], "$" + ENV_VAR)
+        return [e for e in from_path(environ[ENV_VAR], "$" + ENV_VAR) if _runnable(e)]
 
     found: List[Engine] = []
-    if remembered is not None and (os.path.sep not in remembered.command[0] or _is_program(remembered.command[0])):
+    if remembered is not None and _remembered(remembered):
         found.append(remembered)
     path = environ.get("PATH")
     for names, how in ((CMD_NAMES, "on PATH"), (GUI_NAMES, "on PATH")):
         for name in names:
-            program = shutil.which(name, path=path)
+            program = _which(name, path, environ, exclude)
             if program:
                 found.append(_for_program(program, how))
     # this Python can import FreeCAD (a conda environment, a distribution's python3 package)
@@ -181,7 +231,7 @@ def candidates(explicit: Optional[str] = None, remembered: Optional[Engine] = No
         found.append(Engine([sys.executable], sys.executable, "this Python can import FreeCAD"))
     for place in _standard_places(platform, environ):
         found += from_path(place, "standard location")
-    return _unique(found)
+    return _unique([e for e in found if _runnable(e, exclude)])
 
 
 def _importable() -> bool:

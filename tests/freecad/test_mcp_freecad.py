@@ -10,6 +10,8 @@ import threading
 
 import pytest
 
+from cad_copilot.cli import join_command_line
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -146,7 +148,7 @@ def test_headless_mcp_session(tmp_path):
 @pytest.mark.skipif(shutil.which("freecadcmd") is None, reason="freecadcmd is not on PATH")
 def test_freecadcmd_keeps_stdout_clean(tmp_path):
     env = freecad_env(tmp_path)
-    env["CAD_COPILOT_ARGS"] = "mcp --allow-python --root %s" % tmp_path
+    env["CAD_COPILOT_ARGS"] = join_command_line(["mcp", "--allow-python", "--root", str(tmp_path)])
     code = "import sys; sys.path.insert(0, %r); import cad_copilot.cli as c; c.main()" % ROOT
     client = Client([shutil.which("freecadcmd"), "-c", code], env, str(tmp_path))
     try:

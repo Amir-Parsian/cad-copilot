@@ -296,3 +296,101 @@ def test_reactive_compaction_mid_tool_loop_drops_stale_thinking(scripted_http, l
     assert mid_loop >= 1
     errors = [r for r in http.requests if r["tokens"] > 24000]
     assert errors and agent.context_window() == 24000 and not agent.checkpoint.empty
+
+
+# -- refusals, empty replies and interrupted streams ---------------------------------------------
+
+
+def reply_events(text, stop="end_turn"):
+    events = [{"type": "message_start", "message": {"model": "m", "usage": {"input_tokens": 5}}},
+              {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}]
+    if text:
+        events.append({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}})
+    events += [{"type": "content_block_stop", "index": 0},
+               {"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 3}},
+               {"type": "message_stop"}]
+    return sse(*events)
+
+
+def plain_agent(p):
+    from cad_copilot.agent import Agent, AgentSettings
+    from cad_copilot.tools import ToolContext, ToolRegistry
+
+    return Agent(p, ToolRegistry(), ToolContext(), "sys", AgentSettings(provider_retries=0))
+
+
+def check_alternation(messages):
+    assert [m["role"] for m in messages] == ["user", "assistant"] * (len(messages) // 2) + ["user"]
+    for m in messages:
+        assert m["content"], m
+        for b in m["content"]:
+            assert b["type"] != "text" or b["text"].strip(), m
+
+
+@pytest.mark.parametrize("text, stop", [("", "refusal"), ("", "end_turn"), ("   ", "end_turn")])
+def test_blank_reply_is_not_stored_and_the_next_request_is_valid(scripted_http, text, stop):
+    replies = [reply_events(text, stop), reply_events("Sure.")]
+    http = scripted_http(lambda body, tokens: replies.pop(0))
+    agent = plain_agent(provider(http))
+    events = []
+    res = agent.run("first", on_event=events.append)
+    assert res.status == ("refusal" if stop == "refusal" else "error")
+    assert any(e.kind == "error" and ("declined" in e.data["message"] or "empty" in e.data["message"]) for e in events)
+    stored = agent.messages[1]
+    assert stored.role == "assistant" and stored.text.strip() and stored.raw is None
+    assert agent.run("second").status == "done"
+    check_alternation(http.requests[1]["body"]["messages"])
+
+
+def test_blank_raw_turn_from_an_old_log_is_replaced_when_sent(fake_http):
+    p = provider(fake_http())
+    blank = Message("assistant", [TextBlock("")], raw={"provider": "anthropic", "content": [{"type": "text", "text": ""}]})
+    out = p.convert_messages([Message.user("a"), blank, Message.user("b")])
+    assert out[1]["content"] == [{"type": "text", "text": "(no output)"}]
+    # empty text blocks are dropped from a raw turn that has other content
+    call = Message("assistant", [ToolCall("t1", "make_box", {})], raw={"provider": "anthropic", "content": [
+        {"type": "text", "text": ""}, {"type": "tool_use", "id": "t1", "name": "make_box", "input": {}}]})
+    out = p.convert_messages([Message.user("a"), call])
+    assert [b["type"] for b in out[1]["content"]] == ["tool_use"]
+
+
+def test_truncated_stream_is_an_incomplete_reply(fake_http):
+    from cad_copilot.llm.base import IncompleteReplyError
+
+    events = reply_events("Half a sent")[:3]  # no message_delta / message_stop
+    with pytest.raises(IncompleteReplyError) as exc:
+        provider(fake_http(events=events)).generate(ChatRequest("", [Message.user("x")]))
+    assert exc.value.retryable and "incomplete" in str(exc.value)
+
+
+def test_connection_lost_mid_stream_is_an_incomplete_reply(fake_http):
+    from cad_copilot.llm.base import IncompleteReplyError
+
+    class DroppingHttp(fake_http):
+        def stream_sse(self, url, headers, body, cancel=None):
+            for ev in reply_events("Half")[:3]:
+                yield ev
+            raise ConnectionResetError("reset by peer")
+
+    with pytest.raises(IncompleteReplyError, match="reset by peer"):
+        provider(DroppingHttp()).generate(ChatRequest("", [Message.user("x")]))
+
+
+def test_agent_reports_an_incomplete_reply_and_keeps_history_valid(scripted_http):
+    replies = [reply_events("Half a sent")[:3], reply_events("Whole.")]
+    http = scripted_http(lambda body, tokens: replies.pop(0))
+    agent = plain_agent(provider(http))
+    events = []
+    res = agent.run("first", on_event=events.append)
+    assert res.status == "error" and "incomplete" in res.error
+    assert [m.role for m in agent.messages] == ["user"]  # the partial reply is not stored as finished
+    assert agent.run("second").status == "done"
+    check_alternation(http.requests[1]["body"]["messages"])
+
+
+def test_max_tokens_is_reported_as_truncated(scripted_http):
+    http = scripted_http(lambda body, tokens: reply_events("The answer is", stop="max_tokens"))
+    events = []
+    res = plain_agent(provider(http)).run("x", on_event=events.append)
+    assert res.status == "truncated" and "cut off" in res.error
+    assert any(e.kind == "error" and "cut off" in e.data["message"] for e in events)

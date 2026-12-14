@@ -21,11 +21,16 @@
   const state = {
     info: { formats: [], upload_extensions: [], max_upload_bytes: 0, desktop: false },
     engine: { lost: false, quitting: false, timer: 0 },
+    // Stop: the turn's agent loop has ended (turn_end), and the timer that ends a stuck engine
+    stopping: { ended: false, timer: 0, restarting: false },
     profiles: { default: "", profiles: [] },
     projects: [],
     project: null,
     busy: false,
     es: null,
+    // what the chat shows: the project it shows (or is switching to) and a count bumped on every switch
+    // or reload, so that the answers to requests made for an earlier one are not shown in this one
+    chat: { pid: null, gen: 0 },
     entries: [],
     dirty: new Set(),
     uploads: [],
@@ -37,6 +42,7 @@
     // the Properties panel: what was picked last (``key``), its properties, and which sections are folded
     props: { key: "", seq: 0, data: null, error: "", loading: false, collapsed: false, closed: new Set() },
     features: [],  // what the copilot can do, for the search (/api/features)
+    notices: new Set(),
   };
 
   const els = {
@@ -266,6 +272,16 @@
     return entry;
   }
 
+  // What the server had to do to open the model (e.g. it was damaged and restored from a backup),
+  // shown once in the open project's chat. ``state.notices``: the ones shown there.
+  function showNotices(notices) {
+    for (const text of notices || []) {
+      if (state.notices.has(text)) continue;
+      state.notices.add(text);
+      addEntry({ kind: "notice", error: true, text });
+    }
+  }
+
   function removeEntry(entry) {
     state.entries = state.entries.filter((e) => e !== entry);
     entry.el.remove();
@@ -456,14 +472,18 @@
     if (state.es) { state.es.close(); state.es = null; }
   }
 
+  /** Stream a turn of project ``pid`` into the chat (only while the chat shows that project). */
   function listen(pid, turnId) {
     closeStream();
+    if (!state.project || state.project.id !== pid) return;
+    clearTimeout(state.stopping.timer);
+    state.stopping.ended = state.stopping.restarting = false;
     setBusy(true);
     setStatus("Thinking…");
     const es = new EventSource(`${projectUrl(pid, "/events")}?turn=${encodeURIComponent(turnId)}&since=0`);
     state.es = es;
     es.onmessage = (msg) => {
-      if (state.es !== es) return;
+      if (state.es !== es || !state.project || state.project.id !== pid) return;
       let ev;
       try { ev = JSON.parse(msg.data); } catch (_) { return; }
       handleEvent(ev);
@@ -473,7 +493,7 @@
       // turn no longer exists, e.g. after a server restart.
       if (state.es === es && es.readyState === EventSource.CLOSED) {
         state.es = null;
-        openProject(pid);
+        if (state.project && state.project.id === pid) openProject(pid);
       }
     };
   }
@@ -560,6 +580,7 @@
         addEntry({ kind: "notice", error: true, text: ev.message });
         break;
       case "turn_end":
+        state.stopping.ended = true;
         closeAssistant();
         if (ev.status === "cancelled") addEntry({ kind: "notice", text: "Stopped." });
         break;
@@ -587,14 +608,23 @@
     return text;
   }
 
+  /** Follow turn ``turnId``, just started in project ``pid`` by a request made while the chat was ``gen``. */
+  function follow(pid, turnId, gen) {
+    if (gen === state.chat.gen) listen(pid, turnId);
+    else if (state.chat.pid === pid) openProject(pid);  // reloaded meanwhile: open it again, with the turn
+    // Otherwise another project was opened meanwhile. The turn runs on in the server and is saved with its
+    // own project, which shows it (streaming, or its finished reply) when it is opened again.
+  }
+
   async function send(e) {
     if (e) e.preventDefault();
     const text = els.input.value.trim();
     const attach = window.CopilotAttachments;  // images and PDFs for this message (attachments.js)
-    if ((!text && !(attach && attach.count())) || state.busy || !state.project) return;
+    if ((!text && !(attach && attach.count())) || state.busy || !state.project || state.chat.pid !== state.project.id) return;
     // no model yet: say how to connect one (the message stays in the box)
     if (window.CopilotWelcome && window.CopilotWelcome.needsModel()) { window.CopilotWelcome.showConnect(); return; }
     const pid = state.project.id;
+    const gen = state.chat.gen;
     const body = { message: text };
     if (state.overBudget) { body.over_budget = true; state.overBudget = false; }  // cost.js: "Continue anyway"
     if (state.viewer) {
@@ -610,10 +640,11 @@
         body.attachments = await attach.ready();
       }
       const { turn } = await api("POST", projectUrl(pid, "/chat"), body);
-      els.input.value = "";
-      if (attach) attach.clear();
-      listen(pid, turn);
+      if (gen === state.chat.gen || els.input.value.trim() === text) els.input.value = "";
+      if (attach && (gen === state.chat.gen || state.chat.pid === pid)) attach.clear();
+      follow(pid, turn, gen);
     } catch (err) {
+      if (gen !== state.chat.gen) { toast(err.message, "error"); loadProjects(); return; }
       setBusy(false);
       if (attach) setStatus("");
       if (window.CopilotWelcome && window.CopilotWelcome.refused(err.message)) return;
@@ -621,17 +652,51 @@
     }
   }
 
+  // FreeCAD can hang in an operation and then answer nothing, not even Stop: after this long the
+  // desktop app ends the engine and starts a fresh one (the projects as last saved)
+  const STOP_GRACE_MS = 5000;
+
   async function stop() {
     if (!state.project) return;
+    const pid = state.project.id;
     setStatus("Stopping…");
-    try { await api("POST", projectUrl(state.project.id, "/stop")); } catch (err) { toast(err.message, "error"); }
+    if (state.info.control) {
+      clearTimeout(state.stopping.timer);
+      state.stopping.timer = setTimeout(() => {
+        if (state.busy && !state.stopping.ended && state.project && state.project.id === pid) restartEngine();
+      }, STOP_GRACE_MS);
+    }
+    try {
+      await api("POST", projectUrl(pid, "/stop"));
+    } catch (err) {
+      if (!state.engine.lost && !state.stopping.restarting) toast(err.message, "error");
+    }
+  }
+
+  /** The desktop app itself, for when the engine does not answer (see EngineControl in desktop/engine.py). */
+  async function control(action) {
+    const c = state.info.control;
+    const res = await fetch(`${c.url}/${action}`, { method: "POST", body: c.key, cache: "no-store" });
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  }
+
+  async function restartEngine() {
+    setStatus("The CAD engine does not respond; restarting it…");
+    state.stopping.restarting = true;
+    try {
+      await control("restart");  // the page then hears that the engine is gone, and back
+    } catch (err) {
+      toast(`Could not restart the CAD engine: ${err.message}`, "error");
+    }
   }
 
   async function undoTurn() {
     if (!state.project || state.busy) return;
     if (window.CopilotHistory) { window.CopilotHistory.undo(); return; }  // one version back (history.js)
+    const gen = state.chat.gen;
     try {
       const { undone } = await api("POST", projectUrl(state.project.id, "/undo"));
+      if (gen !== state.chat.gen) return;
       addEntry({ kind: "notice", text: undone ? `Undid ${undone} change(s).` : "Nothing to undo." });
       if (undone) refreshModel("undo");
     } catch (err) {
@@ -933,6 +998,7 @@
   }
 
   function showEmpty() {
+    state.chat = { pid: null, gen: state.chat.gen + 1 };
     closeStream();
     resetViewer();
     state.project = null;
@@ -948,17 +1014,24 @@
   }
 
   async function openProject(pid) {
+    // The stream of the project shown so far stops here; its turn runs on in the server (switching
+    // projects is not "Stop"), and the project shows it again when it is opened again.
+    const gen = state.chat.gen + 1;
+    state.chat = { pid, gen };
     closeStream();
     let p;
     try {
       p = await api("GET", projectUrl(pid));
     } catch (err) {
+      if (gen !== state.chat.gen) return;
       toast(err.message, "error");
       if (location.hash) history.replaceState(null, "", location.pathname);
       if (state.projects.length && state.projects[0].id !== pid) openProject(state.projects[0].id);
       else showEmpty();
       return;
     }
+    if (gen !== state.chat.gen) return;  // another project (or this one again) was opened meanwhile
+    closeStream();
     const switched = !state.project || state.project.id !== pid;
     state.project = p;
     if (window.CopilotHistory) window.CopilotHistory.project(p);
@@ -979,6 +1052,8 @@
       addEntry(e.kind === "error" ? { kind: "notice", error: true, text: e.text } : { ...e });
     }
     if (!p.transcript.length) showHints();
+    state.notices = new Set();
+    showNotices(p.notices);
     els.transcript.scrollTop = els.transcript.scrollHeight;
     setStatus("");
     setBusy(false);
@@ -1038,6 +1113,7 @@
     closeMenus();
     const p = state.project;
     if (!p) return;
+    const gen = state.chat.gen;
     if (action === "edit") {
       openDialog("edit");
     } else if (action === "compact") {
@@ -1045,10 +1121,10 @@
       setBusy(true);
       try {
         const { turn } = await api("POST", projectUrl(p.id, "/compact"));
-        listen(p.id, turn);
-        setStatus("Compacting the conversation…");
+        follow(p.id, turn, gen);
+        if (gen === state.chat.gen) setStatus("Compacting the conversation…");
       } catch (err) {
-        setBusy(false);
+        if (gen === state.chat.gen) setBusy(false);
         toast(err.message, "error");
       }
     } else if (action === "usage") {
@@ -1058,6 +1134,7 @@
         "The model and its files stay as they are.")) return;
       try {
         await api("POST", projectUrl(p.id, "/reset"));
+        if (gen !== state.chat.gen) return;
         if (window.CopilotCost) window.CopilotCost.reset();
         clearTranscript();
         showHints();
@@ -1415,6 +1492,7 @@
       if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
       if (!state.project || state.project.id !== pid) return;
       Object.assign(t, { pid, etag: res.headers.get("ETag"), data, error: "" });
+      showNotices(data.notices);
       pruneSelection();
       renderTree();
       renderRibbon();  // objects picked in the tree: their types
@@ -2044,10 +2122,14 @@
   async function quitApp() {
     if (state.busy && !confirm("The copilot is still working. Quit anyway? The model is saved as it is now.")) return;
     state.engine.quitting = true;
+    showOverlay("CAD Copilot is quitting…", "Saving and stopping the CAD engine.");
     try {
-      await api("POST", "/api/quit");
+      // the app answers once the engine is gone, also when it hangs; on its own, the engine only says it will stop
+      if (state.info.control) await control("quit");
+      else await api("POST", "/api/quit");
     } catch (err) {
       state.engine.quitting = false;
+      els.overlay.hidden = true;
       toast(`Could not quit: ${err.message}`, "error");
       return;
     }
@@ -2194,7 +2276,7 @@
 
     window.addEventListener("hashchange", () => {
       const m = location.hash.match(/^#\/p\/([0-9a-f]{12})$/);
-      if (m && (!state.project || state.project.id !== m[1])) openProject(m[1]);
+      if (m && state.chat.pid !== m[1]) openProject(m[1]);  // (the project shown, or being opened)
     });
   }
 
@@ -2221,10 +2303,12 @@
     wireEdit();
     wireSearch();
     createViewer();
+    window.CopilotReady = true;  // compat.js shows an error page if this never happens
     try {
       const [info, profiles] = await Promise.all([api("GET", "/api/info"), api("GET", "/api/profiles")]);
       state.info = info;
       state.profiles = profiles;
+      if (profiles.settings_warning) toast(profiles.settings_warning, "error", 30000);
       $("#server-info").textContent = `CAD Copilot ${info.version}${info.freecad ? ` · engine: FreeCAD ${info.freecad}` : ""}`;
       els.fileInput.accept = info.upload_extensions.join(",");
       els.quit.hidden = !info.desktop;
