@@ -396,6 +396,47 @@ def settle(ctx: FreeCADContext, views: Iterable[Any], timeout: float = 120.0) ->
         time.sleep(0.01)
 
 
+def has_hidden_edges(view: Any) -> bool:
+    try:
+        return bool(view.getHiddenEdges())
+    except AttributeError:  # a TechDraw without getHiddenEdges: the hidden edges follow the visible ones
+        pass
+    except Exception:
+        return False
+    try:
+        view.getEdgeByIndex(len(view.getVisibleEdges()))
+        return True
+    except Exception:
+        return False
+
+
+def project_with_hidden_lines(ctx: FreeCADContext, views: Iterable[Any], wanted: bool, timeout: float) -> List[Any]:
+    """Project again those of ``views`` whose edges do not match their hidden-line setting; returns them.
+
+    A projection group projects a view as soon as it is added, and where Qt runs (the GUI) it does so
+    in a thread. That projection reads ``HardHidden`` when it is nearly done, which on a busy computer
+    can be before the caller has set it, and a recompute is skipped while a projection runs: the view
+    would then keep edges without hidden lines (or with them, against the setting). ``settle`` cannot
+    see this, because the visible edges are the same. Call this after ``settle``.
+
+    A view that has no hidden edges at all (a flat shape, a sphere) is projected a second time for
+    nothing; the wait for it ends after ``timeout`` seconds.
+    """
+    stale = [v for v in views if has_hidden_edges(v) != wanted]
+    if not stale:
+        return []
+    for v in stale:
+        v.touch()
+    ctx.active_doc().recompute()
+    QtCore = qtcore()
+    end = time.time() + timeout
+    while True:
+        pump_events(QtCore)
+        if all(has_hidden_edges(v) == wanted for v in stale) or time.time() >= end:
+            return stale
+        time.sleep(0.01)
+
+
 def set_enum(obj: Any, prop: str, wanted: str) -> bool:
     """Set an enumeration by case-insensitive match (values are spelled differently across versions)."""
     try:

@@ -36,8 +36,8 @@ from .drawing_budget import DEFAULT_TIME_BUDGET, DrawingBudget, iso_estimate
 from .drawing_dxf import to_dxf
 from .drawing_geometry import (
     ISO_AXES, ORTHO, VIEW_ROLES, Projector, ViewGeom, add_string_property, as_vec, axis_name,
-    dimension_geometry, dot, dxf_entity_counts, edge_info, fmt_vec, kept_piece, normalized, projected_bounds,
-    scaled, set_enum, set_if_present, settle, source_shape, techdraw, unit2, view_axes, view_scale,
+    dimension_geometry, dot, dxf_entity_counts, edge_info, fmt_vec, kept_piece, normalized, project_with_hidden_lines,
+    projected_bounds, scaled, set_enum, set_if_present, settle, source_shape, techdraw, unit2, view_axes, view_scale,
 )
 from .drawing_pages import (
     ROLE_PROP, SECTION_MARGIN, add_dimension, arrange, default_projection, describe_dimension, describe_view,
@@ -309,6 +309,9 @@ def register(reg: ToolRegistry) -> None:
             doc.recompute()
             settle(ctx, created.values())
             ortho_time = budget.elapsed() - started
+            # the projection group's views may have been projected before HardHidden was set above
+            project_with_hidden_lines(ctx, [v for r, v in created.items() if r in ORTHO], bool(a["hidden_lines"]),
+                                      timeout=min(2.0 * ortho_time + 0.5, max(0.5, budget.remaining())))
         if reserve:
             estimate = iso_estimate(ortho_time, len(shape.Edges))
             if not created or budget.allows(estimate):

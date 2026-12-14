@@ -67,3 +67,26 @@ def test_time_budget_leaves_out_the_iso_view_and_hole_dimensions(run, doc, App):
     again = run("add_dimensions", time_budget=0)  # no limit
     assert again["hole_groups"][0]["status"] == "dimensioned" and "skipped" not in again
     assert sum(d["role"].startswith("holepos:") for d in again["added"]) == 12
+
+
+def test_hidden_lines_survive_a_projection_that_started_before_they_were_switched_on(run, doc, App, monkeypatch):
+    """A projection group projects a view as soon as it is added, in a thread where Qt runs (the GUI, and
+    these tests). On a busy computer that projection can finish before the tool has switched hidden lines
+    on; the views must get them all the same."""
+    from cad_copilot.tools import drawing_tools
+
+    holed_plate(doc, App, 3)
+    real = drawing_tools.set_if_present
+
+    def held_up(obj, prop, value):
+        if prop == "HardHidden":
+            time.sleep(0.3)  # the projection that is already running finishes meanwhile
+        return real(obj, prop, value)
+
+    monkeypatch.setattr(drawing_tools, "set_if_present", held_up)
+    page = run("create_drawing", views=["front", "top", "right"])
+    assert {v["role"]: v["hidden_edges"] > 0 for v in page["views"]} == {"front": True, "top": True, "right": True}
+    # and none when they are not wanted
+    page = run("create_drawing", views=["front", "top", "right"], hidden_lines=False)
+    assert [v["hidden_edges"] for v in page["views"]] == [0, 0, 0]
+
