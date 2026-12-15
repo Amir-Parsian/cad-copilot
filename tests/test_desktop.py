@@ -797,9 +797,15 @@ def test_app_survives_an_engine_crash(app, capsys):
     assert "stopped unexpectedly (exit code 7); starting it again" in capsys.readouterr().out
 
 
-def test_app_gives_up_on_an_engine_that_keeps_crashing(app, capsys, monkeypatch):
+@pytest.mark.parametrize("mode", ["none", "browser"])
+def test_app_gives_up_on_an_engine_that_keeps_crashing(app, capsys, monkeypatch, mode):
+    """It says why on stderr. Started without a console it also opens the reason as a page, but not
+    when it runs without a window: there a page would open on a computer nobody is looking at."""
     monkeypatch.setattr(launcher, "MAX_RESTARTS", 1)
-    inst = app.start("--window", "none")
+    monkeypatch.setattr(launcher, "_has_console", lambda: False)  # as from a desktop shortcut, or a service
+    opened = []
+    monkeypatch.setattr(launcher.webbrowser, "open", lambda url: opened.append(url) or True)
+    inst = app.start("--window", mode)
     port, token = inst["port"], inst["token"]
     first = fetch_info(port, token)["pid"]
     post(port, token, "/crash")
@@ -808,6 +814,12 @@ def test_app_gives_up_on_an_engine_that_keeps_crashing(app, capsys, monkeypatch)
     assert app.finish() == 1
     assert "The CAD engine keeps stopping" in capsys.readouterr().err
     assert not os.path.exists(app.folder.instance)
+    reasons = [url for url in opened if url.endswith("problem.html")]
+    if mode == "none":
+        assert opened == [] and not os.path.exists(app.folder.problem)
+    else:
+        assert len(opened) == 2 and len(reasons) == 1  # the app's own page, then why it closed
+        assert "<h1>The CAD engine keeps stopping</h1>" in open(app.folder.problem).read()
 
 
 def control_post(info, action, timeout=30):

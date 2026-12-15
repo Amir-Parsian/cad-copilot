@@ -64,6 +64,8 @@ Launch-readiness work: fixes for the 15 gaps found in a review of the product.
 - `export_drawing` uses the built-in writer for PDF, SVG and DXF by default; TechDraw's own export runs
   with `renderer: "freecad"`.
 - A project is locked while the app or the add-on has it open.
+- Run with `--window none`, the app reports an engine that keeps stopping on standard error only; it no
+  longer opens a page in the browser of a computer that nobody may be looking at.
 
 ## [0.1.0] - Unreleased
 
