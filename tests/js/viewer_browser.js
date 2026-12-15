@@ -74,7 +74,12 @@ function helpers(page) {
   const panelSays = (re) => page.waitForFunction((src) => new RegExp(src).test(document.querySelector(".measure-panel").innerText),
     re.source, { timeout: 15000 }).catch(() => {});
   const shown = (sel, state = "visible") => page.locator(sel).waitFor({ state, timeout: 5000 }).catch(() => {});
-  return { V, at, panel, dir, settle, panelSays, shown };
+  // wait until the view has drawn the frame it has queued. A click writes the measure panel at once, but the
+  // labels in the view (.viewer-dim, .viewer-snap) only with the next frame: until then they show the state
+  // before the click, and a label that is already on screen passes for "shown"
+  const drawn = () => page.waitForFunction(() => !document.querySelector("#viewer").copilotViewer.frame, null, { timeout: 5000 })
+    .catch(() => {});
+  return { V, at, panel, dir, settle, panelSays, shown, drawn };
 }
 
 /** The colour at (x, y) of a PNG screenshot, read back through a canvas in the page. */
@@ -108,7 +113,7 @@ async function layout(page) {
 
 async function fake(browser, base, pid, out, r) {
   const { page, ctx } = await open(browser, base, pid, r);
-  const { V, at, panel, dir, settle, panelSays, shown } = helpers(page);
+  const { V, at, panel, dir, settle, panelSays, shown, drawn } = helpers(page);
   r.layout1440 = await layout(page);
   await page.screenshot({ path: path.join(out, "1440.png") });
 
@@ -213,6 +218,7 @@ async function fake(browser, base, pid, out, r) {
   [x, y] = await at([40, 30, 10]);
   await page.mouse.click(x - 4, y + 4);
   await panelSays(/Distance/);
+  await drawn(); // the label still says "Vertex", for the first pick, until the frame after the second click
   await shown(".viewer-dim");
   r.vertexVertex = { panel: await panel(), dim: await page.locator(".viewer-dim").innerText() };
   await page.screenshot({ path: path.join(out, "measure-distance.png") });
@@ -233,6 +239,7 @@ async function fake(browser, base, pid, out, r) {
   [x, y] = await at([62.5, 15 - 4.33, 10]); // on the top circle, away from the seam
   await page.mouse.click(x, y);
   await panelSays(/Exact values/);
+  await drawn(); // FreeCAD may answer before the frame after the click, while the label is still the last measurement's
   r.edge = { panel: await panel(), dim: await page.locator(".viewer-dim").innerText() };
   await page.screenshot({ path: path.join(out, "measure-edge.png") });
   await page.keyboard.press("Escape");
