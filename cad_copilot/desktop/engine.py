@@ -24,9 +24,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from ..httpd import QuickHTTPServer
 from .freecad import Engine
 
 BOOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine_boot.py")
@@ -259,7 +260,7 @@ class EngineControl:
                     return self.reply(500, {"error": "%s: %s" % (type(exc).__name__, exc)})
                 self.reply(200, {"ok": True, "result": result})
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = QuickHTTPServer(("127.0.0.1", 0), Handler)
         self.httpd.daemon_threads = False  # close() waits for answers in progress (a quit)
         self.url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, name="cad-copilot-control", daemon=True)

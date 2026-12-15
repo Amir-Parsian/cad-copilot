@@ -292,7 +292,14 @@ def test_web_attachments_reach_the_model_and_stay_in_the_transcript(web):  # noq
     # a missing file (an older conversation, a copied project) is written back from the conversation
     path, _ = web.service.attachments.find(pid, meta["id"])
     import os
-    os.remove(path)
+    import time
+    for attempt in range(50):  # Windows: the server may still be closing the file it has just sent
+        try:
+            os.remove(path)
+            break
+        except PermissionError:
+            time.sleep(0.1)
+    assert not os.path.exists(path)
     assert c.request("GET", "/api/projects/%s/attachments/%s" % (pid, meta["id"]))[2] == PNG
     assert c.request("GET", "/api/projects/%s/attachments/%s" % (pid, "0" * 24))[0] == 404
 

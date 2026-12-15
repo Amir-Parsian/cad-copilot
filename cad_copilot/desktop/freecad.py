@@ -19,7 +19,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 ENV_VAR = "CAD_COPILOT_FREECAD"
 DOWNLOAD_URL = "https://www.freecad.org/downloads.php"
@@ -87,7 +87,7 @@ def from_path(path: str, source: str) -> List[Engine]:
             folder = os.path.join(path, sub) if sub else path
             if any(os.path.isfile(os.path.join(folder, n)) for n in _MODULE_FILES) and sys.executable:
                 out.append(Engine([sys.executable], folder, source, {"FREECAD_LIB": folder}))
-        return out
+        return _unique(out)
     if not os.path.isfile(path):
         return []
     out = []
@@ -241,11 +241,24 @@ def _importable() -> bool:
         return False
 
 
+def _same_file_key(program: str) -> Any:
+    """What tells one program file from another. On a file system that ignores case (macOS, Windows)
+    ``freecadcmd`` and ``FreeCADCmd`` are found as two names of one file."""
+    if os.path.sep not in program:
+        return program
+    try:
+        st = os.stat(program)
+        if st.st_ino:
+            return (st.st_dev, st.st_ino)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.realpath(program))
+
+
 def _unique(engines: Sequence[Engine]) -> List[Engine]:
     seen, out = set(), []
     for e in engines:
-        program = os.path.realpath(e.command[0]) if os.path.sep in e.command[0] else e.command[0]
-        key = (program, tuple(e.command[1:]), tuple(sorted(e.env.items())))
+        key = (_same_file_key(e.command[0]), tuple(e.command[1:]), tuple(sorted(e.env.items())))
         if key not in seen:
             seen.add(key)
             out.append(e)

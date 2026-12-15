@@ -100,6 +100,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .. import ICON_PATH, __version__
+from ..httpd import QuickHTTPServer
 from .conversation import IMAGE_TYPES
 from .attachments import MAX_UPLOAD as ATTACHMENT_MAX_UPLOAD
 from .store import StoreError
@@ -775,6 +776,10 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+class _WebServer(QuickHTTPServer):
+    allow_reuse_address = True
+
+
 def make_server(service: Any, host: str = "127.0.0.1", port: int = 8765, allow_hosts: Iterable[str] = (),
                 max_upload: int = DEFAULT_MAX_UPLOAD, token: Optional[str] = None,
                 on_quit: Optional[Callable[[], None]] = None,
@@ -789,8 +794,7 @@ def make_server(service: Any, host: str = "127.0.0.1", port: int = 8765, allow_h
         allowed = {h.lower() for h in allow_hosts}
     app = WebApp(service, allowed, max_upload, token=token, on_quit=on_quit, control=control)
     handler = type("CopilotHandler", (Handler,), {"app": app})
-    ThreadingHTTPServer.allow_reuse_address = True
-    httpd = ThreadingHTTPServer((host, port), handler)
+    httpd = _WebServer((host, port), handler)
     app.cookie_name = "cad_copilot_%d" % httpd.server_address[1]
     httpd.daemon_threads = True
     httpd.app = app  # type: ignore[attr-defined]

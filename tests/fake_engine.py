@@ -16,10 +16,22 @@ Every start adds a line to ``<data>/starts.log``; a clean stop writes ``<data>/s
 import json
 import os
 import signal
+import socketserver
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+STARTED = time.time()
+
+
+class Server(ThreadingHTTPServer):
+    """Starts at once, like the app's own servers (cad_copilot/httpd.py): no host name lookup."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def main() -> None:
@@ -28,6 +40,7 @@ def main() -> None:
     data = args[args.index("--data") + 1]
     cookie = "cad_copilot_%d=%s" % (port, os.environ["CAD_COPILOT_TOKEN"])
     print("fake engine: %s" % " ".join(sys.argv[1:]))
+    print("fake engine: started at %s" % time.strftime("%H:%M:%S", time.localtime(STARTED)))
     if os.environ.get("FAKE_ENGINE_FAIL"):
         print(os.environ["FAKE_ENGINE_FAIL"])
         sys.stdout.flush()
@@ -87,8 +100,10 @@ def main() -> None:
                 return
             self.reply(404, {})
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd = Server(("127.0.0.1", port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    # in the engine log, which a test that times out shows: where the time went
+    print("fake engine: listening at %s, %.1f s after it started" % (time.strftime("%H:%M:%S"), time.time() - STARTED))
     sys.stdout.flush()
     sys.stdin.buffer.read()  # the lifeline: returns when the app closes it, or dies
     leave(0, True)

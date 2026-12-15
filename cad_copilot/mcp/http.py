@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 
 from .. import __version__
+from ..httpd import QuickHTTPServer
 from .server import (
     HEADER_MISMATCH,
     INVALID_REQUEST,
@@ -211,7 +212,7 @@ class McpHandler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
-class _HttpServer(ThreadingHTTPServer):
+class _HttpServer(QuickHTTPServer):
     daemon_threads = True
     block_on_close = False
     allow_reuse_address = os.name != "nt"  # on Windows it would let a second FreeCAD take the same port

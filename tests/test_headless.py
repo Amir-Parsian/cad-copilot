@@ -109,7 +109,7 @@ def test_the_engine_gets_the_settings_and_the_command_line(user_dirs, tmp_path):
     cli.apply_standalone_defaults(args)
     env = cli.engine_environment(args, argv, environ={})
     assert env["CAD_COPILOT_CONFIG"] == os.path.abspath("c.json")
-    assert env["CAD_COPILOT_DATA"] == os.path.expanduser("~/p")
+    assert env["CAD_COPILOT_DATA"] == os.path.abspath(os.path.expanduser("~/p"))  # Windows: one kind of slash
 
 
 def test_inside_freecad_nothing_changes(user_dirs, monkeypatch):
@@ -319,7 +319,7 @@ def test_stdio_passes_straight_through_to_freecad(tmp_path):
 # ----------------------------------------------------------------------
 
 def stream(encoding):
-    return io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+    return io.TextIOWrapper(io.BytesIO(), encoding=encoding, newline="\n")  # as written, also on Windows
 
 
 def test_ascii_output_becomes_utf8(monkeypatch):
