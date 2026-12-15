@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 
 from .. import __version__
-from ..httpd import QuickHTTPServer
+from ..httpd import QuickHTTPServer, let_the_client_finish
 from .server import (
     HEADER_MISMATCH,
     INVALID_REQUEST,
@@ -206,6 +206,8 @@ class McpHandler(BaseHTTPRequestHandler):
             self.send_header("Allow", "POST")
         self.end_headers()
         self.wfile.write(data)
+        if status >= 400:  # often a refusal, sent before the message was read
+            let_the_client_finish(self)
 
     def log_message(self, fmt: str, *args: Any) -> None:  # quiet unless asked
         if os.environ.get("CAD_COPILOT_HTTP_LOG"):

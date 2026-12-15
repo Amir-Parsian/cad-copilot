@@ -535,6 +535,18 @@ def test_requests_from_other_web_pages_are_refused(web):
     assert c.request("GET", "/", headers={"Sec-Fetch-Site": "cross-site"})[0] == 200
 
 
+def test_a_refusal_reaches_a_client_that_is_still_sending(web):
+    """A request is refused before its body is read. Closing the connection with the body unread resets
+    it, and the client then reports a broken connection (on Windows above all) instead of the answer."""
+    c = web.client
+    body = b"x" * (4 * 1024 * 1024)
+    for attempt in range(5):
+        status, _, raw = c.request("POST", "/api/projects", data=body, headers={"Origin": "http://evil.example"})
+        assert status == 403 and b"other web pages" in raw, attempt
+        status, _, raw = c.request("PUT", "/api/settings", data=body, csrf=False)
+        assert status == 403 and b"header" in raw, attempt
+
+
 def test_static_files(web):
     c = web.client
     status, headers, body = c.request("GET", "/")

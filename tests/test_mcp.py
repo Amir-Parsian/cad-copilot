@@ -511,6 +511,19 @@ def test_http_security(http_server):
         make_http_server(make_server(), TOKEN, "0.0.0.0", 0)
 
 
+def test_http_refusal_reaches_a_client_that_is_still_sending(http_server):
+    """The endpoint refuses before it reads the message; the client gets the reason, not a broken connection."""
+    _, url = http_server
+    big = b"x" * (4 * 1024 * 1024)
+    for attempt in range(5):
+        status, body, _ = post(url, big, token="wrong")
+        assert status == 401 and "bearer token" in body["error"]["message"], attempt
+        status, body, _ = post(url, big, headers={"Origin": "https://evil.example"})
+        assert status == 403 and "web pages" in body["error"]["message"], attempt
+    status, body, _ = post(url, b"x" * (17 * 1024 * 1024))  # more than the endpoint reads
+    assert status == 413 and "too large" in body["error"]["message"]
+
+
 def test_header_value_encoding():
     for value in ("create_primitive", "freecad://context", "Grüße", " padded ", "a\nb", "=?base64?x?="):
         encoded = encode_header_value(value)

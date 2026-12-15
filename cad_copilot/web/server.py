@@ -100,7 +100,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .. import ICON_PATH, __version__
-from ..httpd import QuickHTTPServer
+from ..httpd import QuickHTTPServer, let_the_client_finish
 from .conversation import IMAGE_TYPES
 from .attachments import MAX_UPLOAD as ATTACHMENT_MAX_UPLOAD
 from .store import StoreError
@@ -353,6 +353,7 @@ class Handler(BaseHTTPRequestHandler):
         except StoreError as exc:
             if getattr(exc, "payload", None):  # e.g. the consent question (HTTP 428)
                 self._json(dict(exc.payload, error=str(exc)), exc.status)
+                let_the_client_finish(self)
             else:
                 self._error(exc.status, str(exc))
         except (BrokenPipeError, ConnectionResetError):
@@ -396,6 +397,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": message}, status)
         except (BrokenPipeError, ConnectionResetError):
             pass
+        let_the_client_finish(self)
 
     def _page(self, status: int, title: str, text: str, headers: Optional[Dict[str, str]] = None,
               head: str = "") -> None:
