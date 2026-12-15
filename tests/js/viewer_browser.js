@@ -74,7 +74,12 @@ function helpers(page) {
   const panelSays = (re) => page.waitForFunction((src) => new RegExp(src).test(document.querySelector(".measure-panel").innerText),
     re.source, { timeout: 15000 }).catch(() => {});
   const shown = (sel, state = "visible") => page.locator(sel).waitFor({ state, timeout: 5000 }).catch(() => {});
-  return { V, at, panel, dir, settle, panelSays, shown };
+  // the label in the 3D view is drawn with the next frame, after the panel: wait for its new text
+  const dimSays = (re) => page.waitForFunction((src) => {
+    const dim = document.querySelector(".viewer-dim");
+    return !dim.hidden && new RegExp(src).test(dim.textContent);
+  }, re.source, { timeout: 15000 }).catch(() => {});
+  return { V, at, panel, dir, settle, panelSays, shown, dimSays };
 }
 
 /** The colour at (x, y) of a PNG screenshot, read back through a canvas in the page. */
@@ -108,7 +113,7 @@ async function layout(page) {
 
 async function fake(browser, base, pid, out, r) {
   const { page, ctx } = await open(browser, base, pid, r);
-  const { V, at, panel, dir, settle, panelSays, shown } = helpers(page);
+  const { V, at, panel, dir, settle, panelSays, shown, dimSays } = helpers(page);
   r.layout1440 = await layout(page);
   await page.screenshot({ path: path.join(out, "1440.png") });
 
@@ -213,7 +218,7 @@ async function fake(browser, base, pid, out, r) {
   [x, y] = await at([40, 30, 10]);
   await page.mouse.click(x - 4, y + 4);
   await panelSays(/Distance/);
-  await shown(".viewer-dim");
+  await dimSays(/mm/);
   r.vertexVertex = { panel: await panel(), dim: await page.locator(".viewer-dim").innerText() };
   await page.screenshot({ path: path.join(out, "measure-distance.png") });
   await page.keyboard.press("Escape");
@@ -233,6 +238,7 @@ async function fake(browser, base, pid, out, r) {
   [x, y] = await at([62.5, 15 - 4.33, 10]); // on the top circle, away from the seam
   await page.mouse.click(x, y);
   await panelSays(/Exact values/);
+  await dimSays(/^R /);
   r.edge = { panel: await panel(), dim: await page.locator(".viewer-dim").innerText() };
   await page.screenshot({ path: path.join(out, "measure-edge.png") });
   await page.keyboard.press("Escape");
