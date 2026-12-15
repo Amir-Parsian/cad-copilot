@@ -75,6 +75,35 @@ def test_how_each_kind_of_program_runs_a_script(name, extra):
     assert freecad._for_program(path, "test").command == [path] + extra
 
 
+def test_a_program_is_named_as_its_folder_spells_it(tmp_path):
+    """A disk that ignores case (macOS, Windows) answers to FreeCADCmd for a file called freecadcmd."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    real = folder / "freecadcmd"
+    real.write_text("")
+    assert freecad._as_on_disk(str(folder / "FreeCADCmd")) == str(real)
+    assert freecad._as_on_disk(str(real)) == str(real)
+    for missing in (folder / "freecad", tmp_path / "nowhere" / "freecadcmd"):
+        assert freecad._as_on_disk(str(missing)) == str(missing)
+
+
+@posix_only
+def test_on_a_disk_that_ignores_case_a_program_is_found_once_under_its_own_name(tmp_path, no_system_freecad, monkeypatch):
+    install = tmp_path / "FreeCAD 1.0"
+    cmd, gui = program(install / "bin" / "freecadcmd"), program(install / "bin" / "freecad")
+    # such a disk opens the file whatever the case of the name asked for
+    is_program, samefile = freecad._is_program, os.path.samefile
+    monkeypatch.setattr(freecad, "_is_program", lambda p: is_program(freecad._as_on_disk(p)))
+    monkeypatch.setattr(os.path, "samefile", lambda a, b: samefile(freecad._as_on_disk(a), freecad._as_on_disk(b)))
+    assert freecad._is_program(os.path.join(os.path.dirname(cmd), "FreeCADCmd"))
+
+    assert [e.command for e in freecad.from_path(str(install), "x")] == [[cmd], [gui, "-c"]]
+    assert [e.command for e in freecad.from_path(gui, "x")] == [[cmd], [gui, "-c"]]
+    assert [e.command for e in freecad.from_path(os.path.join(os.path.dirname(cmd), "FreeCADCmd"), "x")] == [[cmd]]
+    environ = {"PATH": os.path.dirname(cmd)}
+    assert [e.command for e in freecad.candidates(environ=environ)] == [[cmd], [gui, "-c"]]
+
+
 @posix_only
 def test_a_named_path_can_be_a_program_a_folder_or_a_bundle(tmp_path):
     # an installation folder: the command-line program is preferred to the GUI program

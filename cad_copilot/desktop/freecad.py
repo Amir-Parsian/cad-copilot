@@ -63,6 +63,21 @@ def _is_program(path: str) -> bool:
     return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
+def _as_on_disk(path: str) -> str:
+    """``path`` with its last name spelled as its folder lists it. A disk that ignores case (macOS,
+    Windows) answers to ``FreeCADCmd`` for a file called ``freecadcmd``; the program is shown, remembered
+    and compared under the name it has."""
+    folder, name = os.path.split(path)
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return path
+    if name in names:
+        return path
+    alike = [n for n in names if n.lower() == name.lower()]
+    return os.path.join(folder, alike[0]) if len(alike) == 1 else path
+
+
 def _for_program(path: str, source: str) -> Engine:
     name = os.path.basename(path).lower()
     stem = name[:-4] if name.endswith(".exe") else name
@@ -76,10 +91,10 @@ def _for_program(path: str, source: str) -> Engine:
 def from_path(path: str, source: str) -> List[Engine]:
     """Engines for a path the user named: a FreeCAD program, an AppImage, a macOS app bundle, an
     installation folder, or the folder that holds FreeCAD's Python module."""
-    path = os.path.abspath(os.path.expanduser(path))
+    path = _as_on_disk(os.path.abspath(os.path.expanduser(path)))
     if os.path.isdir(path):
-        out = [_for_program(p, source) for p in (os.path.join(path, *rel.split("/")) for rel in _IN_FOLDER)
-               if _is_program(p)]
+        out = [_for_program(_as_on_disk(p), source)
+               for p in (os.path.join(path, *rel.split("/")) for rel in _IN_FOLDER) if _is_program(p)]
         app_run = os.path.join(path, "AppRun")  # an extracted AppImage: AppRun sets up FreeCAD's environment
         if _is_program(app_run) and _is_program(os.path.join(path, "usr", "bin", "freecadcmd")):
             out.insert(0, Engine([app_run, "freecadcmd"], path, source))
@@ -96,7 +111,7 @@ def from_path(path: str, source: str) -> List[Engine]:
         for name in ("FreeCADCmd.exe", "FreeCADCmd", "freecadcmd"):
             sibling = os.path.join(folder, name)
             if _is_program(sibling) and not os.path.samefile(sibling, path):
-                out.append(_for_program(sibling, source))
+                out.append(_for_program(_as_on_disk(sibling), source))
                 break
     out.append(_for_program(path, source))
     return out
@@ -197,7 +212,7 @@ def _which(name: str, path: Optional[str], environ: Mapping[str, str], exclude: 
         for n in names:
             program = os.path.join(folder, n)
             if _is_program(program):
-                return program
+                return _as_on_disk(program)
     return None
 
 
