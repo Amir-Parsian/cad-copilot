@@ -402,7 +402,8 @@ def test_quit(tmp_path, monkeypatch):
         assert w.client.json("GET", "/api/info")[1]["desktop"] is True
         assert w.client.json("POST", "/api/quit", csrf=False)[0] == 403 and not calls
         status, data = w.client.json("POST", "/api/quit")
-        assert status == 200 and data == {"quitting": True} and calls == [1]
+        assert status == 200 and data == {"quitting": True}
+        wait_for(lambda: calls == [1])  # the app answers first, then quits
     finally:
         w.httpd.shutdown()
         w.httpd.server_close()
