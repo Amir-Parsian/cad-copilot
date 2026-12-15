@@ -37,6 +37,10 @@ workflow through GitHub's OpenID Connect token, so no PyPI API token is created 
 
 1. Set the version in `pyproject.toml`, `cad_copilot/__init__.py` and `package.xml` (they must agree;
    the workflow and `tests/test_packaging.py` check the first two), commit and push to `main`.
+   A pre-release (`0.1.0a1`, `0.2.0rc1`) is the exception: `package.xml` keeps the version of the release
+   it leads to. FreeCAD's Addon Manager reads a suffix as newer than the plain version (0.1.0 < 0.1.0a1),
+   so with the suffix in the manifest the release itself would look like a step back. Add a section for
+   the version to `CHANGELOG.md` (`tests/test_launch_assets.py` looks for it).
 2. Optional: *Actions → Release → Run workflow* with *publish: testpypi*, then try it:
    `pipx install --index-url https://test.pypi.org/simple/ cad-copilot`.
 3. Tag and push the tag:

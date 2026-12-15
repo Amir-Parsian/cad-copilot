@@ -131,8 +131,15 @@ The first public release. Everything merged up to now (pull requests #1 to #18).
 - `run_python` asks before running, and file tools are confined to the project folder in the app
   ([#1], [#3]).
 
+## [0.1.0a1] - 2026-12-15
+
+A pre-release of 0.1.0 on PyPI: `main` as it is on this date, with everything listed above. It makes
+`cad-copilot` installable with `pipx` and `uv` before the 0.1.0 release. The add-on's `package.xml` stays
+at 0.1.0 ([docs/releasing.md](docs/releasing.md#each-release)).
+
 [Unreleased]: https://github.com/Amir-Parsian/cad-copilot/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Amir-Parsian/cad-copilot/releases/tag/v0.1.0
+[0.1.0a1]: https://github.com/Amir-Parsian/cad-copilot/releases/tag/v0.1.0a1
 [#1]: https://github.com/Amir-Parsian/cad-copilot/pull/1
 [#2]: https://github.com/Amir-Parsian/cad-copilot/pull/2
 [#3]: https://github.com/Amir-Parsian/cad-copilot/pull/3
