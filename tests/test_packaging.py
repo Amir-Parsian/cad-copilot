@@ -1,7 +1,7 @@
-"""The package on PyPI: what the wheel must hold for ``pip install cad-copilot`` to give a working app.
+"""The package on PyPI: what the wheel must hold for ``pip install openfillet`` to give a working app.
 
 The wheel check builds a wheel with hatchling when it is installed, or checks the wheel named by
-``$CAD_COPILOT_WHEEL`` (the release workflow sets it); otherwise it is skipped.
+``$OPENFILLET_WHEEL`` (the release workflow sets it); otherwise it is skipped.
 """
 
 import glob
@@ -13,10 +13,10 @@ import zipfile
 
 import pytest
 
-import cad_copilot
+import openfillet
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PACKAGE = os.path.join(ROOT, "cad_copilot")
+PACKAGE = os.path.join(ROOT, "openfillet")
 
 
 def pyproject():
@@ -38,7 +38,7 @@ def package_files():
 def tracked(paths):
     """Only the files git knows (a developer's stray files are not expected in a wheel)."""
     try:
-        listed = subprocess.run(["git", "ls-files", "cad_copilot"], cwd=ROOT, stdout=subprocess.PIPE,
+        listed = subprocess.run(["git", "ls-files", "openfillet"], cwd=ROOT, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, universal_newlines=True, check=True).stdout.split()
     except (OSError, subprocess.CalledProcessError):
         return paths
@@ -47,13 +47,13 @@ def tracked(paths):
 
 def test_version_and_entry_points_agree():
     text = pyproject()
-    assert re.search(r'^version = "%s"$' % re.escape(cad_copilot.__version__), text, re.M), \
-        "pyproject.toml and cad_copilot.__version__ disagree"
-    assert 'cad-copilot = "cad_copilot.cli:main"' in text
-    assert 'cad-copilot-app = "cad_copilot.desktop.launcher:main"' in text
+    assert re.search(r'^version = "%s"$' % re.escape(openfillet.__version__), text, re.M), \
+        "pyproject.toml and openfillet.__version__ disagree"
+    assert 'openfillet = "openfillet.cli:main"' in text
+    assert 'openfillet-app = "openfillet.desktop.launcher:main"' in text
     assert re.search(r"^dependencies = \[\]", text, re.M), "the app runs on the standard library alone"
     # the wheel takes the whole package folder, so new static files, icons and data need no listing
-    assert 'packages = ["cad_copilot"]' in text and "only-include" not in text
+    assert 'packages = ["openfillet"]' in text and "only-include" not in text
 
 
 def test_the_web_page_loads_only_files_that_exist():
@@ -64,10 +64,10 @@ def test_the_web_page_loads_only_files_that_exist():
 
 
 def built_wheel(tmp_path):
-    named = os.environ.get("CAD_COPILOT_WHEEL")
+    named = os.environ.get("OPENFILLET_WHEEL")
     if named:
         found = glob.glob(named)
-        assert len(found) == 1, "CAD_COPILOT_WHEEL matches %r" % found
+        assert len(found) == 1, "OPENFILLET_WHEEL matches %r" % found
         return found[0]
     pytest.importorskip("hatchling")
     pytest.importorskip("hatch_fancy_pypi_readme")
@@ -87,15 +87,15 @@ def test_the_wheel_holds_everything_the_app_needs(tmp_path):
     missing = sorted(tracked(package_files()) - names)
     assert not missing, "left out of the wheel: %s" % missing
     assert not [n for n in names if "__pycache__" in n or n.endswith(".pyc")]
-    assert not [n for n in names if not n.startswith(("cad_copilot/", "cad_copilot-"))], "files outside the package"
-    for must in ("cad_copilot/web/static/index.html", "cad_copilot/web/static/app.js",
-                 "cad_copilot/resources/icons/copilot.svg", "cad_copilot/desktop/engine_boot.py",
-                 # the built-in benchmark suite: "cad-copilot bench" works after a plain pip install
-                 "cad_copilot/bench/suite/checks.py", "cad_copilot/bench/suite/tasks/box-basic.json",
-                 "cad_copilot/bench/suite/solutions/box-basic.py", "cad_copilot/bench/suite/fixtures/block.step"):
+    assert not [n for n in names if not n.startswith(("openfillet/", "openfillet-"))], "files outside the package"
+    for must in ("openfillet/web/static/index.html", "openfillet/web/static/app.js",
+                 "openfillet/resources/icons/copilot.svg", "openfillet/desktop/engine_boot.py",
+                 # the built-in benchmark suite: "openfillet bench" works after a plain pip install
+                 "openfillet/bench/suite/checks.py", "openfillet/bench/suite/tasks/box-basic.json",
+                 "openfillet/bench/suite/solutions/box-basic.py", "openfillet/bench/suite/fixtures/block.step"):
         assert must in names
-    assert "Version: %s" % cad_copilot.__version__ in metadata and "License-Expression: MIT" in metadata
+    assert "Version: %s" % openfillet.__version__ in metadata and "License-Expression: MIT" in metadata
     assert "Requires-Python: >=3.8" in metadata
     assert "](docs/" not in metadata, "relative links would be broken on PyPI"
-    assert "cad-copilot = cad_copilot.cli:main" in entry_points
-    assert "cad-copilot-app = cad_copilot.desktop.launcher:main" in entry_points
+    assert "openfillet = openfillet.cli:main" in entry_points
+    assert "openfillet-app = openfillet.desktop.launcher:main" in entry_points

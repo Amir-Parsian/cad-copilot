@@ -11,7 +11,7 @@ TOL = 0.01  # mm: the acceptance tolerance for solved positions
 
 
 def has_solver(App):
-    from cad_copilot.tools import assembly_api
+    from openfillet.tools import assembly_api
 
     return assembly_api.solver_available(App.ActiveDocument)
 
@@ -64,7 +64,7 @@ def top_circle(radius):
 
 
 def bbox(obj):
-    from cad_copilot.tools.fc import global_shape
+    from openfillet.tools.fc import global_shape
 
     return global_shape(obj).BoundBox
 
@@ -123,7 +123,7 @@ def test_shaft_into_bearing_bore_and_bearing_fixed_to_housing(run, doc, solver, 
     near = [p for p in loose["pairs"] if p["status"] == "clearance"]
     assert len(near) == 1 and near[0]["min_clearance"] == pytest.approx(6) and loose["ok"] is False
 
-    from cad_copilot.agent.context import document_context
+    from openfillet.agent.context import document_context
 
     text = document_context(run.ctx)
     assert 'parts: "Housing" (%s, grounded), "Bearing" (%s), "Shaft" (%s)' % (h, b, s) in text
@@ -278,7 +278,7 @@ def test_step_export_keeps_structure_and_placements(App, run, doc, solver, beari
     expected = {doc.getObject(n).Label: bb_list(bbox(doc.getObject(n))) for n in (h, b, s1, s2)}
     assert expected["Housing_1"][2] == pytest.approx(100)
 
-    from cad_copilot.tools.io_tools import exportable_objects
+    from openfillet.tools.io_tools import exportable_objects
 
     objs = exportable_objects(run.ctx)
     assert [o.Label for o in objs] == ["Spindle"]  # the sources are hidden; the assembly holds the parts
@@ -291,7 +291,7 @@ def test_step_export_keeps_structure_and_placements(App, run, doc, solver, beari
     try:
         Import.insert(path, other.Name)
         other.recompute()
-        from cad_copilot.tools.fc import global_shape
+        from openfillet.tools.fc import global_shape
 
         found = {}
         for o in other.Objects:
@@ -319,7 +319,7 @@ def test_step_export_keeps_structure_and_placements(App, run, doc, solver, beari
 def test_without_solver_falls_back_to_app_part(App, run, doc, monkeypatch):
     import Part
 
-    from cad_copilot.tools import assembly_api
+    from openfillet.tools import assembly_api
 
     monkeypatch.setattr(assembly_api, "solver_available", lambda d: False)
     feature(doc, "A", Part.makeBox(10, 10, 10))

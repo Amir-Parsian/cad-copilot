@@ -1,7 +1,7 @@
 """A stand-in for FreeCAD as the desktop app's engine, for tests of the launcher.
 
 Started like the real one (``<command> engine_boot.py`` with the command line in
-``$CAD_COPILOT_ENGINE_ARGS``), it answers ``/api/info`` on the port it is given,
+``$OPENFILLET_ENGINE_ARGS``), it answers ``/api/info`` on the port it is given,
 checks the session cookie, and stops with exit code 0 when its standard input
 closes or on ``POST /api/quit``. ``POST /crash`` makes it die with exit code 7.
 ``POST /hang`` makes it hang as FreeCAD does in an operation that never ends: holding Python's
@@ -27,7 +27,7 @@ STARTED = time.time()
 
 
 class Server(ThreadingHTTPServer):
-    """Starts at once, like the app's own servers (cad_copilot/httpd.py): no host name lookup."""
+    """Starts at once, like the app's own servers (openfillet/httpd.py): no host name lookup."""
 
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
@@ -35,10 +35,10 @@ class Server(ThreadingHTTPServer):
 
 
 def main() -> None:
-    args = json.loads(os.environ["CAD_COPILOT_ENGINE_ARGS"])
+    args = json.loads(os.environ["OPENFILLET_ENGINE_ARGS"])
     port = int(args[args.index("--port") + 1])
     data = args[args.index("--data") + 1]
-    cookie = "cad_copilot_%d=%s" % (port, os.environ["CAD_COPILOT_TOKEN"])
+    cookie = "openfillet_%d=%s" % (port, os.environ["OPENFILLET_TOKEN"])
     print("fake engine: %s" % " ".join(sys.argv[1:]))
     print("fake engine: started at %s" % time.strftime("%H:%M:%S", time.localtime(STARTED)))
     if os.environ.get("FAKE_ENGINE_FAIL"):
@@ -74,9 +74,9 @@ def main() -> None:
                 return self.reply(401, {"error": "not signed in"})
             if self.path == "/api/info":
                 return self.reply(200, {"version": "test", "freecad": "9.9", "pid": os.getpid(), "args": args,
-                                        "boot": sys.argv[1:], "root": os.environ.get("CAD_COPILOT_ROOT"),
-                                        "control": {"url": os.environ.get("CAD_COPILOT_CONTROL"),
-                                                    "key": os.environ.get("CAD_COPILOT_CONTROL_KEY")}})
+                                        "boot": sys.argv[1:], "root": os.environ.get("OPENFILLET_ROOT"),
+                                        "control": {"url": os.environ.get("OPENFILLET_CONTROL"),
+                                                    "key": os.environ.get("OPENFILLET_CONTROL_KEY")}})
             self.reply(404, {})
 
         def do_POST(self):

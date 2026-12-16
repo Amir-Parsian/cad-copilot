@@ -13,10 +13,10 @@ import textwrap
 
 import pytest
 
-from cad_copilot import config as config_module
-from cad_copilot import keystore
-from cad_copilot.config import Settings, load_settings, save_settings
-from cad_copilot.web.settings import public_settings
+from openfillet import config as config_module
+from openfillet import keystore
+from openfillet.config import Settings, load_settings, save_settings
+from openfillet.web.settings import public_settings
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SECRET = "sk-ant-api03-SECRET0123456789"
@@ -31,19 +31,22 @@ class MemoryBackend(keystore.Backend):
         self.calls = []
         self.fail_set = fail_set
 
+    def slot(self, account):
+        return account if self.service == keystore.SERVICE else "%s:%s" % (self.service, account)
+
     def get(self, account):
         self.calls.append(("get", account))
-        return self.items.get(account)
+        return self.items.get(self.slot(account))
 
     def set(self, account, secret, label=""):
         self.calls.append(("set", account))
         if self.fail_set:
             raise keystore.KeystoreError("the keyring is locked")
-        self.items[account] = secret
+        self.items[self.slot(account)] = secret
 
     def delete(self, account):
         self.calls.append(("delete", account))
-        self.items.pop(account, None)
+        self.items.pop(self.slot(account), None)
 
 
 @pytest.fixture
@@ -107,6 +110,39 @@ def test_removed_keys_and_profiles_are_deleted_from_the_store(tmp_path, ring):
     assert ring.items == {} and "key_store" not in read(path)
 
 
+def saved_before_the_rename(path, ring):
+    save_settings(settings_with_key(), path)
+    ring.items = {"cad-copilot:" + account: key for account, key in ring.items.items()}
+    keystore.set_backend(ring)  # a new process: empty cache
+
+
+def test_keys_saved_under_the_former_name_are_found_and_replaced(tmp_path, ring):
+    path = str(tmp_path / "config.json")
+    saved_before_the_rename(path, ring)
+    loaded = load_settings(path)
+    assert loaded.profiles[0].api_key == SECRET
+    loaded.profiles[0].api_key = "sk-new"
+    save_settings(loaded, path)
+    assert ring.items == {keystore.account(loaded.profiles[0].id, path): "sk-new"}  # no old copy left behind
+
+
+def test_removing_a_key_saved_under_the_former_name_deletes_it(tmp_path, ring):
+    path = str(tmp_path / "config.json")
+    saved_before_the_rename(path, ring)
+    loaded = load_settings(path)
+    loaded.profiles[0].api_key = ""
+    save_settings(loaded, path)
+    assert ring.items == {}
+
+
+def test_the_former_store_is_the_same_one_under_the_old_name():
+    calls = []
+    run = lambda args, **kw: (calls.append(args), (44, "", ""))[1]
+    assert keystore.MacKeychain(run).former().get("a") is None and "cad-copilot" in calls[-1]
+    assert keystore.MacKeychain(run).get("a") is None and "openfillet" in calls[-1]
+    assert keystore.WindowsCredentials(api=object()).former().target("a") == "cad-copilot:a"
+
+
 def test_plaintext_keys_move_into_the_store_on_first_start(tmp_path, ring):
     path = str(tmp_path / "config.json")
     s = settings_with_key()
@@ -156,7 +192,7 @@ def test_a_key_missing_from_the_store_is_reported_not_fatal(tmp_path, ring):
 
 
 def test_each_settings_file_has_its_own_keys(tmp_path, ring, monkeypatch):
-    addon = tmp_path / "freecad" / "cad_copilot" / "config.json"
+    addon = tmp_path / "freecad" / "openfillet" / "config.json"
     os.makedirs(str(addon.parent))
     save_settings(settings_with_key(), str(addon))
     monkeypatch.setattr(config_module, "_freecad_user_dir", lambda: str(tmp_path / "freecad"))
@@ -197,12 +233,12 @@ class Recorder:
 def test_keychain_commands_keep_the_key_off_the_command_line():
     run = Recorder([(0, "", ""), (0, SECRET + "\n", ""), (44, "", "not found"), (0, "", "")])
     kc = keystore.MacKeychain(run)
-    kc.set("abc@1234", SECRET, "CAD Copilot: Claude")
+    kc.set("abc@1234", SECRET, "OpenFillet: Claude")
     args, stdin = run.calls[0]
     assert args == ["/usr/bin/security", "-i"] and SECRET not in " ".join(args)
-    assert stdin == 'add-generic-password -U -s "cad-copilot" -a "abc@1234" -l "CAD Copilot: Claude" -w "%s"\n' % SECRET
+    assert stdin == 'add-generic-password -U -s "openfillet" -a "abc@1234" -l "OpenFillet: Claude" -w "%s"\n' % SECRET
     assert kc.get("abc@1234") == SECRET
-    assert run.calls[1][0] == ["/usr/bin/security", "find-generic-password", "-s", "cad-copilot", "-a", "abc@1234", "-w"]
+    assert run.calls[1][0] == ["/usr/bin/security", "find-generic-password", "-s", "openfillet", "-a", "abc@1234", "-w"]
     assert kc.get("other") is None
     kc.delete("abc@1234")
     assert run.calls[3][0][:2] == ["/usr/bin/security", "delete-generic-password"]
@@ -258,9 +294,9 @@ def test_windows_credentials_round_trip_through_the_ctypes_structures():
     api = FakeAdvapi()
     wc = keystore.WindowsCredentials(api, last_error=lambda: api.error)
     key = "sk-ünïcode-0123"
-    wc.set("abc@1234", key, "CAD Copilot: Claude")
-    blob, user, comment = api.vault["cad-copilot:abc@1234"]
-    assert blob == key.encode("utf-16-le") and user == "abc@1234" and comment == "CAD Copilot: Claude"
+    wc.set("abc@1234", key, "OpenFillet: Claude")
+    blob, user, comment = api.vault["openfillet:abc@1234"]
+    assert blob == key.encode("utf-16-le") and user == "abc@1234" and comment == "OpenFillet: Claude"
     assert wc.get("abc@1234") == key and api.freed == 1
     assert wc.get("missing") is None
     wc.delete("abc@1234")
@@ -278,9 +314,9 @@ def test_windows_credentials_round_trip_through_the_ctypes_structures():
 def test_secret_tool_commands_take_the_key_on_stdin():
     run = Recorder([(0, "", ""), (0, SECRET, ""), (1, "", ""), (1, "", "Cannot autolaunch D-Bus"), (0, "", "")])
     st = keystore.SecretService("secret-tool", run)
-    st.set("abc@1234", SECRET, "CAD Copilot: Claude")
+    st.set("abc@1234", SECRET, "OpenFillet: Claude")
     args, stdin = run.calls[0]
-    assert args == ["secret-tool", "store", "--label=CAD Copilot: Claude", "service", "cad-copilot",
+    assert args == ["secret-tool", "store", "--label=OpenFillet: Claude", "service", "openfillet",
                     "account", "abc@1234"] and stdin == SECRET
     assert st.get("abc@1234") == SECRET
     assert st.get("missing") is None
@@ -305,8 +341,8 @@ def test_real_secret_service(tmp_path):
     check.write_text(textwrap.dedent("""
         import json, os, sys
         sys.path.insert(0, %r)
-        from cad_copilot import keystore
-        from cad_copilot.config import Settings, load_settings, save_settings
+        from openfillet import keystore
+        from openfillet.config import Settings, load_settings, save_settings
         backend = keystore.backend()
         assert isinstance(backend, keystore.SecretService), backend
         path = os.path.join(%r, "config.json")
@@ -330,10 +366,10 @@ def test_real_secret_service(tmp_path):
         mkdir -p "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
         eval $(printf 'pw\\n' | gnome-keyring-daemon --unlock --components=secrets --daemonize 2>/dev/null)
         sleep 0.5
-        CAD_COPILOT_KEYRING= exec %(python)s %(check)s
+        OPENFILLET_KEYRING= exec %(python)s %(check)s
     """ % {"home": home, "python": sys.executable, "check": check}))
     script.chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if k not in ("DBUS_SESSION_BUS_ADDRESS", "CAD_COPILOT_KEYRING")}
+    env = {k: v for k, v in os.environ.items() if k not in ("DBUS_SESSION_BUS_ADDRESS", "OPENFILLET_KEYRING")}
     proc = subprocess.run(["dbus-run-session", "--", str(script)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           universal_newlines=True, timeout=120, env=env)
     assert "REAL-OK" in proc.stdout, proc.stdout + proc.stderr

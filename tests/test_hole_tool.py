@@ -4,9 +4,9 @@ import math
 
 import pytest
 
-from cad_copilot.tools import ToolError, build_registry
-from cad_copilot.tools.hole_tools import analytic_volume, resolve_spec
-from cad_copilot.tools.registry import SchemaError, validate
+from openfillet.tools import ToolError, build_registry
+from openfillet.tools.hole_tools import analytic_volume, resolve_spec
+from openfillet.tools.registry import SchemaError, validate
 
 PI = math.pi
 

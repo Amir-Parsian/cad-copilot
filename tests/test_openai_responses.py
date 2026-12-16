@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from cad_copilot.llm import ChatRequest, ContextLengthError, Message, ProviderConfig, ProviderError, ToolSpec, create_provider
-from cad_copilot.llm.presets import PRESETS_BY_ID
-from cad_copilot.llm.types import ImageBlock, TextBlock, ToolCall, ToolResult
+from openfillet.llm import ChatRequest, ContextLengthError, Message, ProviderConfig, ProviderError, ToolSpec, create_provider
+from openfillet.llm.presets import PRESETS_BY_ID
+from openfillet.llm.types import ImageBlock, TextBlock, ToolCall, ToolResult
 
 TOOLS = [ToolSpec("make_box", "Make a box", {"type": "object", "properties": {"length": {"type": "number"}}})]
 

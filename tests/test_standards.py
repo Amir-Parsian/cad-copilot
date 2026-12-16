@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from cad_copilot.tools import standards as st
+from openfillet.tools import standards as st
 
 
 def test_lookups():

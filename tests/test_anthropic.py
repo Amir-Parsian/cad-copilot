@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from cad_copilot.llm import ChatRequest, Message, ProviderConfig, ProviderError, ToolSpec, create_provider
-from cad_copilot.llm.types import ImageBlock, TextBlock, ToolCall, ToolResult
+from openfillet.llm import ChatRequest, Message, ProviderConfig, ProviderError, ToolSpec, create_provider
+from openfillet.llm.types import ImageBlock, TextBlock, ToolCall, ToolResult
 
 TOOLS = [ToolSpec("make_box", "Make a box", {"type": "object", "properties": {"length": {"type": "number"}}})]
 
@@ -169,7 +169,7 @@ def test_non_streaming_parse(fake_http):
 
 
 def test_missing_key():
-    cfg = ProviderConfig(kind="anthropic", model="claude-opus-5-5", api_key_env="CAD_COPILOT_TEST_UNSET_KEY")
+    cfg = ProviderConfig(kind="anthropic", model="claude-opus-5-5", api_key_env="OPENFILLET_TEST_UNSET_KEY")
     with pytest.raises(ProviderError):
         create_provider(cfg).generate(ChatRequest("", [Message.user("x")]))
 
@@ -313,8 +313,8 @@ def reply_events(text, stop="end_turn"):
 
 
 def plain_agent(p):
-    from cad_copilot.agent import Agent, AgentSettings
-    from cad_copilot.tools import ToolContext, ToolRegistry
+    from openfillet.agent import Agent, AgentSettings
+    from openfillet.tools import ToolContext, ToolRegistry
 
     return Agent(p, ToolRegistry(), ToolContext(), "sys", AgentSettings(provider_retries=0))
 
@@ -355,7 +355,7 @@ def test_blank_raw_turn_from_an_old_log_is_replaced_when_sent(fake_http):
 
 
 def test_truncated_stream_is_an_incomplete_reply(fake_http):
-    from cad_copilot.llm.base import IncompleteReplyError
+    from openfillet.llm.base import IncompleteReplyError
 
     events = reply_events("Half a sent")[:3]  # no message_delta / message_stop
     with pytest.raises(IncompleteReplyError) as exc:
@@ -364,7 +364,7 @@ def test_truncated_stream_is_an_incomplete_reply(fake_http):
 
 
 def test_connection_lost_mid_stream_is_an_incomplete_reply(fake_http):
-    from cad_copilot.llm.base import IncompleteReplyError
+    from openfillet.llm.base import IncompleteReplyError
 
     class DroppingHttp(fake_http):
         def stream_sse(self, url, headers, body, cancel=None):

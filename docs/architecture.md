@@ -46,7 +46,7 @@ can be unit-tested with plain Python.
 FreeCAD ships its own interpreter (AppImage, Windows installer, macOS bundle), and installing packages
 into it is fragile. The HTTP client (`llm/http.py`) uses `urllib` and handles SSE streaming, retries with
 back-off (honouring `retry-after` and `x-should-retry`), proxies via the standard environment variables,
-custom CA bundles (`CAD_COPILOT_CA_BUNDLE`, or `certifi` if present) and cancellation. Cancelling closes
+custom CA bundles (`OPENFILLET_CA_BUNDLE`, or `certifi` if present) and cancellation. Cancelling closes
 the socket from the UI thread.
 
 ### Append-only history with raw replay
@@ -276,11 +276,11 @@ the code that reads and writes an object's material. `tools/material_tools.py` r
 ## Desktop app
 
 ```
- cad-copilot (any Python 3.8+)                       FreeCAD, no GUI (the engine)
+ openfillet (any Python 3.8+)                       FreeCAD, no GUI (the engine)
  desktop/launcher.py                                 freecadcmd desktop/engine_boot.py
-   finds FreeCAD (desktop/freecad.py) ── starts ──▶    cad_copilot.cli: serve --managed
+   finds FreeCAD (desktop/freecad.py) ── starts ──▶    openfillet.cli: serve --managed
    holds the engine's stdin (lifeline)                  web/server.py on 127.0.0.1:<free port>
-   restarts it if it crashes                            session token from $CAD_COPILOT_TOKEN
+   restarts it if it crashes                            session token from $OPENFILLET_TOKEN
    opens the window (desktop/window.py)                      ▲
         │                                                    │ HTTP + SSE, session cookie
         ▼                                                    │
@@ -295,30 +295,30 @@ is the same page the web app serves, so there is one UI to maintain.
   FreeCAD: `freecadcmd script.py`, `FreeCAD -c script.py` (the GUI program or an AppImage in console
   mode), or `python script.py` for a Python that can import FreeCAD. `candidates()` lists, in order,
   the engine that worked last time, programs on `PATH`, an importable FreeCAD or `$FREECAD_LIB`, and
-  the usual installation places per platform. `--freecad` or `$CAD_COPILOT_FREECAD` narrow the search
+  the usual installation places per platform. `--freecad` or `$OPENFILLET_FREECAD` narrow the search
   to one path. The launcher starts the candidates in turn and keeps the first whose server answers;
-  that one is remembered in the user's cache folder (`~/.cache/cad-copilot/freecad.json`,
-  `%LOCALAPPDATA%\cad-copilot\cache` on Windows, or `$CAD_COPILOT_CACHE`), never in the projects folder:
+  that one is remembered in the user's cache folder (`~/.cache/openfillet/freecad.json`,
+  `%LOCALAPPDATA%\openfillet\cache` on Windows, or `$OPENFILLET_CACHE`), never in the projects folder:
   a shared or downloaded projects folder must not choose the program that runs. Only absolute paths to
   existing programs are run; the `PATH` search skips relative entries and the projects folder, and the
   engine runs with its own program folder, not the projects folder, as its current folder.
-- **Getting FreeCAD** (`desktop/install_freecad.py`). `cad-copilot install-freecad`, and the launcher
+- **Getting FreeCAD** (`desktop/install_freecad.py`). `openfillet install-freecad`, and the launcher
   when it finds no FreeCAD at a terminal, download FreeCAD's official release for the platform from
   FreeCAD's GitHub releases, check it against GitHub's SHA-256 digest and install it per user where
   `candidates()` looks (see [install.md](install.md)).
 - **Starting it** (`desktop/engine.py`). FreeCAD runs `engine_boot.py`, which gets everything through
-  the environment (`CAD_COPILOT_ROOT`, `CAD_COPILOT_ENGINE_ARGS`, `CAD_COPILOT_TOKEN`), calls
+  the environment (`OPENFILLET_ROOT`, `OPENFILLET_ENGINE_ARGS`, `OPENFILLET_TOKEN`), calls
   `cli.main` and then leaves with `os._exit`, because `freecadcmd` would otherwise drop to its
   interactive prompt. The engine's output goes to `<projects>/.app/engine.log`; the end of it is
   shown when a start fails.
 - **Headless commands** (`cli.run_in_freecad`). `chat`, `serve`, `bench` and `mcp` started in a Python
   that cannot import FreeCAD run again the same way, once their own checks of the command line and
   settings have passed (`cli.without_freecad`), so a mistake costs no FreeCAD start: the first candidate (the app's remembered engine
-  first) runs `engine_boot.py` with the command line in `CAD_COPILOT_ENGINE_ARGS`. On POSIX the process
+  first) runs `engine_boot.py` with the command line in `OPENFILLET_ENGINE_ARGS`. On POSIX the process
   `exec`s FreeCAD, so the client's stdin, stdout, stderr and process id carry straight through (MCP's
   stdio protocol needs nothing else); on Windows it waits and passes on the exit status. Outside FreeCAD
   every command defaults to the app's settings and projects (`config_path(standalone=True)`,
-  `data_dir(standalone=True)`), handed to FreeCAD as `CAD_COPILOT_CONFIG` and `CAD_COPILOT_DATA`.
+  `data_dir(standalone=True)`), handed to FreeCAD as `OPENFILLET_CONFIG` and `OPENFILLET_DATA`.
 - **Lifetime.** The launcher holds the engine's standard input as a lifeline: when the pipe closes
   (the launcher stops it, or dies), the engine stops running turns, saves and exits, so FreeCAD
   never keeps running unseen. The engine also exits (code 0) on **Quit** in the page
@@ -351,10 +351,10 @@ is the same page the web app serves, so there is one UI to maintain.
   the same projects.
 - **Session token.** The engine only listens on `127.0.0.1`, but other local users and programs can
   reach that. The launcher makes a random token per start; every request needs it in a cookie
-  (`cad_copilot_<port>`, HttpOnly, SameSite=Strict), which `GET /login?token=...` sets. A browser is
+  (`openfillet_<port>`, HttpOnly, SameSite=Strict), which `GET /login?token=...` sets. A browser is
   not given that address on its command line, where other users could read it: it opens
   `<projects>/.app/open.html`, a file only the user can read, which forwards to it. `serve` without
-  `--managed` makes its own token (or takes `$CAD_COPILOT_TOKEN`) and prints the `/login` address;
+  `--managed` makes its own token (or takes `$OPENFILLET_TOKEN`) and prints the `/login` address;
   `--open` goes through a private temporary file the same way. Requests whose `Origin` is not the
   server's own, and API requests a browser marks `Sec-Fetch-Site: cross-site`/`same-site`, are refused.
   Running Python without asking (`auto_approve_python`) can be switched off from the page but only
@@ -533,7 +533,7 @@ is the same page the web app serves, so there is one UI to maintain.
   recording); the tool calls go through the usual executor on the FreeCAD thread. The next chat turn
   goes through `_prepare_agent`, which swaps in the user's provider, tools and settings and keeps the
   history.
-- **Security.** Changes need an `X-CAD-Copilot` request header, which other web sites cannot send
+- **Security.** Changes need an `X-OpenFillet` request header, which other web sites cannot send
   without a CORS preflight that the server never grants. On a loopback address the `Host` header must
   be a loopback name (DNS-rebinding guard). Upload names are reduced to a plain file name, and file
   paths are checked against the project folder (symlinks resolved). Pages get a strict
@@ -609,7 +609,7 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
 ## Benchmark
 
 ```
- cad-copilot bench ── plan: tasks x profiles x repeats (or one run per cassette)
+ openfillet bench ── plan: tasks x profiles x repeats (or one run per cassette)
         │
         ├─ per run, in a worker process (sys.executable -c ..., killed after timeout + grace)
         │    fresh document (+ fixture) ─▶ create_agent() ─▶ Agent.run() per turn ─▶ save model.FCStd
@@ -634,16 +634,16 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
 - **Cassettes** wrap the provider's `HttpClient` (`post_json`, `stream_sse`, `get_json`), so every adapter
   is recorded and replayed the same way. Replay is sequential and checks only the URL and the number of
   messages per request, because tool results may differ slightly between FreeCAD versions.
-- **Reference solutions** (`cad_copilot/bench/suite/solutions/<id>.py`) run through the same pipeline (`--solutions`) and must
+- **Reference solutions** (`openfillet/bench/suite/solutions/<id>.py`) run through the same pipeline (`--solutions`) and must
   pass their task's checks; a FreeCAD test enforces it.
 
 ## MCP server
 
 ```
- MCP client ── stdio ──▶ cad-copilot mcp ─▶ McpServer ─▶ registry.execute ─▶ FreeCADContext (headless)
+ MCP client ── stdio ──▶ openfillet mcp ─▶ McpServer ─▶ registry.execute ─▶ FreeCADContext (headless)
                          (FreeCAD in this process, one thread)
 
- MCP client ── stdio ──▶ cad-copilot mcp --connect ──┐   relay: no FreeCAD needed
+ MCP client ── stdio ──▶ openfillet mcp --connect ──┐   relay: no FreeCAD needed
                                                      ▼
  MCP client ── Streamable HTTP (127.0.0.1, token) ──▶ McpHandler threads (FreeCAD GUI, mcp/http.py)
                                                      │ McpServer
@@ -664,7 +664,7 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
   change state outside an undo transaction (`CHANGES_STATE`) and the tools that write files (they take
   `overwrite`), which are also `destructiveHint`. Headless, `set_view` is the only tool that needs a 3D
   view; `capture_view` renders in software. The `freecad://context` resource is
-  `document_context()`, because clients don't get it attached to messages. The `cad_copilot` prompt is
+  `document_context()`, because clients don't get it attached to messages. The `openfillet` prompt is
   `build_system_prompt()` with an MCP note.
 - **Dual-era protocol.** Legacy clients (2024-11-05 to 2025-11-25) open with `initialize`, which
   negotiates the version: the client's if supported, otherwise the newest legacy one. Modern clients
@@ -679,7 +679,7 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
   FreeCAD is imported, `claim_stdout()` duplicates file descriptor 1 for protocol output, then points
   descriptor 1 (and `sys.stdout`) at stderr. Python prints, the FreeCAD console and C++ output all end
   up in the client's log instead of corrupting the stream.
-- **Headless lifecycle.** `cad-copilot mcp` handles one message at a time on the main thread, which is
+- **Headless lifecycle.** `openfillet mcp` handles one message at a time on the main thread, which is
   also the FreeCAD thread. It exits when stdin closes, or on SIGTERM (raised as a `BaseException`, so a
   tool in progress is rolled back rather than reported as a tool error), and then saves to `--save`.
   `--root` sets `FreeCADContext.file_root`, the web app's sandbox: every file tool (`io_tools.resolve_path`:
@@ -691,16 +691,16 @@ Design decisions, and the TechDraw behaviour behind them (checked on FreeCAD 1.0
   a time. The listener has its own `FreeCADContext(gui=True)`, so the panel's *Undo turn* is unaffected.
   Requests need `Authorization: Bearer <token>`. `Host` must be a loopback name, and an `Origin` header,
   if present, must be a loopback origin. The URL and the token go to
-  `<FreeCAD user data>/cad_copilot/mcp.json`, written with mode 0600. The token is reused across
+  `<FreeCAD user data>/openfillet/mcp.json`, written with mode 0600. The token is reused across
   restarts.
-- **Relay.** `cad-copilot mcp --connect` (`mcp/connect.py`) reads that file for every message, so it
+- **Relay.** `openfillet mcp --connect` (`mcp/connect.py`) reads that file for every message, so it
   follows FreeCAD restarts. It posts each message with the token and the mirrored headers, and writes
   the replies to stdout. When FreeCAD can't be reached, a request gets a JSON-RPC error that tells the
   user what to do. The relay only sends the token to 127.0.0.1.
 
 ## Adding a tool
 
-Create a module in `cad_copilot/tools/` (or add to an existing one) and register it in
+Create a module in `openfillet/tools/` (or add to an existing one) and register it in
 `tools/__init__.py`:
 
 ```python

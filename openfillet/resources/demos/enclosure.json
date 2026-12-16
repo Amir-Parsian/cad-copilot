@@ -1,0 +1,457 @@
+{
+ "format": 1,
+ "demo": "enclosure",
+ "order": 1,
+ "title": "Electronics enclosure",
+ "summary": "An 80 × 60 × 30 mm PETG enclosure with 2 mm walls, rounded corners and countersunk mounting holes, its mass, and an A4 drawing as PDF and SVG.",
+ "project": "Demo: electronics enclosure",
+ "prompts": [
+  "Make an 80 × 60 × 30 mm electronics enclosure with 2 mm walls, open at the top, 3 mm fillets on the outside vertical edges and four M3 countersunk mounting holes in the floor, 6 mm from the corners. Make it PETG and tell me what it weighs.",
+  "Make an A4 drawing of it with front, top, right and iso views, the overall dimensions and hole callouts, and export it as PDF and SVG."
+ ],
+ "samples": [],
+ "label": "scripted",
+ "source": "Scripted in tests/demo_scripts.py (not a model's output) and recorded with OpenFillet 0.1.0 on FreeCAD 26.3.0.",
+ "profile": {
+  "id": "scripted-demo",
+  "name": "Scripted demo",
+  "kind": "openai",
+  "model": "scripted-demo",
+  "base_url": "https://scripted-demo.invalid/v1",
+  "preset": "custom",
+  "api_key_env": "",
+  "max_tokens": 4000,
+  "stream": true,
+  "timeout": 600.0,
+  "options": {
+   "max_tokens_param": "max_tokens"
+  },
+  "context_window": 0
+ },
+ "recorded": "2026-12-11T16:55:07",
+ "interactions": [
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 2,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"I'll start from an 80 \\u00d7 \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"60 \\u00d7 30 mm block, round \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"its vertical edges, holl\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"ow it out from the top a\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"nd then drill the floor.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_200_0\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"box\\\", \\\"length\\\": 80, \\\"width\\\": 60, \\\"height\\\": 30, \\\"label\\\": \\\"Enclosure\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 4,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_400_0\", \"type\": \"function\", \"function\": {\"name\": \"get_topology\", \"arguments\": \"{\\\"object\\\": \\\"Box\\\", \\\"kind\\\": \\\"edges\\\", \\\"aligned\\\": \\\"z\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 6,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_600_0\", \"type\": \"function\", \"function\": {\"name\": \"fillet\", \"arguments\": \"{\\\"object\\\": \\\"Enclosure\\\", \\\"edges\\\": [\\\"Edge1\\\", \\\"Edge3\\\", \\\"Edge5\\\", \\\"Edge7\\\"], \\\"radius\\\": 3, \\\"label\\\": \\\"Enclosure fillets\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 8,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_800_0\", \"type\": \"function\", \"function\": {\"name\": \"get_topology\", \"arguments\": \"{\\\"object\\\": \\\"Fillet\\\", \\\"kind\\\": \\\"faces\\\", \\\"at\\\": \\\"max_z\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 10,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1000_0\", \"type\": \"function\", \"function\": {\"name\": \"shell\", \"arguments\": \"{\\\"object\\\": \\\"Enclosure fillets\\\", \\\"faces\\\": [\\\"Face2\\\"], \\\"thickness\\\": 2, \\\"label\\\": \\\"Enclosure shell\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 12,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1200_0\", \"type\": \"function\", \"function\": {\"name\": \"get_topology\", \"arguments\": \"{\\\"object\\\": \\\"Thickness\\\", \\\"kind\\\": \\\"faces\\\", \\\"at\\\": \\\"min_z\\\", \\\"aligned\\\": \\\"-z\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 14,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"The shell is done. Now t\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"he four M3 holes, counte\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"rsunk from below.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1400_0\", \"type\": \"function\", \"function\": {\"name\": \"hole\", \"arguments\": \"{\\\"object\\\": \\\"Enclosure shell\\\", \\\"face\\\": \\\"Face4\\\", \\\"positions\\\": [[6, 6, 0], [74, 6, 0], [6, 54, 0], [74, 54, 0]], \\\"size\\\": \\\"M3\\\", \\\"kind\\\": \\\"clearance\\\", \\\"through_all\\\": true, \\\"head\\\": \\\"countersink\\\", \\\"label\\\": \\\"Mounting holes\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 16,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1600_0\", \"type\": \"function\", \"function\": {\"name\": \"check_geometry\", \"arguments\": \"{\\\"object\\\": \\\"Holes\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_1600_1\", \"type\": \"function\", \"function\": {\"name\": \"set_material\", \"arguments\": \"{\\\"objects\\\": [\\\"Holes\\\"], \\\"material\\\": \\\"PETG\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 2, \"id\": \"call_1600_2\", \"type\": \"function\", \"function\": {\"name\": \"mass_properties\", \"arguments\": \"{\\\"objects\\\": [\\\"Holes\\\"]}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 20,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"The enclosure is ready: \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"80 \\u00d7 60 \\u00d7 30 mm outside,\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" 2 mm walls and floor, o\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"pen at the top, 3 mm fil\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"lets on the outside vert\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"ical edges (1 mm inside)\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \", and four M3 clearance \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"holes (3.4 mm, ISO 273 n\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"ormal fit) countersunk f\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"rom below, 6 mm from the\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" corners. The solid is v\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"alid. In PETG it weighs \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"about **31 g**.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 22,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_2200_0\", \"type\": \"function\", \"function\": {\"name\": \"create_drawing\", \"arguments\": \"{\\\"objects\\\": [\\\"Mounting holes\\\"], \\\"sheet\\\": \\\"A4\\\", \\\"views\\\": [\\\"front\\\", \\\"top\\\", \\\"right\\\", \\\"iso\\\"], \\\"title_block\\\": {\\\"title\\\": \\\"Electronics enclosure\\\", \\\"drawing_number\\\": \\\"DEMO-001\\\"}, \\\"label\\\": \\\"Enclosure drawing\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 24,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_2400_0\", \"type\": \"function\", \"function\": {\"name\": \"add_dimensions\", \"arguments\": \"{\\\"mode\\\": \\\"auto\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 26,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_2600_0\", \"type\": \"function\", \"function\": {\"name\": \"export_drawing\", \"arguments\": \"{\\\"path\\\": \\\"drawings/enclosure.pdf\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_2600_1\", \"type\": \"function\", \"function\": {\"name\": \"export_drawing\", \"arguments\": \"{\\\"path\\\": \\\"drawings/enclosure.svg\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 29,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"The A4 drawing has the f\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"ront, top, right and iso\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" views with the overall \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"dimensions and the hole \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"callout. It is in the fi\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"le list as `drawings/enc\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"losure.pdf` and `drawing\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"s/enclosure.svg` (the SV\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"G has a preview button).\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  }
+ ]
+}

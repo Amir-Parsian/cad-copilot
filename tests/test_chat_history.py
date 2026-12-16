@@ -10,17 +10,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from cad_copilot.config import Profile, Settings
-from cad_copilot.llm.base import ProviderError
-from cad_copilot.llm.types import ImageBlock, Message, TextBlock, ToolCall, ToolResult
-from cad_copilot.tools.registry import ToolOutput, string
-from cad_copilot.web.conversation import (
+from openfillet.config import Profile, Settings
+from openfillet.llm.base import ProviderError
+from openfillet.llm.types import ImageBlock, Message, TextBlock, ToolCall, ToolResult
+from openfillet.tools.registry import ToolOutput, string
+from openfillet.web.conversation import (
     IMAGE_REF, clean_notices, externalize_images, image_name, internalize_images, make_notice, notices_before,
     truncate, user_turns,
 )
-from cad_copilot.web.server import make_server
-from cad_copilot.web.service import FreeCADWorker, ProjectService, transcript_entries
-from cad_copilot.web.store import ProjectStore
+from openfillet.web.server import make_server
+from openfillet.web.service import FreeCADWorker, ProjectService, transcript_entries
+from openfillet.web.store import ProjectStore
 
 from test_web import Client, FakeBackend, FakeCtx, Scripted, make_registry, new_project
 
@@ -264,7 +264,7 @@ def test_errors_and_stops_are_kept_and_retry_runs_the_request_again(chat):
     def slow(request, on_event, cancel):
         while not cancel.cancelled:
             time.sleep(0.01)
-        from cad_copilot.llm.http import CancelledError
+        from openfillet.llm.http import CancelledError
         raise CancelledError()
 
     chat.provider.script = [slow]

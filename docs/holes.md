@@ -124,7 +124,7 @@ explicit dimensions.
 | M22 | 2.5 | 19.5 | 23 / 24 / 26 | 36 × 22.8 | – |
 | M24 | 3 | 21 | 25 / 26 / 28 | 40 × 24.8 | – |
 
-Sources (also documented in `cad_copilot/tools/standards.py`):
+Sources (also documented in `openfillet/tools/standards.py`):
 
 - Coarse pitch: ISO 261 / ISO 262.
 - Tap drill: ISO 2306 (6H), about nominal diameter minus pitch, rounded to a stock drill size.
@@ -214,7 +214,7 @@ All values in inches, with the stock drill. The tool works with them in millimet
 | 7/8 | 29/32 (.906) / 15/16 (.938) / 1-1/32 (1.031) | 1.375 × .906 | 1.698 |
 | 1 | 1-1/32 (1.031) / 1-3/32 (1.094) / 1-5/32 (1.156) | 1.625 × 1.031 | 1.948 |
 
-Sources (also documented in `cad_copilot/tools/standards.py`):
+Sources (also documented in `openfillet/tools/standards.py`):
 
 - Threads: ASME B1.1, Unified Inch Screw Threads (UNC, UNF and UNEF series, #0 to 1 in). Internal
   threads are class 2B. The 8-UN series starts at 1 in, where 1-8 UN is the same thread as 1-8 UNC.

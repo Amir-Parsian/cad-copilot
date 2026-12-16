@@ -4,7 +4,7 @@ Everything shown is the real app with a real FreeCAD; only the model is scripted
 
 1. starts the scripted demo model (``demo_model.py``: fixed tool calls over the OpenAI-compatible
    protocol, served on localhost; no API key, no network),
-2. starts the app's engine exactly as the desktop app does (FreeCAD running ``cad-copilot serve
+2. starts the app's engine exactly as the desktop app does (FreeCAD running ``openfillet serve
    --managed``, found by the desktop app's own FreeCAD discovery) with a fresh projects folder,
 3. drives the app's page in Chromium with Playwright (``capture.js``): a new project, the two requests,
    edges and a face picked in the 3D view with the mouse, the ribbon's Fillet form, search,
@@ -51,9 +51,9 @@ def log(text):
 
 
 def start_engine(freecad, config, data, logfile):
-    from cad_copilot.desktop import freecad as discovery
-    from cad_copilot.desktop.engine import free_port
-    from cad_copilot.desktop.launcher import login_url, start_engine as start
+    from openfillet.desktop import freecad as discovery
+    from openfillet.desktop.engine import free_port
+    from openfillet.desktop.launcher import login_url, start_engine as start
 
     engines = discovery.candidates(explicit=freecad)
     if not engines:
@@ -91,7 +91,7 @@ def capture_addon(freecad, config, out):
     if not program or not xvfb:
         log("skipping the add-on shot: %s not found" % ("xvfb-run" if program else "the FreeCAD GUI program"))
         return None
-    env = dict(os.environ, CAD_COPILOT_ROOT=ROOT, CAD_COPILOT_CONFIG=config, SHOT_OUT=out,
+    env = dict(os.environ, OPENFILLET_ROOT=ROOT, OPENFILLET_CONFIG=config, SHOT_OUT=out,
                SHOT_PROMPT=demo_model.PLATE_PROMPT, QT_QPA_PLATFORM="xcb", QT_SCALE_FACTOR="2",
                LC_ALL=os.environ.get("LC_ALL") or "C.UTF-8")
     cmd = [xvfb, "-a", "-s", "-screen 0 3200x2000x24", program, os.path.join(HERE, "addon_panel.py")]
@@ -197,7 +197,7 @@ def make_social(hero, region, path):
     body = font(["Inter-Regular.otf", "DejaVuSans.ttf", "Arial.ttf", "arial.ttf"], 25)
     small = font(["Inter-Medium.otf", "DejaVuSans.ttf", "Arial.ttf", "arial.ttf"], 19)
     left = 44
-    d.text((left, 176), "CAD Copilot", font=title, fill=(17, 24, 39))
+    d.text((left, 176), "OpenFillet", font=title, fill=(17, 24, 39))
     for i, line in enumerate(TAGLINE):
         d.text((left, 258 + i * 36), line, font=body, fill=(55, 65, 81))
     d.text((left, 430), "Open source · your choice of model", font=small, fill=(37, 99, 235))
@@ -240,7 +240,7 @@ def main(argv=None):
     ap.add_argument("--node", default=shutil.which("node") or "node", help="Node.js (default: node on PATH)")
     args = ap.parse_args(argv)
 
-    work = args.keep or tempfile.mkdtemp(prefix="cad-copilot-shots-")
+    work = args.keep or tempfile.mkdtemp(prefix="openfillet-shots-")
     raw, data = os.path.join(work, "raw"), os.path.join(work, "projects")
     for d in (raw, data):
         shutil.rmtree(d, ignore_errors=True)

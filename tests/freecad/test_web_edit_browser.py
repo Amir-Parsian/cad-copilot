@@ -1,7 +1,7 @@
 """The Properties panel's editors and the design tree's feature buttons in a real browser (Chromium via
-Playwright for Node), with the app served by ``cad-copilot serve`` on a real FreeCAD.
+Playwright for Node), with the app served by ``openfillet serve`` on a real FreeCAD.
 
-Skipped when node or its playwright package is missing. Screenshots go to $CAD_COPILOT_SHOTS (or the
+Skipped when node or its playwright package is missing. Screenshots go to $OPENFILLET_SHOTS (or the
 test's temporary folder)."""
 
 import json
@@ -34,7 +34,7 @@ TOKEN = "edit-test-token"  # serve never runs without a session token; requests 
 
 def _call(base, method, path, body=None, data=None, ctype="application/json"):
     port = urllib.parse.urlsplit(base).port
-    headers = {"X-CAD-Copilot": "1", "Cookie": "cad_copilot_%d=%s" % (port, TOKEN)}
+    headers = {"X-OpenFillet": "1", "Cookie": "openfillet_%d=%s" % (port, TOKEN)}
     if body is not None:
         data = json.dumps(body).encode()
     if data is not None:
@@ -79,9 +79,9 @@ def test_edit_properties_in_the_page(tmp_path, App):
     finally:
         App.closeDocument(doc.Name)
 
-    env = dict(os.environ, PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""), CAD_COPILOT_TOKEN=TOKEN)
+    env = dict(os.environ, PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""), OPENFILLET_TOKEN=TOKEN)
     server = subprocess.Popen(
-        [sys.executable, "-m", "cad_copilot", "--config", str(tmp_path / "config.json"), "serve", "--port", "0",
+        [sys.executable, "-m", "openfillet", "--config", str(tmp_path / "config.json"), "serve", "--port", "0",
          "--data", str(tmp_path / "data")],
         cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
@@ -106,7 +106,7 @@ def test_edit_properties_in_the_page(tmp_path, App):
         names = json.dumps(_call(base, "GET", "/api/projects/%s/tree" % pid))
         assert '"Pad"' in names and '"Pocket"' in names, names
 
-        out = os.environ.get("CAD_COPILOT_SHOTS") or str(tmp_path / "shots")
+        out = os.environ.get("OPENFILLET_SHOTS") or str(tmp_path / "shots")
         os.makedirs(out, exist_ok=True)
         run = subprocess.run(["node", os.path.join(HERE, "browser_edit.js")], cwd=HERE, capture_output=True, text=True,
                              timeout=300, env=dict(os.environ, URL=base + "/", LOGIN=login, PID=pid, OUT=out))

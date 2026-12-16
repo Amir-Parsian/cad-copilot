@@ -1,6 +1,6 @@
-# Releasing CAD Copilot
+# Releasing OpenFillet
 
-Releases go to [PyPI](https://pypi.org/project/cad-copilot/) as `cad-copilot` (an sdist and a
+Releases go to [PyPI](https://pypi.org/project/openfillet/) as `openfillet` (an sdist and a
 pure-Python wheel built with hatchling) through `.github/workflows/release.yml`. The workflow uses
 PyPI's [Trusted Publishing](https://docs.pypi.org/trusted-publishers/): PyPI trusts this repository's
 workflow through GitHub's OpenID Connect token, so no PyPI API token is created or stored anywhere.
@@ -13,9 +13,9 @@ workflow through GitHub's OpenID Connect token, so no PyPI API token is created 
 
    | Field | Value |
    |---|---|
-   | PyPI Project Name | `cad-copilot` |
+   | PyPI Project Name | `openfillet` |
    | Owner | `Amir-Parsian` |
-   | Repository name | `cad-copilot` |
+   | Repository name | `openfillet` |
    | Workflow name | `release.yml` |
    | Environment name | `pypi` |
 
@@ -30,19 +30,19 @@ workflow through GitHub's OpenID Connect token, so no PyPI API token is created 
    with environment name `testpypi`, and create a GitHub environment `testpypi`.
 
 4. **Check the installers' URLs.** `install.sh` and `install.ps1` are served from the `main` branch
-   (`https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.sh`), so they work once this
+   (`https://raw.githubusercontent.com/Amir-Parsian/openfillet/main/install.sh`), so they work once this
    is merged into `main` and the repository is public.
 
 ## Each release
 
-1. Set the version in `pyproject.toml`, `cad_copilot/__init__.py` and `package.xml` (they must agree;
+1. Set the version in `pyproject.toml`, `openfillet/__init__.py` and `package.xml` (they must agree;
    the workflow and `tests/test_packaging.py` check the first two), commit and push to `main`.
    A pre-release (`0.1.0a1`, `0.2.0rc1`) is the exception: `package.xml` keeps the version of the release
    it leads to. FreeCAD's Addon Manager reads a suffix as newer than the plain version (0.1.0 < 0.1.0a1),
    so with the suffix in the manifest the release itself would look like a step back. Add a section for
    the version to `CHANGELOG.md` (`tests/test_launch_assets.py` looks for it).
 2. Optional: *Actions → Release → Run workflow* with *publish: testpypi*, then try it:
-   `pipx install --index-url https://test.pypi.org/simple/ cad-copilot`.
+   `pipx install --index-url https://test.pypi.org/simple/ openfillet`.
 3. Tag and push the tag:
 
    ```bash
@@ -55,8 +55,8 @@ The workflow then:
 - builds the sdist and the wheel and runs `twine check --strict`; it stops if the tag and the version
   disagree;
 - installs the wheel into fresh environments on Linux (Python 3.8 and 3.13), macOS and Windows (3.8 and
-  3.13), runs `cad-copilot --version`, `--help`, `tools`, `profiles` and `--check` (which must name
-  `cad-copilot install-freecad` on a runner without FreeCAD), and checks the wheel holds every file of the
+  3.13), runs `openfillet --version`, `--help`, `tools`, `profiles` and `--check` (which must name
+  `openfillet install-freecad` on a runner without FreeCAD), and checks the wheel holds every file of the
   package (`tests/test_packaging.py`);
 - publishes to PyPI (environment `pypi`, waiting for your approval if you set a reviewer);
 - creates the GitHub release `vX.Y.Z` with generated notes and the sdist and wheel attached (tags with
@@ -69,10 +69,10 @@ the next version (yanking the bad one on PyPI if needed).
 
 ```bash
 python -m pip install build twine
-python -m build                     # dist/cad_copilot-X.Y.Z.tar.gz and dist/cad_copilot-X.Y.Z-py3-none-any.whl
+python -m build                     # dist/openfillet-X.Y.Z.tar.gz and dist/openfillet-X.Y.Z-py3-none-any.whl
 python -m twine check --strict dist/*
-CAD_COPILOT_WHEEL='dist/*.whl' python -m pytest -q tests/test_packaging.py
-CAD_COPILOT_SPEC="$PWD/dist/cad_copilot-X.Y.Z-py3-none-any.whl" sh install.sh   # the installer, with this wheel
+OPENFILLET_WHEEL='dist/*.whl' python -m pytest -q tests/test_packaging.py
+OPENFILLET_SPEC="$PWD/dist/openfillet-X.Y.Z-py3-none-any.whl" sh install.sh   # the installer, with this wheel
 ```
 
 The PyPI page shows the README, with its links to files in this repository and to its own sections

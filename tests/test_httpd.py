@@ -1,14 +1,14 @@
-"""The servers start without looking up their host's name (cad_copilot/httpd.py)."""
+"""The servers start without looking up their host's name (openfillet/httpd.py)."""
 
 import socket
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler
 
-from cad_copilot.desktop.engine import EngineControl
-from cad_copilot.httpd import QuickHTTPServer
-from cad_copilot.mcp.http import _HttpServer
-from cad_copilot.web.server import _WebServer
+from openfillet.desktop.engine import EngineControl
+from openfillet.httpd import QuickHTTPServer
+from openfillet.mcp.http import _HttpServer
+from openfillet.web.server import _WebServer
 
 
 def test_servers_start_without_a_name_lookup(monkeypatch):

@@ -1,14 +1,14 @@
-"""``cad-copilot chat --image FILE``: the headless runner sends images and PDFs with the first request."""
+"""``openfillet chat --image FILE``: the headless runner sends images and PDFs with the first request."""
 
 import pytest
 
-from cad_copilot import cli
-from cad_copilot.agent import Agent
-from cad_copilot.llm import ChatResponse, Message, ProviderConfig
-from cad_copilot.llm.base import Provider
-from cad_copilot.llm.types import STOP_END, TextBlock
-from cad_copilot.scene.png import encode_png
-from cad_copilot.tools import ToolContext, ToolRegistry
+from openfillet import cli
+from openfillet.agent import Agent
+from openfillet.llm import ChatResponse, Message, ProviderConfig
+from openfillet.llm.base import Provider
+from openfillet.llm.types import STOP_END, TextBlock
+from openfillet.scene.png import encode_png
+from openfillet.tools import ToolContext, ToolRegistry
 
 PDF = b"%PDF-1.7\n1 0 obj << /Type /Pages /Count 1 >> endobj\n2 0 obj << /Type /Page >> endobj\n%%EOF\n"
 
@@ -33,7 +33,7 @@ def run_chat(tmp_path, monkeypatch, App):
         providers.append(Recording(profile.model))
         return Agent(providers[-1], ToolRegistry(), ToolContext(), "s")
 
-    monkeypatch.setattr("cad_copilot.copilot.create_agent", fake_agent)
+    monkeypatch.setattr("openfillet.copilot.create_agent", fake_agent)
 
     def run(*argv):
         # the default profile is a local text-only model: use the Anthropic preset (it sees images)

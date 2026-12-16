@@ -11,12 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from cad_copilot import cli_consent
-from cad_copilot.bench.cassette import ReplayHttp
-from cad_copilot.config import Profile, Settings, load_settings, save_settings
-from cad_copilot.copilot import summary_provider
-from cad_copilot.llm import ChatRequest, Message, ProviderConfig, consent, create_provider
-from cad_copilot.llm.base import ConsentRequired
+from openfillet import cli_consent
+from openfillet.bench.cassette import ReplayHttp
+from openfillet.config import Profile, Settings, load_settings, save_settings
+from openfillet.copilot import summary_provider
+from openfillet.llm import ChatRequest, Message, ProviderConfig, consent, create_provider
+from openfillet.llm.base import ConsentRequired
 
 from conftest import FakeHttp
 
@@ -212,7 +212,7 @@ def test_only_the_consent_aware_code_reads_key_variables():
     """Regression guard: environment variables named by a profile are read in two places only, both
     after checking consent."""
     hits = []
-    for folder, _, files in os.walk(os.path.join(ROOT, "cad_copilot")):
+    for folder, _, files in os.walk(os.path.join(ROOT, "openfillet")):
         for name in files:
             if name.endswith(".py"):
                 path = os.path.join(folder, name)
@@ -220,7 +220,7 @@ def test_only_the_consent_aware_code_reads_key_variables():
                     for line in fh:
                         if re.search(r"\benviron(\.get\(|\[|\))[^\n]*(api_key_env|_API_KEY)", line):
                             hits.append(os.path.relpath(path, ROOT).replace(os.sep, "/"))
-    assert sorted(set(hits)) == ["cad_copilot/config.py", "cad_copilot/llm/base.py"], hits
+    assert sorted(set(hits)) == ["openfillet/config.py", "openfillet/llm/base.py"], hits
 
 
 # ----------------------------------------------------------------------
@@ -231,7 +231,7 @@ def test_cli_needs_consent_flag_or_stored_consent(store, capsys, monkeypatch):
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
     profile = Profile.from_preset("openai")
     assert cli_consent.require([profile], allow_remote=False) == 2
-    assert "cad-copilot consent --grant" in capsys.readouterr().err
+    assert "openfillet consent --grant" in capsys.readouterr().err
     assert cli_consent.require([profile], allow_remote=True) is None
     err = capsys.readouterr().err
     assert "api.openai.com" in err and "screenshots" in err
@@ -258,7 +258,7 @@ def test_consent_command(tmp_path, capsys):
     save_settings(Settings.default(), config)
     previous = consent.set_store(None)
     try:
-        from cad_copilot.cli import main
+        from openfillet.cli import main
 
         assert main(["--config", config, "consent", "--grant", "OpenAI", "--yes"]) == 0
         out = capsys.readouterr().out

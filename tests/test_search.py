@@ -7,11 +7,11 @@ import subprocess
 
 import pytest
 
-from cad_copilot.web import search
-from cad_copilot.web.features import features_public, FEATURES
+from openfillet.web import search
+from openfillet.web.features import features_public, FEATURES
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SEARCH_JS = os.path.join(ROOT, "cad_copilot", "web", "static", "search.js")
+SEARCH_JS = os.path.join(ROOT, "openfillet", "web", "static", "search.js")
 
 
 def catalog():

@@ -6,9 +6,9 @@ import zlib
 
 import pytest
 
-from cad_copilot.tools import build_registry
-from cad_copilot.tools import drawing_sheet as ds
-from cad_copilot.tools.drawing_geometry import (
+from openfillet.tools import build_registry
+from openfillet.tools import drawing_sheet as ds
+from openfillet.tools.drawing_geometry import (
     dxf_entity_counts,
     group_holes,
     hole_callout,

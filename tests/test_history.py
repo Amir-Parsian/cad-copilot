@@ -9,11 +9,11 @@ import zipfile
 
 import pytest
 
-from cad_copilot.llm.types import ToolCall
-from cad_copilot.scene.png import encode_png
-from cad_copilot.web.conversations import ConversationArchive
-from cad_copilot.web.history import ModelHistory, fingerprint
-from cad_copilot.web.service import HISTORY_PREFIX
+from openfillet.llm.types import ToolCall
+from openfillet.scene.png import encode_png
+from openfillet.web.conversations import ConversationArchive
+from openfillet.web.history import ModelHistory, fingerprint
+from openfillet.web.service import HISTORY_PREFIX
 
 from test_web import blocking, command_registry, new_project, web  # noqa: F401 - the fixture
 

@@ -3,8 +3,8 @@ request runs again, and capture_view's pictures are kept as files."""
 
 import os
 
-from cad_copilot.llm.types import ToolCall
-from cad_copilot.web.conversation import IMAGE_NAME
+from openfillet.llm.types import ToolCall
+from openfillet.web.conversation import IMAGE_NAME
 
 from test_web_freecad import BOX_VOLUME, chat, plate_step, upload, volume_of, web  # noqa: F401
 

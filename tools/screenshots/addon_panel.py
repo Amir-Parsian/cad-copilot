@@ -1,9 +1,9 @@
 """Screenshot of the FreeCAD add-on: the copilot's chat panel docked in FreeCAD's own window.
 
-Run inside the FreeCAD GUI by make_screenshots.py (under Xvfb), with CAD_COPILOT_CONFIG naming a settings
+Run inside the FreeCAD GUI by make_screenshots.py (under Xvfb), with OPENFILLET_CONFIG naming a settings
 file whose profile talks to the scripted demo model, and SHOT_OUT the PNG to write:
 
-    CAD_COPILOT_ROOT=$PWD CAD_COPILOT_CONFIG=... SHOT_OUT=addon.png SHOT_PROMPT="..." \\
+    OPENFILLET_ROOT=$PWD OPENFILLET_CONFIG=... SHOT_OUT=addon.png SHOT_PROMPT="..." \\
         xvfb-run -a -s "-screen 0 1600x1000x24" freecad tools/screenshots/addon_panel.py
 
 The panel sends the prompt as a user would; the add-on's own agent calls the model and runs the tools in
@@ -15,7 +15,7 @@ import sys
 import time
 import traceback
 
-ROOT = os.environ.get("CAD_COPILOT_ROOT") or os.getcwd()
+ROOT = os.environ.get("OPENFILLET_ROOT") or os.getcwd()
 OUT = os.path.abspath(os.environ.get("SHOT_OUT") or "addon.png")
 PROMPT = os.environ.get("SHOT_PROMPT") or "Make a 120 x 80 x 10 mm aluminium mounting plate"
 if ROOT not in sys.path:
@@ -37,8 +37,8 @@ def finish(ok, error=None):
 
 def start():
     try:
-        from cad_copilot.gui import commands
-        from cad_copilot.gui.panel import get_dock, show_panel
+        from openfillet.gui import commands
+        from openfillet.gui.panel import get_dock, show_panel
 
         commands.register()
         commands.install_global_menu()

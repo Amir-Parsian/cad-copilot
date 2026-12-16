@@ -4,9 +4,9 @@ import math
 
 import pytest
 
-from cad_copilot.tools.drawing_budget import DEFAULT_TIME_BUDGET, DrawingBudget, iso_estimate
-from cad_copilot.tools.drawing_geometry import ViewGeom, edge_info
-from cad_copilot.tools.drawing_pages import _update
+from openfillet.tools.drawing_budget import DEFAULT_TIME_BUDGET, DrawingBudget, iso_estimate
+from openfillet.tools.drawing_geometry import ViewGeom, edge_info
+from openfillet.tools.drawing_pages import _update
 
 
 class Clock:

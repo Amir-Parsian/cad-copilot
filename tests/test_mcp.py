@@ -14,11 +14,11 @@ import urllib.request
 
 import pytest
 
-from cad_copilot.cli import build_parser
-from cad_copilot.llm.types import ImageBlock
-from cad_copilot.mcp import connect
-from cad_copilot.mcp.http import decode_header_value, encode_header_value, endpoint_url, make_http_server
-from cad_copilot.mcp.server import (
+from openfillet.cli import build_parser
+from openfillet.llm.types import ImageBlock
+from openfillet.mcp import connect
+from openfillet.mcp.http import decode_header_value, encode_header_value, endpoint_url, make_http_server
+from openfillet.mcp.server import (
     CONTEXT_URI,
     LEGACY_VERSIONS,
     META_CLIENT_CAPABILITIES,
@@ -30,8 +30,8 @@ from cad_copilot.mcp.server import (
     serve_stdio,
     server_instructions,
 )
-from cad_copilot.tools import ToolContext, ToolError, ToolOutput, ToolRegistry, build_registry
-from cad_copilot.tools.registry import boolean, num, string
+from openfillet.tools import ToolContext, ToolError, ToolOutput, ToolRegistry, build_registry
+from openfillet.tools.registry import boolean, num, string
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODERN = MODERN_VERSIONS[0]
@@ -89,7 +89,7 @@ def fake_registry():
 def make_server(gui=False, **kw):
     ctx = FakeCtx(gui)
     kw.setdefault("context_builder", lambda: "<freecad_context>\nobjects: %s\n</freecad_context>" % ", ".join(ctx.objects))
-    kw.setdefault("prompt_builder", lambda: "You are CAD Copilot.")
+    kw.setdefault("prompt_builder", lambda: "You are OpenFillet.")
     kw.setdefault("instructions", "Use the tools.")
     kw.setdefault("log", lambda text: None)
     return McpServer(fake_registry(), ctx, **kw)
@@ -135,7 +135,7 @@ def test_handshake_and_version_negotiation():
     init = out[0]["result"]
     assert init["protocolVersion"] == "2025-06-18"
     assert init["capabilities"] == {"tools": {}, "resources": {}, "prompts": {}}
-    assert init["serverInfo"]["name"] == "cad-copilot" and init["serverInfo"]["version"]
+    assert init["serverInfo"]["name"] == "openfillet" and init["serverInfo"]["version"]
     assert init["instructions"] == "Use the tools."
     assert out[1]["result"] == {}  # the official SDK requires exactly {} for a legacy ping
     assert out[2]["result"]["protocolVersion"] == LEGACY_VERSIONS[0]  # unsupported: the newest we implement
@@ -228,7 +228,7 @@ def test_resources_and_prompts():
     server.ctx.objects.append("Box")
     out = run_stdio(server, req(1, "resources/list"), req(2, "resources/read", {"uri": CONTEXT_URI}),
                     req(3, "resources/read", {"uri": "freecad://nope"}), req(4, "resources/templates/list"),
-                    req(5, "prompts/list"), req(6, "prompts/get", {"name": "cad_copilot"}),
+                    req(5, "prompts/list"), req(6, "prompts/get", {"name": "openfillet"}),
                     req(7, "prompts/get", {"name": "other"}))
     by_id = {m["id"]: m for m in out}
     assert [r["uri"] for r in by_id[1]["result"]["resources"]] == [CONTEXT_URI]
@@ -239,9 +239,9 @@ def test_resources_and_prompts():
     assert all(set(m["result"]) & {"resultType", "ttlMs", "cacheScope", "_meta"} == set() for m in out if "result" in m)
     assert by_id[3]["error"]["code"] == -32002  # legacy client: the code before 2026-07-28
     assert by_id[4]["result"]["resourceTemplates"] == []
-    assert [p["name"] for p in by_id[5]["result"]["prompts"]] == ["cad_copilot"]
+    assert [p["name"] for p in by_id[5]["result"]["prompts"]] == ["openfillet"]
     messages = by_id[6]["result"]["messages"]
-    assert messages == [{"role": "user", "content": {"type": "text", "text": "You are CAD Copilot."}}]
+    assert messages == [{"role": "user", "content": {"type": "text", "text": "You are OpenFillet."}}]
     assert by_id[7]["error"]["code"] == -32602
 
 
@@ -288,7 +288,7 @@ def test_modern_stateless_requests():
     assert discover["supportedVersions"] == [MODERN]
     assert discover["capabilities"]["tools"] == {} and discover["instructions"] == "Use the tools."
     assert discover["resultType"] == "complete" and discover["cacheScope"] == "private" and discover["ttlMs"] > 0
-    assert discover["_meta"][META_SERVER_INFO]["name"] == "cad-copilot"
+    assert discover["_meta"][META_SERVER_INFO]["name"] == "openfillet"
     listed = by_id[2]["result"]
     assert listed["resultType"] == "complete" and listed["ttlMs"] > 0 and listed["_meta"][META_SERVER_INFO]
     assert by_id[3]["result"]["isError"] is False and by_id[3]["result"]["resultType"] == "complete"
@@ -311,7 +311,7 @@ def test_executor_runs_tools_and_context():
 
     server = make_server(executor=Recorder())
     run_stdio(server, call(1, "create_primitive", {"size": 1}), req(2, "resources/read", {"uri": CONTEXT_URI}),
-              req(3, "prompts/get", {"name": "cad_copilot"}))
+              req(3, "prompts/get", {"name": "openfillet"}))
     assert calls == ["execute", "<lambda>", "<lambda>"]
 
 
@@ -319,7 +319,7 @@ def test_guidance_texts():
     text = server_instructions("1.0.2", gui=False, root="/work/cad")
     assert "FreeCAD 1.0.2" in text and "freecad://context" in text and "/work/cad" in text
     prompt = copilot_prompt("1.0.2", "Always use PartDesign.", gui=True)
-    assert "You are CAD Copilot" in prompt and "freecad://context" in prompt
+    assert "You are OpenFillet" in prompt and "freecad://context" in prompt
     assert prompt.rstrip().endswith("Always use PartDesign.")  # the user's instructions come last
 
 
@@ -380,16 +380,16 @@ class Console:
 
 
 def test_cli_stdout_carries_only_protocol_messages(tmp_path):
-    """`python -m cad_copilot mcp` with a noisy fake FreeCAD: every stray print ends up on stderr."""
+    """`python -m openfillet mcp` with a noisy fake FreeCAD: every stray print ends up on stderr."""
     fake = tmp_path / "fakefc"
     fake.mkdir()
     (fake / "FreeCAD.py").write_text(textwrap.dedent(FAKE_FREECAD))
     env = dict(os.environ, FREECAD_LIB=str(fake), FAKE_USER_DATA=str(tmp_path / "data"),
-               CAD_COPILOT_CONFIG=str(tmp_path / "config.json"), PYTHONPATH=ROOT)
+               OPENFILLET_CONFIG=str(tmp_path / "config.json"), PYTHONPATH=ROOT)
     saved = tmp_path / "out.FCStd"
     messages = [INIT, req(2, "tools/list"), call(3, "recompute"), call(4, "get_document_info"),
                 req(5, "resources/read", {"uri": CONTEXT_URI})]
-    proc = subprocess.run([sys.executable, "-m", "cad_copilot", "mcp", "--save", str(saved)],
+    proc = subprocess.run([sys.executable, "-m", "openfillet", "mcp", "--save", str(saved)],
                           input="".join(json.dumps(m) + "\n" for m in messages).encode(), env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, cwd=str(tmp_path))
     stdout, stderr = proc.stdout.decode(), proc.stderr.decode()
@@ -403,10 +403,10 @@ def test_cli_stdout_carries_only_protocol_messages(tmp_path):
 
 
 def test_cli_rejects_bad_options(tmp_path):
-    env = dict(os.environ, PYTHONPATH=ROOT, CAD_COPILOT_CONFIG=str(tmp_path / "c.json"))
+    env = dict(os.environ, PYTHONPATH=ROOT, OPENFILLET_CONFIG=str(tmp_path / "c.json"))
     for argv, message in ((["--connect", "--root", "x"], "cannot be combined with --connect"),
                           (["--root", str(tmp_path / "missing")], "is not a folder")):
-        proc = subprocess.run([sys.executable, "-m", "cad_copilot", "mcp"] + argv, input=b"", env=env,
+        proc = subprocess.run([sys.executable, "-m", "openfillet", "mcp"] + argv, input=b"", env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         assert proc.returncode == 2 and proc.stdout == b"" and message in proc.stderr.decode()
 
@@ -539,7 +539,7 @@ def test_header_value_encoding():
 # ----------------------------------------------------------------------
 
 def test_connection_file(tmp_path, monkeypatch):
-    path = str(tmp_path / "FreeCAD" / "v1-1" / "cad_copilot" / "mcp.json")
+    path = str(tmp_path / "FreeCAD" / "v1-1" / "openfillet" / "mcp.json")
     token = connect.new_token()
     connect.write_connection(path, "http://127.0.0.1:8766/mcp", token)
     if os.name != "nt":
@@ -561,7 +561,7 @@ def test_connection_file(tmp_path, monkeypatch):
     text = connect.client_setup("http://127.0.0.1:8766/mcp", token, path)
     assert "claude mcp add --transport http" in text and "Bearer " + token in text
     stdio = json.loads(text[text.index("{"):])
-    assert stdio["mcpServers"]["freecad"]["args"] == ["-m", "cad_copilot", "mcp", "--connect", path]
+    assert stdio["mcpServers"]["freecad"]["args"] == ["-m", "openfillet", "mcp", "--connect", path]
     assert stdio["mcpServers"]["freecad"]["env"]["PYTHONPATH"] == ROOT
 
 

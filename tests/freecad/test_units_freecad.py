@@ -55,7 +55,7 @@ def test_pad_and_sketch_values_are_read_back_exactly(run, doc, schema):
 
 
 def test_angles_spreadsheets_and_raw_quantities(run, doc, schema, App):
-    from cad_copilot.tools.registry import to_text
+    from openfillet.tools.registry import to_text
 
     run("create_primitive", kind="cylinder", radius=5, height=10)
     run("set_property", object="Cylinder", property="Angle", value="45.125 deg")
@@ -66,7 +66,7 @@ def test_angles_spreadsheets_and_raw_quantities(run, doc, schema, App):
 
 
 def test_properties_panel_keeps_the_users_unit_without_rounding(doc, schema):
-    from cad_copilot.scene.properties import display_value
+    from openfillet.scene.properties import display_value
 
     box = doc.addObject("Part::Box", "Box")
     box.Length = 3.175

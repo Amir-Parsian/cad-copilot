@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cad_copilot.scene.appearance import (
+from openfillet.scene.appearance import (
     COLOR_PROPERTY,
     PALETTE,
     TRANSPARENCY_PROPERTY,
@@ -19,9 +19,9 @@ from cad_copilot.scene.appearance import (
     read_fcstd_appearance,
     store_appearance,
 )
-from cad_copilot.scene.model import U32, Scene, SceneObject
-from cad_copilot.scene.png import decode_png, encode_png
-from cad_copilot.scene.raster import VIEWS, Camera, RenderTimeout, render, render_png
+from openfillet.scene.model import U32, Scene, SceneObject
+from openfillet.scene.png import decode_png, encode_png
+from openfillet.scene.raster import VIEWS, Camera, RenderTimeout, render, render_png
 
 DATA = os.path.join(os.path.dirname(__file__), "data")
 

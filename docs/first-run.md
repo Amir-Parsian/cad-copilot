@@ -18,7 +18,7 @@ properties, change it with the toolbar (Fillet, Hole, Material, Measure, ...) an
 format. Nothing is sent to a model provider and no API key is needed.
 
 The page says this wherever a demo appears: the welcome screen, and a banner across every demo project
-(*Recorded demo · scripted replies*, which you can fold). The demos that ship with CAD Copilot are
+(*Recorded demo · scripted replies*, which you can fold). The demos that ship with OpenFillet are
 **scripted**: their replies were written as a script (`tests/demo_scripts.py`), not produced by a model,
 and recorded by running that script through the app with FreeCAD. A demo recorded from a real model would
 say *replies recorded from* and the model's name.
@@ -33,10 +33,10 @@ Each card (electronics enclosure, mounting bracket, flange with bolt circle, sha
 DXF, engineering drawing of a part, modify an uploaded STEP) creates a project and writes a starter
 request into the message box. Nothing is sent: adjust the numbers and press **Send**. Cards that start
 from your own file say so (*Starts from your part*); upload it first, or choose **Try it with a sample
-file** to start with a sample that comes with CAD Copilot. A new, empty project shows the same requests
+file** to start with a sample that comes with OpenFillet. A new, empty project shows the same requests
 as buttons above the message box.
 
-The cards come from `cad_copilot/web/templates.py`. Each names the tools its request needs: a card whose
+The cards come from `openfillet/web/templates.py`. Each names the tools its request needs: a card whose
 tools are turned off in **Settings → Behaviour** says so.
 
 ## Without a model
@@ -52,7 +52,7 @@ chat shows a **Connect a model** card instead of an error, and your message stay
 
 ## Demo files
 
-Demos live in `cad_copilot/resources/demos/<id>.json`, sample files in `cad_copilot/resources/samples`.
+Demos live in `openfillet/resources/demos/<id>.json`, sample files in `openfillet/resources/samples`.
 A demo file is a benchmark cassette (see [docs/benchmark.md](benchmark.md)) with a few more fields:
 
 ```json
@@ -64,7 +64,7 @@ A demo file is a benchmark cassette (see [docs/benchmark.md](benchmark.md)) with
 ```
 
 `prompts` are your side of the conversation, one per turn; `samples` are uploaded (and imported) before
-the first turn. `cad_copilot/web/demos.py` builds the provider the recording was made with and replaces
+the first turn. `openfillet/web/demos.py` builds the provider the recording was made with and replaces
 its HTTP client with a replay that serves the recorded responses in order, with a short pause before
 each reply and the text streamed in small steps. Replay checks that each request is the next one in the
 recording and has the same number of messages, so a demo always plays in a new project. Scripted demos
@@ -74,9 +74,9 @@ To re-record the shipped demos after changing a tool they use (the FreeCAD test
 `tests/freecad/test_demos_freecad.py` fails when one no longer replays cleanly):
 
 ```bash
-/path/to/freecad/python tests/demo_scripts.py --record cad_copilot/resources/demos
+/path/to/freecad/python tests/demo_scripts.py --record openfillet/resources/demos
 # or
-FREECAD_LIB=/path/to/freecad/lib python tests/demo_scripts.py --record cad_copilot/resources/demos
+FREECAD_LIB=/path/to/freecad/lib python tests/demo_scripts.py --record openfillet/resources/demos
 ```
 
 A real model's conversation can be shipped the same way: `record()` in `tests/demo_scripts.py` takes the

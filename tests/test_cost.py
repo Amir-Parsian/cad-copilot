@@ -7,19 +7,19 @@ import struct
 
 import pytest
 
-from cad_copilot.agent import Agent, AgentSettings
-from cad_copilot.agent.toolsets import GROUPS, LOAD_TOOL
-from cad_copilot.agent.usage import Budget, CostMeter, Tally, UsageLedger, usage_report
-from cad_copilot.bench import costs
-from cad_copilot.cli import cost_line
-from cad_copilot.config import Settings
-from cad_copilot.copilot import budget_from
-from cad_copilot.llm import ChatRequest, ChatResponse, Message, ProviderConfig, ToolSpec, create_provider
-from cad_copilot.llm.base import Provider
-from cad_copilot.llm.pricing import PRICE_KEYS, Price, format_usd, normalize_model, price_for
-from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, ImageBlock, TextBlock, ToolCall, ToolResult, Usage
-from cad_copilot.tools import ToolContext, ToolRegistry
-from cad_copilot.tools.registry import compact_description, num
+from openfillet.agent import Agent, AgentSettings
+from openfillet.agent.toolsets import GROUPS, LOAD_TOOL
+from openfillet.agent.usage import Budget, CostMeter, Tally, UsageLedger, usage_report
+from openfillet.bench import costs
+from openfillet.cli import cost_line
+from openfillet.config import Settings
+from openfillet.copilot import budget_from
+from openfillet.llm import ChatRequest, ChatResponse, Message, ProviderConfig, ToolSpec, create_provider
+from openfillet.llm.base import Provider
+from openfillet.llm.pricing import PRICE_KEYS, Price, format_usd, normalize_model, price_for
+from openfillet.llm.types import STOP_END, STOP_TOOL_USE, ImageBlock, TextBlock, ToolCall, ToolResult, Usage
+from openfillet.tools import ToolContext, ToolRegistry
+from openfillet.tools.registry import compact_description, num
 
 
 # ----------------------------------------------------------------------
@@ -392,7 +392,7 @@ def test_openai_prompt_cache_key():
         return p.build_body(ChatRequest("system", conversation(1), TOOLS), True)
 
     key = body("https://api.openai.com/v1")["prompt_cache_key"]
-    assert key.startswith("cad-copilot-") and len(key) <= 64
+    assert key.startswith("openfillet-") and len(key) <= 64
     assert body("https://api.openai.com/v1")["prompt_cache_key"] == key  # stable
     other = create_provider(ProviderConfig(kind="openai", model="gpt-5", api_key="k", base_url="https://api.openai.com/v1"))
     assert other.build_body(ChatRequest("other system", conversation(1), TOOLS), True)["prompt_cache_key"] != key

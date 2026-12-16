@@ -3,7 +3,7 @@
 [CADGenBench](https://github.com/huggingface/cadgenbench) is a public benchmark by Hugging Face and Mecado
 that scores AI-made mechanical parts against private ground truth on a leaderboard
 ([Space](https://huggingface.co/spaces/HuggingAI4Engineering/CADGenBench)). It is tool-agnostic: any system
-that writes STEP files can take part. CAD Copilot has an adapter that runs its samples and packages a
+that writes STEP files can take part. OpenFillet has an adapter that runs its samples and packages a
 submission. **Nothing has been submitted**, and this page has no scores: the owner runs it with API keys
 and uploads the zip.
 
@@ -41,12 +41,12 @@ hf download HuggingAI4Engineering/cadgenbench-data --repo-type dataset --local-d
 #   (older huggingface_hub: huggingface-cli download ... same arguments)
 
 # 2. Check that the samples load (no FreeCAD or key needed)
-python -m cad_copilot bench --cadgenbench cadgenbench-data --list
+python -m openfillet bench --cadgenbench cadgenbench-data --list
 
 # 3. Run them with a vision-capable model profile (needs FreeCAD and the provider's API key)
 export ANTHROPIC_API_KEY=...
-python -m cad_copilot bench --cadgenbench cadgenbench-data --profile anthropic --jobs 2 \
-  --out cgb-results --submitter "Your Name" --submission-name "CAD Copilot (claude-...)"
+python -m openfillet bench --cadgenbench cadgenbench-data --profile anthropic --jobs 2 \
+  --out cgb-results --submitter "Your Name" --submission-name "OpenFillet (claude-...)"
 
 #    a few samples first:  --task 101 --task 201     only one family:  --category generation
 ```
@@ -81,7 +81,7 @@ get an empty folder, which the leaderboard scores as 0.
 
 `meta.json` has `agree_to_publish: false` unless you pass `--agree-to-publish`; the leaderboard rejects
 the zip until it is true. `submitter_name` defaults to your user name, `submission_name` to
-"CAD Copilot (<model>)" and `agent_url` to this repository.
+"OpenFillet (<model>)" and `agent_url` to this repository.
 
 ## Submitting (the owner's steps)
 
@@ -109,6 +109,6 @@ the zip until it is true. `submitter_name` defaults to your user name, `submissi
   can look at its own model (`capture_view`), which helps it compare with the drawing.
 - Editing samples also ship `renders/` of the start part; the adapter does not send them (the model can
   inspect the imported part with its tools). Adding them as images is a one-line change in
-  `cad_copilot/bench/cadgenbench.py` if it helps.
-- `description.yaml` is read with a small built-in parser (CAD Copilot uses only the standard library);
+  `openfillet/bench/cadgenbench.py` if it helps.
+- `description.yaml` is read with a small built-in parser (OpenFillet uses only the standard library);
   it covers the keys and styles the dataset uses. An unexpected file stops with a clear error.

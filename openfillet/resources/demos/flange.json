@@ -1,0 +1,277 @@
+{
+ "format": 1,
+ "demo": "flange",
+ "order": 2,
+ "title": "Flange with bolt circle",
+ "summary": "A 120 mm steel flange with a 40 mm bore, six M10 clearance holes on a 90 mm bolt circle and a chamfered rim.",
+ "project": "Demo: flange",
+ "prompts": [
+  "Make a flange 120 mm in diameter and 12 mm thick with a 40 mm centre bore and six M10 clearance holes on a 90 mm bolt circle. Chamfer the outer top edge 1 mm and make it S235 steel."
+ ],
+ "samples": [],
+ "label": "scripted",
+ "source": "Scripted in tests/demo_scripts.py (not a model's output) and recorded with OpenFillet 0.1.0 on FreeCAD 26.3.0.",
+ "profile": {
+  "id": "scripted-demo",
+  "name": "Scripted demo",
+  "kind": "openai",
+  "model": "scripted-demo",
+  "base_url": "https://scripted-demo.invalid/v1",
+  "preset": "custom",
+  "api_key_env": "",
+  "max_tokens": 4000,
+  "stream": true,
+  "timeout": 600.0,
+  "options": {
+   "max_tokens_param": "max_tokens"
+  },
+  "context_window": 0
+ },
+ "recorded": "2026-12-11T16:55:07",
+ "interactions": [
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 2,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"I'll make the disc and t\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"he bore first, then dril\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"l the bolt circle from t\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"he top face.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_200_0\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"cylinder\\\", \\\"radius\\\": 60, \\\"height\\\": 12, \\\"label\\\": \\\"Flange disc\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_200_1\", \"type\": \"function\", \"function\": {\"name\": \"create_primitive\", \"arguments\": \"{\\\"kind\\\": \\\"cylinder\\\", \\\"radius\\\": 20, \\\"height\\\": 12, \\\"label\\\": \\\"Bore\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 5,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_500_0\", \"type\": \"function\", \"function\": {\"name\": \"boolean\", \"arguments\": \"{\\\"operation\\\": \\\"cut\\\", \\\"base\\\": \\\"Cylinder\\\", \\\"tools\\\": [\\\"Cylinder001\\\"], \\\"label\\\": \\\"Flange\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 7,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_700_0\", \"type\": \"function\", \"function\": {\"name\": \"get_topology\", \"arguments\": \"{\\\"object\\\": \\\"Cut\\\", \\\"kind\\\": \\\"faces\\\", \\\"at\\\": \\\"max_z\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 9,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_900_0\", \"type\": \"function\", \"function\": {\"name\": \"hole\", \"arguments\": \"{\\\"object\\\": \\\"Flange\\\", \\\"face\\\": \\\"Face3\\\", \\\"size\\\": \\\"M10\\\", \\\"kind\\\": \\\"clearance\\\", \\\"through_all\\\": true, \\\"label\\\": \\\"Bolt holes\\\", \\\"positions\\\": [[45, 0, 12], [22.5, 38.9711, 12], [-22.5, 38.9711, 12], [-45, 0, 12], [-22.5, -38.9711, 12], [22.5, -38.9711, 12]]}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 11,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1100_0\", \"type\": \"function\", \"function\": {\"name\": \"get_topology\", \"arguments\": \"{\\\"object\\\": \\\"Holes\\\", \\\"kind\\\": \\\"edges\\\", \\\"at\\\": \\\"max_z\\\", \\\"type_filter\\\": \\\"Circle\\\", \\\"near\\\": [60, 0, 12], \\\"limit\\\": 1}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 13,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1300_0\", \"type\": \"function\", \"function\": {\"name\": \"chamfer\", \"arguments\": \"{\\\"object\\\": \\\"Bolt holes\\\", \\\"edges\\\": [\\\"Edge3\\\"], \\\"size\\\": 1, \\\"label\\\": \\\"Flange chamfer\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 15,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_1500_0\", \"type\": \"function\", \"function\": {\"name\": \"set_material\", \"arguments\": \"{\\\"objects\\\": [\\\"Chamfer\\\"], \\\"material\\\": \\\"S235\\\"}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"finish_reason\": null, \"delta\": {\"tool_calls\": [{\"index\": 1, \"id\": \"call_1500_1\", \"type\": \"function\", \"function\": {\"name\": \"mass_properties\", \"arguments\": \"{\\\"objects\\\": [\\\"Chamfer\\\"]}\"}}]}}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  },
+  {
+   "call": "stream_sse",
+   "url": "https://scripted-demo.invalid/v1/chat/completions",
+   "messages": 18,
+   "events": [
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"The flange is 120 mm acr\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"oss and 12 mm thick, wit\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"h a 40 mm bore and six M\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"10 clearance holes (11 m\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"m) on the 90 mm bolt cir\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"cle, 60\\u00b0 apart, and a 1 \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"mm chamfer on the outer \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"top edge. In S235 steel \"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"it weighs about **0.89 k\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"g**.\"}, \"finish_reason\": null}]}"
+    ],
+    [
+     null,
+     "{\"model\": \"scripted-demo\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}"
+    ],
+    [
+     null,
+     "[DONE]"
+    ]
+   ]
+  }
+ ]
+}

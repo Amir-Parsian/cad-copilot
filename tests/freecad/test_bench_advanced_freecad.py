@@ -13,13 +13,13 @@ import zipfile
 
 import pytest
 
-from cad_copilot.bench.checks import evaluate
-from cad_copilot.bench.measure import measure
-from cad_copilot.bench.runner import BenchOptions, FreeCADBackend, ProfileRef, run_bench
-from cad_copilot.bench.tasks import load_suite
+from openfillet.bench.checks import evaluate
+from openfillet.bench.measure import measure
+from openfillet.bench.runner import BenchOptions, FreeCADBackend, ProfileRef, run_bench
+from openfillet.bench.tasks import load_suite
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-TASKS = os.path.join(ROOT, "cad_copilot", "bench", "suite", "tasks")
+TASKS = os.path.join(ROOT, "openfillet", "bench", "suite", "tasks")
 CGB_DATA = os.path.join(ROOT, "tests", "data", "cadgenbench")
 
 
@@ -121,7 +121,7 @@ def test_cadgenbench_end_to_end_with_the_scripted_model(tmp_path, monkeypatch):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import scripted_model as SM
 
-    from cad_copilot.bench import cadgenbench as CGB
+    from openfillet.bench import cadgenbench as CGB
 
     scripts = {}  # first match wins: these go before edit-step-fillet, whose prompt starts the same way
     scripts["cgb-generation"] = ("Reproduce the geometry", [

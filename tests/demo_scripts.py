@@ -4,15 +4,15 @@ Each script stands in for a model: a fixed sequence of real tool calls and repli
 previous tool results, as a model would). It is not a model and knows nothing beyond these requests. The
 recorder plays each script through the web app's own service with a real FreeCAD (the same agent,
 tools and engine the app uses), records the model's side with ``RecordingHttp`` and writes it to
-``cad_copilot/resources/demos/<id>.json`` with ``"label": "scripted"``. The app replays those files
-(``cad_copilot/web/demos.py``) so people can watch the copilot work without an API key; the page says
+``openfillet/resources/demos/<id>.json`` with ``"label": "scripted"``. The app replays those files
+(``openfillet/web/demos.py``) so people can watch the copilot work without an API key; the page says
 that the replies are scripted.
 
 Re-record after changing a tool the scripts call (``tests/freecad/test_demos_freecad.py`` fails when a
 demo no longer replays cleanly)::
 
-    /path/to/freecad/python tests/demo_scripts.py --record cad_copilot/resources/demos
-    FREECAD_LIB=/path/to/freecad/lib python tests/demo_scripts.py --record cad_copilot/resources/demos
+    /path/to/freecad/python tests/demo_scripts.py --record openfillet/resources/demos
+    FREECAD_LIB=/path/to/freecad/lib python tests/demo_scripts.py --record openfillet/resources/demos
 
 A real model's conversation can be recorded the same way and shipped as a demo with
 ``"label": "recorded"``: see ``record()``.
@@ -228,7 +228,7 @@ class ScriptedHttp:
 
 
 def profile():
-    from cad_copilot.config import Profile
+    from openfillet.config import Profile
 
     return Profile(id="scripted-demo", name="Scripted demo", kind="openai", model=MODEL, base_url=BASE_URL,
                    api_key="none", max_tokens=4000, options={"max_tokens_param": "max_tokens"})
@@ -241,12 +241,12 @@ def record(demo_id, out_dir, data_dir, steps=None, prof=None, label="scripted", 
     instead; then pass ``label="recorded"``."""
     from dataclasses import asdict
 
-    from cad_copilot import __version__
-    from cad_copilot.bench.cassette import Cassette, RecordingHttp, sanitize_profile
-    from cad_copilot.config import Settings
-    from cad_copilot.copilot import make_provider
-    from cad_copilot.web.service import FreeCADBackend, FreeCADWorker, ProjectService
-    from cad_copilot.web.store import ProjectStore
+    from openfillet import __version__
+    from openfillet.bench.cassette import Cassette, RecordingHttp, sanitize_profile
+    from openfillet.config import Settings
+    from openfillet.copilot import make_provider
+    from openfillet.web.service import FreeCADBackend, FreeCADWorker, ProjectService
+    from openfillet.web.store import ProjectStore
 
     spec = DEMOS[demo_id]
     prof = prof or profile()
@@ -254,7 +254,7 @@ def record(demo_id, out_dir, data_dir, steps=None, prof=None, label="scripted", 
     meta = {"demo": demo_id, "order": spec["order"], "title": spec["title"], "summary": spec["summary"],
             "project": spec["project"], "prompts": spec["prompts"], "samples": spec["samples"], "label": label,
             "source": source or ("Scripted in tests/demo_scripts.py (not a model's output) and recorded with "
-                                 "CAD Copilot %s on FreeCAD %%s." % __version__),
+                                 "OpenFillet %s on FreeCAD %%s." % __version__),
             "profile": sanitize_profile(asdict(prof))}
     cassette = Cassette(meta)
 
@@ -293,7 +293,7 @@ def main(argv=None):
     ap.add_argument("--demo", action="append", help="only this demo (repeatable)")
     args = ap.parse_args(argv)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from cad_copilot.cli import find_freecad
+    from openfillet.cli import find_freecad
 
     if not find_freecad():
         print("FreeCAD is not importable; run this with FreeCAD's Python or set FREECAD_LIB.", file=sys.stderr)

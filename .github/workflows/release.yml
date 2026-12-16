@@ -36,10 +36,10 @@ jobs:
         id: version
         run: |
           version=$(python -c "import re; print(re.search(r'^version = \"([^\"]+)\"', open('pyproject.toml').read(), re.M).group(1))")
-          code=$(python -c "import cad_copilot; print(cad_copilot.__version__)")
+          code=$(python -c "import openfillet; print(openfillet.__version__)")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$version" != "$code" ]; then
-            echo "::error::pyproject.toml says $version but cad_copilot.__version__ is $code"; exit 1
+            echo "::error::pyproject.toml says $version but openfillet.__version__ is $code"; exit 1
           fi
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
             echo "::error::the tag $GITHUB_REF_NAME does not match version $version in pyproject.toml"; exit 1
@@ -88,26 +88,26 @@ jobs:
           "$py" -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
       - name: The commands work
         env:
-          CAD_COPILOT_CONFIG: ${{ runner.temp }}/config.json
-          CAD_COPILOT_DATA: ${{ runner.temp }}/projects
+          OPENFILLET_CONFIG: ${{ runner.temp }}/config.json
+          OPENFILLET_DATA: ${{ runner.temp }}/projects
         run: |
           set -x
-          cad-copilot --version
-          cad-copilot --help
-          cad-copilot install-freecad --help
-          test "$(cad-copilot tools | wc -l)" -gt 10
-          cad-copilot profiles
+          openfillet --version
+          openfillet --help
+          openfillet install-freecad --help
+          test "$(openfillet tools | wc -l)" -gt 10
+          openfillet profiles
           # served from the installed package, not from this checkout
-          (cd "$RUNNER_TEMP" && python -c "import cad_copilot.web.server as s, os; assert os.path.isfile(os.path.join(s.STATIC_DIR, 'app.js')), s.STATIC_DIR; print(s.STATIC_DIR)")
+          (cd "$RUNNER_TEMP" && python -c "import openfillet.web.server as s, os; assert os.path.isfile(os.path.join(s.STATIC_DIR, 'app.js')), s.STATIC_DIR; print(s.STATIC_DIR)")
           # no FreeCAD on the runner: --check says how to get it, with one command
           set +e
-          out=$(cad-copilot --check --window none 2>&1); status=$?
+          out=$(openfillet --check --window none 2>&1); status=$?
           set -e
           echo "$out"
-          test "$status" = 2 && echo "$out" | grep -q "cad-copilot install-freecad"
+          test "$status" = 2 && echo "$out" | grep -q "openfillet install-freecad"
       - name: The wheel holds everything the app needs
         env:
-          CAD_COPILOT_WHEEL: dist/*.whl
+          OPENFILLET_WHEEL: dist/*.whl
         run: python -m pytest -q tests/test_packaging.py
 
   pypi:
@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/cad-copilot/${{ needs.build.outputs.version }}/
+      url: https://pypi.org/project/openfillet/${{ needs.build.outputs.version }}/
     permissions:
       id-token: write  # Trusted Publishing: PyPI accepts this workflow's OIDC token instead of an API token
     steps:
@@ -134,7 +134,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: testpypi
-      url: https://test.pypi.org/project/cad-copilot/${{ needs.build.outputs.version }}/
+      url: https://test.pypi.org/project/openfillet/${{ needs.build.outputs.version }}/
     permissions:
       id-token: write
     steps:
@@ -169,6 +169,6 @@ jobs:
             gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes $pre \
-              --title "CAD Copilot ${TAG#v}" \
-              --notes "Install: \`pipx install cad-copilot==${TAG#v}\` or \`uv tool install cad-copilot==${TAG#v}\` (https://pypi.org/project/cad-copilot/${TAG#v}/)"
+              --title "OpenFillet ${TAG#v}" \
+              --notes "Install: \`pipx install openfillet==${TAG#v}\` or \`uv tool install openfillet==${TAG#v}\` (https://pypi.org/project/openfillet/${TAG#v}/)"
           fi

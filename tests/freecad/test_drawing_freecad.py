@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from cad_copilot.tools.drawing_geometry import dxf_entity_counts
+from openfillet.tools.drawing_geometry import dxf_entity_counts
 
 
 def approx(x, rel=1e-6):
@@ -188,7 +188,7 @@ def test_partdesign_tapped_holes_get_thread_callouts(run, doc, App):
 
 
 def test_drawing_in_context_and_document_info(run, doc, bracket, ctx):
-    from cad_copilot.agent.context import document_context
+    from openfillet.agent.context import document_context
 
     page = make_drawing(run, views=["front", "top"])
     run("add_dimensions")

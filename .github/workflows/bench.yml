@@ -5,7 +5,7 @@ name: Benchmark
 # the artifact include the pass-rate table for docs/results.md (bench-results/table.md).
 #
 # Secrets: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY (whichever the profiles need).
-# Optional secret CAD_COPILOT_BENCH_CONFIG: a whole settings file (config.json) with your own profiles,
+# Optional secret OPENFILLET_BENCH_CONFIG: a whole settings file (config.json) with your own profiles,
 # for example with price_in_per_mtok / price_out_per_mtok options for cost estimates. Without it the
 # default profiles are used: anthropic, openai, gemini (preset ids work as profile names).
 
@@ -56,7 +56,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          BENCH_CONFIG: ${{ secrets.CAD_COPILOT_BENCH_CONFIG }}
+          BENCH_CONFIG: ${{ secrets.OPENFILLET_BENCH_CONFIG }}
           PROFILES: ${{ inputs.profiles }}
           TASKS: ${{ inputs.tasks }}
           TIER: ${{ inputs.tier }}
@@ -74,19 +74,19 @@ jobs:
           for t in $TASKS; do args+=(--task "$t"); done
           if [ "$TIER" != "all" ]; then args+=(--tier "$TIER"); fi
           if [ "$RECORD" = "true" ]; then args+=(--record bench-results/cassettes); fi
-          python -m cad_copilot "${args[@]}"
+          python -m openfillet "${args[@]}"
       - name: Pass-rate table (for docs/results.md)
         if: ${{ !cancelled() }}
         run: |
-          python -m cad_copilot bench --table bench-results --table-out bench-results/table.md || exit 0
+          python -m openfillet bench --table bench-results --table-out bench-results/table.md || exit 0
           for by in category difficulty; do
-            python -m cad_copilot bench --table bench-results --by "$by" --table-out "bench-results/table-by-$by.md" || true
+            python -m openfillet bench --table bench-results --by "$by" --table-out "bench-results/table-by-$by.md" || true
           done
           {
             echo "## Pass-rate table"
             echo
             echo "Paste between the bench-results markers in docs/results.md, or download the artifact and run"
-            echo '`python -m cad_copilot bench --table bench-results --update docs/results.md`.'
+            echo '`python -m openfillet bench --table bench-results --update docs/results.md`.'
             echo
             cat bench-results/table.md
             echo

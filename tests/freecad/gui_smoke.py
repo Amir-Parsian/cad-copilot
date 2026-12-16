@@ -2,7 +2,7 @@
 
 Run inside the FreeCAD GUI (CI uses Xvfb):
 
-    CAD_COPILOT_ROOT=$PWD SMOKE_OUT=smoke xvfb-run -a freecad tests/freecad/gui_smoke.py
+    OPENFILLET_ROOT=$PWD SMOKE_OUT=smoke xvfb-run -a freecad tests/freecad/gui_smoke.py
 
 It exercises the worker thread, the main-thread tool executor, a GUI-only tool
 (capture_view), transcript rendering and the undo-turn action, then a second turn
@@ -23,12 +23,12 @@ import threading
 import time
 import traceback
 
-ROOT = os.environ.get("CAD_COPILOT_ROOT") or os.getcwd()
+ROOT = os.environ.get("OPENFILLET_ROOT") or os.getcwd()
 OUT = os.path.abspath(os.environ.get("SMOKE_OUT") or "smoke")
 os.makedirs(OUT, exist_ok=True)
-os.environ.setdefault("CAD_COPILOT_CONFIG", os.path.join(tempfile.mkdtemp(), "config.json"))
-os.environ.setdefault("CAD_COPILOT_MCP_CONNECTION", os.path.join(OUT, "mcp.json"))
-os.environ.setdefault("CAD_COPILOT_DATA", os.path.join(tempfile.mkdtemp(), "projects"))  # the desktop app's projects
+os.environ.setdefault("OPENFILLET_CONFIG", os.path.join(tempfile.mkdtemp(), "config.json"))
+os.environ.setdefault("OPENFILLET_MCP_CONNECTION", os.path.join(OUT, "mcp.json"))
+os.environ.setdefault("OPENFILLET_DATA", os.path.join(tempfile.mkdtemp(), "projects"))  # the desktop app's projects
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
@@ -62,15 +62,15 @@ def check(name, cond, detail=""):
 
 def start():
     try:
-        from cad_copilot.agent import Agent, AgentSettings
-        from cad_copilot.agent.context import document_context
-        from cad_copilot.gui import commands
-        from cad_copilot.gui.panel import get_dock, show_panel
-        from cad_copilot.llm import ChatResponse, Message, ProviderConfig
-        from cad_copilot.llm.base import Provider
-        from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall
-        from cad_copilot.tools import build_registry
-        from cad_copilot.tools.fc import FreeCADContext
+        from openfillet.agent import Agent, AgentSettings
+        from openfillet.agent.context import document_context
+        from openfillet.gui import commands
+        from openfillet.gui.panel import get_dock, show_panel
+        from openfillet.llm import ChatResponse, Message, ProviderConfig
+        from openfillet.llm.base import Provider
+        from openfillet.llm.types import STOP_END, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall
+        from openfillet.tools import build_registry
+        from openfillet.tools.fc import FreeCADContext
 
         commands.register()
         commands.install_global_menu()
@@ -162,7 +162,7 @@ def verify(panel, doc):
 
 def drawing_turn(panel, doc):
     """A drawing exported through the GUI; the 3D view must be active again afterwards."""
-    from cad_copilot.llm.types import ToolCall
+    from openfillet.llm.types import ToolCall
 
     state["phase"] = "drawing"
     pdf, svg = os.path.join(OUT, "drawing.pdf"), os.path.join(OUT, "drawing.svg")
@@ -214,8 +214,8 @@ def verify_drawing(panel, doc, before, pdf, svg):
 
 def assembly(ctx, doc):
     """Assembly tools in the GUI: joints get their view providers, render, and undo cleanly."""
-    from cad_copilot.llm.types import ToolCall
-    from cad_copilot.tools import build_registry
+    from openfillet.llm.types import ToolCall
+    from openfillet.tools import build_registry
 
     state["phase"] = "assembly"
     reg = build_registry()
@@ -252,7 +252,7 @@ def assembly(ctx, doc):
 
 def mcp_start(doc):
     state["phase"] = "mcp"
-    from cad_copilot.gui.mcp_listener import McpDialog, listener
+    from openfillet.gui.mcp_listener import McpDialog, listener
 
     url = listener().start(0)  # any free port
     check("mcp_listening", listener().running and url.startswith("http://127.0.0.1:"), url)
@@ -271,10 +271,10 @@ def mcp_start(doc):
 
 def run_client(messages, then, deadline=None):
     """Send messages through the relay from a worker thread; the main thread keeps serving FreeCAD."""
-    from cad_copilot.mcp.connect import Relay
+    from openfillet.mcp.connect import Relay
 
     replies = []
-    relay = Relay(os.environ["CAD_COPILOT_MCP_CONNECTION"])
+    relay = Relay(os.environ["OPENFILLET_MCP_CONNECTION"])
     for i, (method, params) in enumerate(messages):
         line = json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": method, "params": params}).encode()
         replies.append(line)
@@ -326,7 +326,7 @@ def mcp_select(doc, replies):
 
 
 def mcp_verify(doc, box, replies):
-    from cad_copilot.gui.mcp_listener import listener
+    from openfillet.gui.mcp_listener import listener
 
     by_id = {r.get("id"): r for r in replies}
     context = by_id[1]["result"]["contents"][0]["text"]
@@ -336,7 +336,7 @@ def mcp_verify(doc, box, replies):
     check("mcp_selection", box.Name in selection, selection)
     listener().stop()
     check("mcp_stopped", not listener().running)
-    from cad_copilot.gui.panel import get_dock
+    from openfillet.gui.panel import get_dock
 
     parity_start(get_dock().widget())
 
@@ -495,7 +495,7 @@ def parity_part(panel, ws, doc):
           list(rb.buttons))
     message = rb.run_form("material", {"material": "Aluminium 6061-T6"})
     check("material_set", "Aluminium 6061-T6" in message and " g." in message, message)
-    from cad_copilot.scene.ribbon import find_command
+    from openfillet.scene.ribbon import find_command
 
     mass = rb._result(find_command(rb.groups, "mass"))
     rows = dict(mass.rows)
@@ -560,7 +560,7 @@ def parity_search(panel, ws, doc):
 
 
 def parity_search_dialog(panel, ws, doc):
-    from cad_copilot.gui.search import SearchDialog, search_items
+    from openfillet.gui.search import SearchDialog, search_items
 
     dlg = SearchDialog(lambda: search_items(ws), Gui.getMainWindow())
     dlg.show()
@@ -582,12 +582,12 @@ def parity_search_dialog(panel, ws, doc):
 
 
 def parity_projects(panel, ws, doc):
-    from cad_copilot.llm.types import ToolCall
-    from cad_copilot.web import project_lock
+    from openfillet.llm.types import ToolCall
+    from openfillet.web import project_lock
 
     state["phase"] = "projects"
     session = ws.projects
-    check("projects_folder", session.folder == os.environ["CAD_COPILOT_DATA"], session.folder)
+    check("projects_folder", session.folder == os.environ["OPENFILLET_DATA"], session.folder)
     panel.new_chat()
     panel._add_entry("user", text="earlier question")
     project = session.create_from_active("Bracket", "A test bracket")
@@ -609,7 +609,7 @@ def parity_projects(panel, ws, doc):
 
 
 def parity_saved(panel, ws, doc, project, mtime):
-    from cad_copilot.agent.session import messages_from_json
+    from openfillet.agent.session import messages_from_json
 
     session = ws.projects
     model = session.store.model_path(project.id)
@@ -646,7 +646,7 @@ def parity_back(panel, ws, doc, project):
 
 
 def parity_reopen(panel, ws, project):
-    from cad_copilot.web import project_lock
+    from openfillet.web import project_lock
 
     session = ws.projects
     folder = session.project_dir(project.id)

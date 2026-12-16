@@ -7,10 +7,10 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from cad_copilot.drawing2d.dxf import read_dxf
-from cad_copilot.tools import drawing_annotations as annot
-from cad_copilot.tools import drawing_sheet as ds
-from cad_copilot.tools.drawing_dxf import CAP_HEIGHT, dxf_text, linetype_of, to_dxf
+from openfillet.drawing2d.dxf import read_dxf
+from openfillet.tools import drawing_annotations as annot
+from openfillet.tools import drawing_sheet as ds
+from openfillet.tools.drawing_dxf import CAP_HEIGHT, dxf_text, linetype_of, to_dxf
 
 SVG = "{http://www.w3.org/2000/svg}"
 

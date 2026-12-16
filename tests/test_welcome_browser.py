@@ -1,6 +1,6 @@
 """The welcome screen in a real browser (Chromium through Playwright for Node.js), with the fake CAD backend.
 
-Skipped when ``node`` or its ``playwright`` package is not installed. Set ``CAD_COPILOT_SCREENSHOTS`` to a
+Skipped when ``node`` or its ``playwright`` package is not installed. Set ``OPENFILLET_SCREENSHOTS`` to a
 folder to keep the screenshots it takes.
 """
 
@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from cad_copilot.tools import build_registry
+from openfillet.tools import build_registry
 from test_web import make_registry, web  # noqa: F401  (the fixture)
 from test_welcome import write_demo
 
@@ -50,7 +50,7 @@ def test_welcome_screen_in_a_browser(web, tmp_path):  # noqa: F811
     web.service.demo_pace = 0.2
     web.service.registry_factory = registry
     web.settings.active_profile = web.settings.profiles[1].id  # Anthropic without a key: no usable model
-    shots = os.environ.get("CAD_COPILOT_SCREENSHOTS") or str(tmp_path / "shots")
+    shots = os.environ.get("OPENFILLET_SCREENSHOTS") or str(tmp_path / "shots")
     os.makedirs(shots, exist_ok=True)
 
     run = subprocess.run([NODE, SCRIPT, web.client.base + "/", shots], capture_output=True, text=True, timeout=180)

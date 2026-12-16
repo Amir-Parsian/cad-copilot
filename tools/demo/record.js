@@ -1,8 +1,8 @@
-// Record the showcase demo: drive the real CAD Copilot app in Chromium the way a person would and keep
+// Record the showcase demo: drive the real OpenFillet app in Chromium the way a person would and keep
 // what the window shows.
 //
 // Started by make_demo.py, which starts the scripted demo model and the app's engine (FreeCAD running
-// `cad-copilot serve`, as the desktop app does) first. Usage: node record.js URL OUT_DIR SCRIPT.json
+// `openfillet serve`, as the desktop app does) first. Usage: node record.js URL OUT_DIR SCRIPT.json
 //
 // Writes OUT_DIR/frames/*.jpg (the browser's own screencast: a frame whenever the window changes) and
 // OUT_DIR/timeline.json: when each frame was shown, where the mouse was, the clicks, the captions, the

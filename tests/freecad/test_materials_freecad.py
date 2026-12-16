@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from cad_copilot.tools import materials as mat
+from openfillet.tools import materials as mat
 
 
 def approx(x, rel=1e-3):
@@ -209,7 +209,7 @@ def test_set_material_is_one_undo_step(run, doc):
 
 
 def test_context_shows_materials(run, doc, ctx):
-    from cad_copilot.agent.context import document_context
+    from openfillet.agent.context import document_context
 
     run("create_primitive", kind="box", length=100, width=50, height=10, label="Block")
     run("set_material", objects=["Block"], material="aluminium")

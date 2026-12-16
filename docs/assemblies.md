@@ -81,7 +81,7 @@ same for the project's model.
 
 - **FreeCAD 1.0 and newer**: everything above. The Assembly workbench's Python API changed after 1.0
   (joint references are rooted at the part instead of the assembly), and the copilot handles both.
-  All Assembly workbench calls are in `cad_copilot/tools/assembly_api.py`.
+  All Assembly workbench calls are in `openfillet/tools/assembly_api.py`.
 - **FreeCAD 1.0** (seen with 1.0.0; the current release doesn't have the problem): undoing the creation of a link or a
   joint corrupts the document, and FreeCAD can crash at the next change. To avoid that, `add_part` and `add_joint` create the new object in
   an undo step of its own, "Copilot: add_part (prepare)", before linking it in the tool's main step.

@@ -7,9 +7,9 @@ import threading
 
 import pytest
 
-from cad_copilot.bench import checks as C
-from cad_copilot.bench import runner as R
-from cad_copilot.bench.cassette import (
+from openfillet.bench import checks as C
+from openfillet.bench import runner as R
+from openfillet.bench.cassette import (
     Cassette,
     CassetteError,
     RecordingHttp,
@@ -18,11 +18,11 @@ from cad_copilot.bench.cassette import (
     redact_url,
     sanitize_profile,
 )
-from cad_copilot.bench.report import finish_results, render_html, render_markdown, run_cost, write_reports
-from cad_copilot.bench.runner import BenchOptions, ProfileRef, run_bench
-from cad_copilot.bench.tasks import TaskError, default_tasks_dir, load_suite, validate_task
-from cad_copilot.llm.http import CancelledError, HTTPStatusError
-from cad_copilot.tools import ToolContext
+from openfillet.bench.report import finish_results, render_html, render_markdown, run_cost, write_reports
+from openfillet.bench.runner import BenchOptions, ProfileRef, run_bench
+from openfillet.bench.tasks import TaskError, default_tasks_dir, load_suite, validate_task
+from openfillet.llm.http import CancelledError, HTTPStatusError
+from openfillet.tools import ToolContext
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -51,9 +51,9 @@ def test_bench_tasks_load_and_have_solutions():
 
 def test_builtin_suite_ships_inside_the_package(tmp_path, monkeypatch):
     """The default suite is found next to the installed package, not in the repository or the current folder."""
-    import cad_copilot
+    import openfillet
 
-    package = os.path.dirname(os.path.abspath(cad_copilot.__file__))
+    package = os.path.dirname(os.path.abspath(openfillet.__file__))
     tasks_dir = default_tasks_dir()
     assert os.path.isdir(tasks_dir)
     assert os.path.commonpath([tasks_dir, package]) == package
@@ -68,15 +68,15 @@ def test_builtin_suite_ships_inside_the_package(tmp_path, monkeypatch):
 
 
 def test_builtin_suite_ships_in_the_wheel():
-    """The wheel target packages the whole ``cad_copilot`` folder (hatchling) and the built-in suite lies
+    """The wheel target packages the whole ``openfillet`` folder (hatchling) and the built-in suite lies
     inside it, so wheels include it (tests/test_packaging.py checks a built wheel file by file)."""
     import re
 
     with open(os.path.join(ROOT, "pyproject.toml"), "r", encoding="utf-8") as fh:
         text = fh.read()
     block = re.search(r"\[tool\.hatch\.build\.targets\.wheel\](.*?)(?:\n\[|\Z)", text, re.S).group(1)
-    assert re.search(r'packages\s*=\s*\[\s*"cad_copilot"\s*\]', block)
-    suite = os.path.join(ROOT, "cad_copilot", "bench", "suite")
+    assert re.search(r'packages\s*=\s*\[\s*"openfillet"\s*\]', block)
+    suite = os.path.join(ROOT, "openfillet", "bench", "suite")
     files = [os.path.join(d, f) for d, _, names in os.walk(suite) for f in names if "__pycache__" not in d]
     assert len(files) > 90  # tasks, solutions, fixtures, checks.py, README.md
 
@@ -297,7 +297,7 @@ def fake_run(profile, task, repeat=1, passed=True, category="holes", **over):
 def fake_results():
     return {
         "started": "2026-12-01T10:00:00", "finished": "2026-12-01T10:30:00", "mode": "live", "freecad": "1.0.0",
-        "cad_copilot": "0.1.0", "options": {"repeat": 2, "python": "allow"},
+        "openfillet": "0.1.0", "options": {"repeat": 2, "python": "allow"},
         "profiles": [{"label": "A", "model": "model-a", "prices": {"price_in_per_mtok": 3, "price_out_per_mtok": 15,
                                                                     "price_cached_per_mtok": 0.3}},
                      {"label": "B|x", "model": "model-b"}],
@@ -532,7 +532,7 @@ def make_config(tmp_path, prices=None):
 
 def factory_with(http):
     def factory(settings, profile, **kw):
-        from cad_copilot.copilot import create_agent
+        from openfillet.copilot import create_agent
 
         agent = create_agent(settings, profile, **kw)
         agent.provider.http = http
@@ -679,7 +679,7 @@ def test_worker_crash_timeout_and_result(tmp_path, monkeypatch):
     res = R.spawn(_spec(tmp_path, timeout=0.2), grace=0.3)
     assert res["status"] == "timeout" and "killed after" in res["error"] and res["seconds"] < 10
 
-    code = ("import json, os; spec = json.load(open(os.environ['CAD_COPILOT_BENCH_SPEC'])); "
+    code = ("import json, os; spec = json.load(open(os.environ['OPENFILLET_BENCH_SPEC'])); "
             "json.dump({'task': spec['task']['id'], 'passed': True, 'status': 'done'}, "
             "open(os.path.join(spec['run_dir'], 'result.json'), 'w'))")
     monkeypatch.setattr(R, "worker_command", lambda: [sys.executable, "-c", code])
@@ -690,7 +690,7 @@ def test_worker_crash_timeout_and_result(tmp_path, monkeypatch):
 
 
 def test_parallel_isolated_runs(tmp_path, monkeypatch):
-    code = ("import json, os, time; spec = json.load(open(os.environ['CAD_COPILOT_BENCH_SPEC'])); time.sleep(0.2); "
+    code = ("import json, os, time; spec = json.load(open(os.environ['OPENFILLET_BENCH_SPEC'])); time.sleep(0.2); "
             "json.dump({'profile': 'reference', 'task': spec['task']['id'], 'repeat': spec['repeat'], 'passed': True, "
             "'status': 'done', 'category': 'c'}, open(os.path.join(spec['run_dir'], 'result.json'), 'w'))")
     monkeypatch.setattr(R, "worker_command", lambda: [sys.executable, "-c", code])
@@ -712,7 +712,7 @@ def test_parallel_isolated_runs(tmp_path, monkeypatch):
 # ----------------------------------------------------------------------
 
 def test_cli_bench(capsys, tmp_path, monkeypatch):
-    from cad_copilot import cli
+    from openfillet import cli
 
     assert cli.main(["bench", "--list", "--category", "holes"]) == 0
     out = capsys.readouterr().out
@@ -767,7 +767,7 @@ def test_cli_bench(capsys, tmp_path, monkeypatch):
 
 
 def test_cli_config_before_or_after_the_command():
-    from cad_copilot import cli
+    from openfillet import cli
 
     parse = cli.build_parser().parse_args
     for command in (["bench"], ["serve"], ["chat"], ["mcp"], ["profiles"], ["config-path"], ["models"], ["app"]):
@@ -781,7 +781,7 @@ def test_cli_config_before_or_after_the_command():
 
 
 def test_cli_config_path_after_the_command(capsys, tmp_path):
-    from cad_copilot import cli
+    from openfillet import cli
 
     path = str(tmp_path / "x.json")
     assert cli.main(["config-path", "--config", path]) == 0

@@ -6,11 +6,11 @@ import re
 
 import pytest
 
-from cad_copilot.scene import ribbon as rb
-from cad_copilot.tools.registry import Tool, ToolError, ToolOutput, ToolRegistry, object_schema
+from openfillet.scene import ribbon as rb
+from openfillet.tools.registry import Tool, ToolError, ToolOutput, ToolRegistry, object_schema
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RIBBON_JS = os.path.join(ROOT, "cad_copilot", "web", "static", "ribbon.js")
+RIBBON_JS = os.path.join(ROOT, "openfillet", "web", "static", "ribbon.js")
 
 OBJECTS = {
     "Box": rb.ObjectInfo("Box", "Block", "Part::Box"),
@@ -276,7 +276,7 @@ def test_prepare_refuses(tool, args, status):
 
 
 def test_every_ribbon_tool_is_a_real_tool():
-    from cad_copilot.tools import build_registry
+    from openfillet.tools import build_registry
 
     reg = build_registry()
     assert all(reg.get(t) is not None for t in rb.COMMAND_TOOLS)

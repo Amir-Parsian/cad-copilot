@@ -5,9 +5,9 @@ import os
 
 import pytest
 
-from cad_copilot.drawing2d import read_drawing
-from cad_copilot.drawing2d.dxf import DxfError, dxf_counts, read_dxf, write_dxf
-from cad_copilot.drawing2d.geometry import (
+from openfillet.drawing2d import read_drawing
+from openfillet.drawing2d.dxf import DxfError, dxf_counts, read_dxf, write_dxf
+from openfillet.drawing2d.geometry import (
     TAU,
     _seg_dist,
     Affine,
@@ -39,7 +39,7 @@ from cad_copilot.drawing2d.geometry import (
     start_point,
     transform,
 )
-from cad_copilot.drawing2d.svg import SvgError, parse_path, parse_transform, read_svg, svg_arc, write_svg
+from openfillet.drawing2d.svg import SvgError, parse_path, parse_transform, read_svg, svg_arc, write_svg
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "freecad", "fixtures")
 PI = math.pi

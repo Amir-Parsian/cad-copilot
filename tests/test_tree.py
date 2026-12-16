@@ -1,6 +1,6 @@
 """The design tree's nesting rules, with stand-in document objects (no FreeCAD needed)."""
 
-from cad_copilot.scene.tree import MAX_DEPTH, design_tree, linked_objects, tree_icon
+from openfillet.scene.tree import MAX_DEPTH, design_tree, linked_objects, tree_icon
 
 _LINKS = ("Group", "Base", "Tool", "Shapes", "Source", "Profile", "Sections", "Spine", "Views", "Template",
           "References2D", "Faces", "BaseFeature", "Originals", "AttachmentSupport", "Links", "OriginFeatures")

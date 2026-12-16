@@ -1,5 +1,5 @@
 """Design-for-manufacturing checks without FreeCAD: ray casting, the rules on hand-built meshes, and the
-report the tools return (``cad_copilot/tools/dfm.py``). The checks on real FreeCAD parts are in
+report the tools return (``openfillet/tools/dfm.py``). The checks on real FreeCAD parts are in
 ``tests/freecad/test_dfm_freecad.py``."""
 
 import json
@@ -7,7 +7,7 @@ import math
 
 import pytest
 
-from cad_copilot.tools import build_registry, dfm, standards
+from openfillet.tools import build_registry, dfm, standards
 
 
 def box(x0, y0, z0, x1, y1, z1):
@@ -332,8 +332,8 @@ def test_tools_are_registered_with_portable_schemas():
 def test_the_ribbon_runs_the_checks_and_the_page_shows_them():
     import os
 
-    from cad_copilot.web.features import FEATURES
-    from cad_copilot.web.service import COMMAND_TOOLS
+    from openfillet.web.features import FEATURES
+    from openfillet.web.service import COMMAND_TOOLS
 
     assert {"check_printability", "check_manufacturability"} <= set(COMMAND_TOOLS)
     assert {"check_printability", "check_manufacturability"} <= {t for f in FEATURES for t in f.tools}

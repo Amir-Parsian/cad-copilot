@@ -213,7 +213,7 @@ def test_undo_turn_skips_steps_that_changed_nothing(run, doc, ctx):
 
 
 def test_document_context(run, doc, ctx):
-    from cad_copilot.agent.context import document_context
+    from openfillet.agent.context import document_context
 
     run("create_body", label="Housing")
     text = document_context(ctx)
@@ -222,11 +222,11 @@ def test_document_context(run, doc, ctx):
 
 def test_agent_end_to_end(doc, ctx, reg):
     """Full loop with a scripted model driving real FreeCAD tools."""
-    from cad_copilot.agent import Agent
-    from cad_copilot.agent.context import document_context
-    from cad_copilot.llm import ChatResponse, Message, ProviderConfig
-    from cad_copilot.llm.base import Provider
-    from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, TextBlock, ToolCall
+    from openfillet.agent import Agent
+    from openfillet.agent.context import document_context
+    from openfillet.llm import ChatResponse, Message, ProviderConfig
+    from openfillet.llm.base import Provider
+    from openfillet.llm.types import STOP_END, STOP_TOOL_USE, TextBlock, ToolCall
 
     script = [
         [ToolCall("a", "create_primitive", {"kind": "box", "length": 30, "width": 20, "height": 10, "label": "Base"})],

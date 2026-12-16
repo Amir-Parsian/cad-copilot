@@ -1,30 +1,30 @@
-# CAD Copilot installer for Windows. Installs for the current user only; needs no administrator rights.
+# OpenFillet installer for Windows. Installs for the current user only; needs no administrator rights.
 #
-#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.ps1 | iex"
+#   powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Amir-Parsian/openfillet/main/install.ps1 | iex"
 #
-# It installs CAD Copilot with pipx or uv if you have one, otherwise into a private virtual environment
-# (or, without venv/pip, as plain files run by your Python), puts `cad-copilot` on your PATH, adds
-# "CAD Copilot" to the Start menu, then looks for FreeCAD and offers to install it if it is missing.
+# It installs OpenFillet with pipx or uv if you have one, otherwise into a private virtual environment
+# (or, without venv/pip, as plain files run by your Python), puts `openfillet` on your PATH, adds
+# "OpenFillet" to the Start menu, then looks for FreeCAD and offers to install it if it is missing.
 # Running it again upgrades in place.
 #
 # Settings, all optional (environment variables):
-#   CAD_COPILOT_SPEC             what to install: a PyPI requirement (default: cad-copilot), a wheel file,
+#   OPENFILLET_SPEC             what to install: a PyPI requirement (default: openfillet), a wheel file,
 #                                a folder with the source, or a URL
-#   CAD_COPILOT_METHOD           pipx, uv, venv or files (default: the first of pipx, uv, venv, files that works)
-#   CAD_COPILOT_PYTHON           the Python to use (default: py -3, python 3.8+, else FreeCAD's own Python)
-#   CAD_COPILOT_HOME             folder for the private environment (default: %LOCALAPPDATA%\cad-copilot\app)
-#   CAD_COPILOT_BIN_DIR          folder for the launcher (default: %USERPROFILE%\.local\bin)
-#   CAD_COPILOT_INSTALL_FREECAD  yes, no or ask (default: ask)
-#   CAD_COPILOT_NO_MODIFY_PATH   set to 1 to leave your PATH alone
+#   OPENFILLET_METHOD           pipx, uv, venv or files (default: the first of pipx, uv, venv, files that works)
+#   OPENFILLET_PYTHON           the Python to use (default: py -3, python 3.8+, else FreeCAD's own Python)
+#   OPENFILLET_HOME             folder for the private environment (default: %LOCALAPPDATA%\openfillet\app)
+#   OPENFILLET_BIN_DIR          folder for the launcher (default: %USERPROFILE%\.local\bin)
+#   OPENFILLET_INSTALL_FREECAD  yes, no or ask (default: ask)
+#   OPENFILLET_NO_MODIFY_PATH   set to 1 to leave your PATH alone
 
 $ErrorActionPreference = 'Stop'
 
-function Install-CadCopilot {
+function Install-OpenFillet {
     # Native programs report through exit codes; Windows PowerShell 5.1 would turn their stderr into
     # terminating errors under 'Stop'. Real failures below are thrown explicitly.
     $ErrorActionPreference = 'Continue'
-    $RepoUrl = 'https://github.com/Amir-Parsian/cad-copilot'
-    $Marker = 'rem added by the CAD Copilot installer'
+    $RepoUrl = 'https://github.com/Amir-Parsian/openfillet'
+    $Marker = 'rem added by the OpenFillet installer'
 
     function Say([string]$Text) { Write-Host $Text }
     function Step([string]$Text) { Write-Host ''; Write-Host "==> $Text" -ForegroundColor Cyan }
@@ -40,9 +40,9 @@ function Install-CadCopilot {
     }
 
     function Find-Python {
-        if ($env:CAD_COPILOT_PYTHON) {
-            if (-not (Test-Python $env:CAD_COPILOT_PYTHON)) { throw "CAD_COPILOT_PYTHON=$($env:CAD_COPILOT_PYTHON) is not a Python 3.8 or newer" }
-            return $env:CAD_COPILOT_PYTHON
+        if ($env:OPENFILLET_PYTHON) {
+            if (-not (Test-Python $env:OPENFILLET_PYTHON)) { throw "OPENFILLET_PYTHON=$($env:OPENFILLET_PYTHON) is not a Python 3.8 or newer" }
+            return $env:OPENFILLET_PYTHON
         }
         if (Have 'py') {
             try {
@@ -104,7 +104,7 @@ if " @ " in spec:
 
 
 def get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "cad-copilot-installer"})
+    req = urllib.request.Request(url, headers={"User-Agent": "openfillet-installer"})
     with urllib.request.urlopen(req, timeout=300) as resp:
         return resp.read()
 
@@ -126,7 +126,7 @@ def from_pypi(name):
 new = lib + ".new"
 shutil.rmtree(new, ignore_errors=True)
 if os.path.isdir(spec):
-    shutil.copytree(os.path.join(spec, "cad_copilot"), os.path.join(new, "cad_copilot"),
+    shutil.copytree(os.path.join(spec, "openfillet"), os.path.join(new, "openfillet"),
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 else:
     if os.path.isfile(spec):
@@ -142,15 +142,15 @@ else:
     with zipfile.ZipFile(io.BytesIO(data)) as zf:  # a wheel, or a source archive with one top folder
         for name in zf.namelist():
             parts = name.split("/")
-            if name.endswith("/") or ".." in parts or "cad_copilot" not in parts[:2] or "__pycache__" in parts:
+            if name.endswith("/") or ".." in parts or "openfillet" not in parts[:2] or "__pycache__" in parts:
                 continue
-            target = os.path.join(new, *parts[parts.index("cad_copilot"):])
+            target = os.path.join(new, *parts[parts.index("openfillet"):])
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target, "wb") as out:
                 out.write(zf.read(name))
             found += 1
     if not found:
-        raise SystemExit("%s holds no cad_copilot package" % spec)
+        raise SystemExit("%s holds no openfillet package" % spec)
 shutil.rmtree(lib, ignore_errors=True)
 os.rename(new, lib)
 '@
@@ -174,18 +174,18 @@ os.rename(new, lib)
         New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
         if ($Method -eq 'venv') {
             $scripts = Join-Path $AppHome 'venv\Scripts'
-            Write-Shim (Join-Path $BinDir 'cad-copilot.cmd') "`"$scripts\cad-copilot.exe`" %*"
-            Write-Shim (Join-Path $BinDir 'cad-copilot-app.cmd') "start `"`" `"$scripts\cad-copilot-app.exe`" %*"
-            return @{ App = (Join-Path $BinDir 'cad-copilot.cmd'); Gui = "$scripts\cad-copilot-app.exe"; GuiArgs = '' }
+            Write-Shim (Join-Path $BinDir 'openfillet.cmd') "`"$scripts\openfillet.exe`" %*"
+            Write-Shim (Join-Path $BinDir 'openfillet-app.cmd') "start `"`" `"$scripts\openfillet-app.exe`" %*"
+            return @{ App = (Join-Path $BinDir 'openfillet.cmd'); Gui = "$scripts\openfillet-app.exe"; GuiArgs = '' }
         }
         $lib = Join-Path $AppHome 'lib'
         $pythonw = Join-Path (Split-Path $Python) 'pythonw.exe'
         if (-not (Test-Path $pythonw)) { $pythonw = $Python }
-        Write-Shim (Join-Path $BinDir 'cad-copilot.cmd') "set `"PYTHONPATH=$lib;%PYTHONPATH%`"`r`n`"$Python`" -m cad_copilot %*"
-        Write-Shim (Join-Path $BinDir 'cad-copilot-app.cmd') "set `"PYTHONPATH=$lib;%PYTHONPATH%`"`r`nstart `"`" `"$pythonw`" -m cad_copilot.desktop.launcher %*"
+        Write-Shim (Join-Path $BinDir 'openfillet.cmd') "set `"PYTHONPATH=$lib;%PYTHONPATH%`"`r`n`"$Python`" -m openfillet %*"
+        Write-Shim (Join-Path $BinDir 'openfillet-app.cmd') "set `"PYTHONPATH=$lib;%PYTHONPATH%`"`r`nstart `"`" `"$pythonw`" -m openfillet.desktop.launcher %*"
         # a shortcut cannot set PYTHONPATH, so the Start menu entry puts the folder on sys.path itself
-        $guiArgs = "-c `"import sys; sys.path.insert(0, r'$lib'); from cad_copilot.desktop.launcher import main; sys.exit(main())`""
-        return @{ App = (Join-Path $BinDir 'cad-copilot.cmd'); Gui = $pythonw; GuiArgs = $guiArgs }
+        $guiArgs = "-c `"import sys; sys.path.insert(0, r'$lib'); from openfillet.desktop.launcher import main; sys.exit(main())`""
+        return @{ App = (Join-Path $BinDir 'openfillet.cmd'); Gui = $pythonw; GuiArgs = $guiArgs }
     }
 
     function Add-ToPath([string]$Dir) {
@@ -193,7 +193,7 @@ os.rename(new, lib)
         $parts = @($user -split ';' | Where-Object { $_ })
         if (-not ($env:Path -split ';' | Where-Object { $_ -eq $Dir })) { $env:Path = "$Dir;$env:Path" }
         if ($parts -contains $Dir) { return }
-        if ($env:CAD_COPILOT_NO_MODIFY_PATH -eq '1') { Say "Add $Dir to your PATH to start CAD Copilot by name."; return }
+        if ($env:OPENFILLET_NO_MODIFY_PATH -eq '1') { Say "Add $Dir to your PATH to start OpenFillet by name."; return }
         [Environment]::SetEnvironmentVariable('Path', (@($Dir) + $parts) -join ';', 'User')
         Say "Added $Dir to your PATH (new terminals will have it)."
     }
@@ -203,12 +203,12 @@ os.rename(new, lib)
         try {
             $programs = [Environment]::GetFolderPath('Programs')
             $shell = New-Object -ComObject WScript.Shell
-            $link = $shell.CreateShortcut((Join-Path $programs 'CAD Copilot.lnk'))
+            $link = $shell.CreateShortcut((Join-Path $programs 'OpenFillet.lnk'))
             $link.TargetPath = $Target
             $link.Arguments = $Arguments
-            $link.Description = 'CAD Copilot: an AI CAD copilot with FreeCAD as its engine'
+            $link.Description = 'OpenFillet: an AI CAD copilot with FreeCAD as its engine'
             $link.Save()
-            Say 'Added CAD Copilot to the Start menu.'
+            Say 'Added OpenFillet to the Start menu.'
         } catch { Warn "The Start menu shortcut was not created: $_" }
     }
 
@@ -217,15 +217,15 @@ os.rename(new, lib)
     function Install-FreeCAD([string]$App) {
         $found = & $App install-freecad --status 2> $null
         if ($LASTEXITCODE -eq 0) { Say $found; return }
-        $choice = if ($env:CAD_COPILOT_INSTALL_FREECAD) { $env:CAD_COPILOT_INSTALL_FREECAD } else { 'ask' }
+        $choice = if ($env:OPENFILLET_INSTALL_FREECAD) { $env:OPENFILLET_INSTALL_FREECAD } else { 'ask' }
         if ($choice -eq 'ask') {
             if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
-                Say 'CAD Copilot uses FreeCAD (free, open source) as its CAD engine, and none was found.'
+                Say 'OpenFillet uses FreeCAD (free, open source) as its CAD engine, and none was found.'
                 if (Have 'winget') {
                     Say 'It can be installed with winget (FreeCAD.FreeCAD).'
                 } else {
                     & $App install-freecad --dry-run
-                    if ($LASTEXITCODE -ne 0) { Say 'Install FreeCAD later with: cad-copilot install-freecad'; return }
+                    if ($LASTEXITCODE -ne 0) { Say 'Install FreeCAD later with: openfillet install-freecad'; return }
                 }
                 $answer = Read-Host 'Install FreeCAD now? [Y/n]'
                 $choice = if ($answer -match '^(|y|yes)$') { 'yes' } else { 'no' }
@@ -233,7 +233,7 @@ os.rename(new, lib)
         }
         if ($choice -ne 'yes') {
             Say 'FreeCAD was not found. Install it later with one command:'
-            Say '    cad-copilot install-freecad'
+            Say '    openfillet install-freecad'
             Say 'or from https://www.freecad.org/downloads.php'
             return
         }
@@ -243,23 +243,23 @@ os.rename(new, lib)
             Warn 'winget did not install FreeCAD; downloading the official release instead.'
         }
         & $App install-freecad
-        if ($LASTEXITCODE -ne 0) { Warn 'FreeCAD was not installed; run: cad-copilot install-freecad' }
+        if ($LASTEXITCODE -ne 0) { Warn 'FreeCAD was not installed; run: openfillet install-freecad' }
     }
 
     # ---- main ----------------------------------------------------------------------------------
 
-    $Spec = if ($env:CAD_COPILOT_SPEC) { $env:CAD_COPILOT_SPEC } else { 'cad-copilot' }
+    $Spec = if ($env:OPENFILLET_SPEC) { $env:OPENFILLET_SPEC } else { 'openfillet' }
     # Until a release is on PyPI, the default falls back to the source on GitHub.
     $Fallback = ''
-    if (-not $env:CAD_COPILOT_SPEC) {
-        $Fallback = if ($env:CAD_COPILOT_FALLBACK_SPEC) { $env:CAD_COPILOT_FALLBACK_SPEC } else { "cad-copilot @ $RepoUrl/archive/refs/heads/main.zip" }
+    if (-not $env:OPENFILLET_SPEC) {
+        $Fallback = if ($env:OPENFILLET_FALLBACK_SPEC) { $env:OPENFILLET_FALLBACK_SPEC } else { "openfillet @ $RepoUrl/archive/refs/heads/main.zip" }
     }
-    $AppHome = if ($env:CAD_COPILOT_HOME) { $env:CAD_COPILOT_HOME } else { Join-Path $env:LOCALAPPDATA 'cad-copilot\app' }
-    $BinDir = if ($env:CAD_COPILOT_BIN_DIR) { $env:CAD_COPILOT_BIN_DIR } else { Join-Path $env:USERPROFILE '.local\bin' }
+    $AppHome = if ($env:OPENFILLET_HOME) { $env:OPENFILLET_HOME } else { Join-Path $env:LOCALAPPDATA 'openfillet\app' }
+    $BinDir = if ($env:OPENFILLET_BIN_DIR) { $env:OPENFILLET_BIN_DIR } else { Join-Path $env:USERPROFILE '.local\bin' }
 
     $Python = Find-Python
     $methods = @()
-    if ($env:CAD_COPILOT_METHOD) { $methods = @($env:CAD_COPILOT_METHOD -split '[ ,]+' | Where-Object { $_ }) }
+    if ($env:OPENFILLET_METHOD) { $methods = @($env:OPENFILLET_METHOD -split '[ ,]+' | Where-Object { $_ }) }
     else {
         if (Have 'pipx') { $methods += 'pipx' }
         if (Have 'uv') { $methods += 'uv' }
@@ -269,10 +269,10 @@ os.rename(new, lib)
         throw 'No Python 3.8 or newer was found. Install Python (https://www.python.org/downloads/, or: winget install Python.Python.3.12) or uv (https://docs.astral.sh/uv/), or FreeCAD, then run this again.'
     }
 
-    Step "Installing CAD Copilot ($Spec)"
+    Step "Installing OpenFillet ($Spec)"
     $launch = $null
     foreach ($method in $methods) {
-        if ($method -notin 'pipx', 'uv', 'venv', 'files') { throw 'CAD_COPILOT_METHOD must be pipx, uv, venv or files' }
+        if ($method -notin 'pipx', 'uv', 'venv', 'files') { throw 'OPENFILLET_METHOD must be pipx, uv, venv or files' }
         if ($method -in 'venv', 'files' -and -not $Python) { Warn "$method needs a Python 3.8 or newer"; continue }
         Say "with $method ..."
         $status = switch ($method) { 'pipx' { Install-Pipx $Spec } 'uv' { Install-Uv $Spec } 'venv' { Install-Venv $Spec } 'files' { Install-Files $Spec } }
@@ -287,11 +287,11 @@ os.rename(new, lib)
             switch ($method) {
                 'pipx' {
                     $bin = if ($env:PIPX_BIN_DIR) { $env:PIPX_BIN_DIR } else { Join-Path $env:USERPROFILE '.local\bin' }
-                    $launch = @{ App = (Join-Path $bin 'cad-copilot.exe'); Gui = (Join-Path $bin 'cad-copilot-app.exe'); GuiArgs = '' }
+                    $launch = @{ App = (Join-Path $bin 'openfillet.exe'); Gui = (Join-Path $bin 'openfillet-app.exe'); GuiArgs = '' }
                 }
                 'uv' {
                     $bin = (& uv tool dir --bin).Trim()
-                    $launch = @{ App = (Join-Path $bin 'cad-copilot.exe'); Gui = (Join-Path $bin 'cad-copilot-app.exe'); GuiArgs = '' }
+                    $launch = @{ App = (Join-Path $bin 'openfillet.exe'); Gui = (Join-Path $bin 'openfillet-app.exe'); GuiArgs = '' }
                 }
                 default { $launch = Write-Launchers $method }
             }
@@ -300,7 +300,7 @@ os.rename(new, lib)
         }
         Warn "installing with $method did not work; trying the next way"
     }
-    if (-not $launch -or -not (Test-Path $launch.App)) { throw "CAD Copilot could not be installed (tried: $($methods -join ', '))" }
+    if (-not $launch -or -not (Test-Path $launch.App)) { throw "OpenFillet could not be installed (tried: $($methods -join ', '))" }
     & $launch.App --version
     Add-StartMenu $launch.Gui $launch.GuiArgs
 
@@ -308,8 +308,8 @@ os.rename(new, lib)
     Install-FreeCAD $launch.App
 
     Step 'Done'
-    Say 'Start CAD Copilot from the Start menu, or in a new terminal with:  cad-copilot'
+    Say 'Start OpenFillet from the Start menu, or in a new terminal with:  openfillet'
     Say 'On first start, add a model and its API key under Settings.'
 }
 
-Install-CadCopilot
+Install-OpenFillet

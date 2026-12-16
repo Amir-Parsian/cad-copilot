@@ -2,7 +2,7 @@
 
 Runs conversations through the real agent and the real FreeCAD tools, records every request the
 agent sends, and rebuilds each request's body with the Anthropic, OpenAI and Gemini adapters to
-measure it (see ``cad_copilot/bench/costs.py``):
+measure it (see ``openfillet/bench/costs.py``):
 
 - ``enclosure``: a scripted, enclosure-like conversation (the README example: block, fillets,
   shell, checks, a screenshot, then a follow-up turn), standing in for a model's tool calls;
@@ -21,7 +21,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from cad_copilot.cli import find_freecad  # noqa: E402
+from openfillet.cli import find_freecad  # noqa: E402
 
 # Import FreeCAD before anything else: its start-up removes some names (json, tempfile, ...) from
 # the __main__ module's globals.
@@ -31,8 +31,8 @@ import argparse  # noqa: E402
 import json  # noqa: E402
 import tempfile  # noqa: E402
 
-from cad_copilot.llm.types import ChatRequest, ChatResponse, Message, TextBlock, ToolCall, ToolResult, ToolSpec, Usage  # noqa: E402
-from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE  # noqa: E402
+from openfillet.llm.types import ChatRequest, ChatResponse, Message, TextBlock, ToolCall, ToolResult, ToolSpec, Usage  # noqa: E402
+from openfillet.llm.types import STOP_END, STOP_TOOL_USE  # noqa: E402
 
 PROMPT = ("Make a 60 x 40 x 20 mm enclosure with 2 mm walls, open at the top, and 3 mm fillets on the "
           "outside vertical edges.")
@@ -127,9 +127,9 @@ class Capture:
 
 
 def run_enclosure(tool_set):
-    from cad_copilot.bench.runner import BENCH_ENVIRONMENT, FreeCADBackend, bench_settings
-    from cad_copilot.config import Profile
-    from cad_copilot.copilot import create_agent
+    from openfillet.bench.runner import BENCH_ENVIRONMENT, FreeCADBackend, bench_settings
+    from openfillet.config import Profile
+    from openfillet.copilot import create_agent
 
     backend = FreeCADBackend()
     profile = Profile(id="measure", name="measure", kind="openai", model="gpt-5",
@@ -154,9 +154,9 @@ def run_enclosure(tool_set):
 
 
 def run_cassettes(cassette_dir):
-    from cad_copilot.bench.runner import BenchOptions, FreeCADBackend, execute, plan_runs
-    from cad_copilot.bench.tasks import load_suite
-    from cad_copilot.copilot import create_agent
+    from openfillet.bench.runner import BenchOptions, FreeCADBackend, execute, plan_runs
+    from openfillet.bench.tasks import load_suite
+    from openfillet.copilot import create_agent
 
     suite = load_suite()
     out = []
@@ -201,7 +201,7 @@ def usd(x):
 
 
 def report(data):
-    from cad_copilot.bench.costs import COMPONENTS
+    from openfillet.bench.costs import COMPONENTS
 
     parts = []
     enc = data["enclosure"]
@@ -244,7 +244,7 @@ def report(data):
 
 
 def main(argv=None):
-    from cad_copilot.bench.costs import breakdown
+    from openfillet.bench.costs import breakdown
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--json", help="also write the full measurement here")

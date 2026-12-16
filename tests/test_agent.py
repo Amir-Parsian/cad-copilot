@@ -1,12 +1,12 @@
 import threading
 
-from cad_copilot.agent import Agent, AgentSettings
-from cad_copilot.llm import ChatResponse, Message, ProviderConfig, ProviderError
-from cad_copilot.llm.base import Provider
-from cad_copilot.llm.http import CancelledError, CancelToken
-from cad_copilot.llm.types import STOP_END, STOP_MAX_TOKENS, STOP_REFUSAL, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall, Usage
-from cad_copilot.tools import ToolContext, ToolRegistry
-from cad_copilot.tools.registry import num, string
+from openfillet.agent import Agent, AgentSettings
+from openfillet.llm import ChatResponse, Message, ProviderConfig, ProviderError
+from openfillet.llm.base import Provider
+from openfillet.llm.http import CancelledError, CancelToken
+from openfillet.llm.types import STOP_END, STOP_MAX_TOKENS, STOP_REFUSAL, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall, Usage
+from openfillet.tools import ToolContext, ToolRegistry
+from openfillet.tools.registry import num, string
 
 
 class ScriptedProvider(Provider):
@@ -138,7 +138,7 @@ def test_blank_replies_are_stored_as_a_note_and_the_conversation_continues():
 
 
 def test_saved_blank_turn_is_repaired_when_loaded():
-    from cad_copilot.agent.session import load_agent, messages_to_json
+    from openfillet.agent.session import load_agent, messages_to_json
 
     agent, provider, _ = make_agent([("hello", [], STOP_END)])
     saved = messages_to_json([Message.user("x"), Message("assistant", [], raw={"provider": "fake", "content": []})])
@@ -211,8 +211,8 @@ def test_max_steps():
 
 
 def test_images_stripped_for_text_only_models():
-    from cad_copilot.llm.types import ImageBlock
-    from cad_copilot.tools import ToolOutput
+    from openfillet.llm.types import ImageBlock
+    from openfillet.tools import ToolOutput
 
     provider = ScriptedProvider([("", [ToolCall("c1", "shot", {})], STOP_TOOL_USE), ("ok", [], STOP_END)], vision=False)
     reg = ToolRegistry()
@@ -248,12 +248,12 @@ import json  # noqa: E402
 
 import pytest  # noqa: E402
 
-from cad_copilot.agent import compaction  # noqa: E402
-from cad_copilot.agent.compaction import Checkpoint, build_view, pairing_problems  # noqa: E402
-from cad_copilot.agent.session import block_to_dict, transcript_markdown  # noqa: E402
-from cad_copilot.llm.base import ContextLengthError  # noqa: E402
-from cad_copilot.llm.types import ChatRequest, ImageBlock, ThinkingBlock, ToolResult  # noqa: E402
-from cad_copilot.tools import ToolOutput  # noqa: E402
+from openfillet.agent import compaction  # noqa: E402
+from openfillet.agent.compaction import Checkpoint, build_view, pairing_problems  # noqa: E402
+from openfillet.agent.session import block_to_dict, transcript_markdown  # noqa: E402
+from openfillet.llm.base import ContextLengthError  # noqa: E402
+from openfillet.llm.types import ChatRequest, ImageBlock, ThinkingBlock, ToolResult  # noqa: E402
+from openfillet.tools import ToolOutput  # noqa: E402
 
 CTX = "<freecad_context>\n" + "Pad001 \"Base\" [PartDesign::Pad] size 60 x 40 x 4 mm\n" * 12 + "</freecad_context>"
 
@@ -535,7 +535,7 @@ def test_parse_context_error():
     "request (5000 tokens) exceeds the available context size (4096 tokens)",
 ])
 def test_too_long_errors_are_recognised(message):
-    from cad_copilot.llm.http import HTTPStatusError
+    from openfillet.llm.http import HTTPStatusError
 
     p = ScriptedProvider([])
     assert isinstance(p._wrap_http_error(HTTPStatusError(400, json.dumps({"error": {"message": message}}))),

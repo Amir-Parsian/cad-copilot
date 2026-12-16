@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenFillet</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/consent.css">
+  <link rel="stylesheet" href="/static/propedit.css">
+  <link rel="stylesheet" href="/static/history.css">
+  <link rel="stylesheet" href="/static/attachments.css">
+  <link rel="stylesheet" href="/static/dfm.css">
+  <link rel="stylesheet" href="/static/welcome.css">
+  <script src="/static/compat.js" defer></script>
+  <script src="/static/viewmath.js" defer></script>
+  <script src="/static/viewer.js" defer></script>
+  <script src="/static/consent.js" defer></script>
+  <script src="/static/settings.js" defer></script>
+  <script src="/static/ribbon.js" defer></script>
+  <script src="/static/dfm.js" defer></script>
+  <script src="/static/search.js" defer></script>
+  <script src="/static/propedit.js" defer></script>
+  <script src="/static/history.js" defer></script>
+  <script src="/static/markdown.js" defer></script>
+  <script src="/static/transcript.js" defer></script>
+  <script src="/static/attachments.js" defer></script>
+  <script src="/static/cost.js" defer></script>
+  <script src="/static/layout.js" defer></script>
+  <script src="/static/welcome.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<noscript><div class="boot-failure"><h1>OpenFillet needs JavaScript</h1><p>Turn JavaScript on for this page and reload it.</p></div></noscript>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22"><span>OpenFillet</span>
+      <button type="button" id="sidebar-collapse" class="sidebar-collapse" title="Hide the sidebar (more room for the 3D view)"
+              aria-label="Hide the sidebar" aria-controls="sidebar" aria-expanded="true">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5 5 8l4.5 4.5M13 3.5v9"/></svg></button></div>
+    <button type="button" id="sidebar-expand" class="sidebar-rail" title="Show the sidebar: projects, design tree and properties"
+            aria-controls="sidebar" aria-expanded="false" hidden><span>Projects</span></button>
+    <button type="button" id="search-open" class="search-open" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K"
+            title="Find commands, what the copilot can do, projects, objects and files">
+      <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg><span class="search-open-text">Search…</span><kbd id="search-kbd">Ctrl K</kbd></button>
+    <button type="button" id="new-project" class="btn primary block">+ New project</button>
+    <button type="button" id="welcome-open" class="btn block welcome-open" title="Template cards and recorded demos">Templates &amp; demos</button>
+    <nav aria-label="Projects">
+      <ul id="project-list" class="project-list"></ul>
+    </nav>
+    <section id="props" class="props" aria-labelledby="props-title" hidden>
+      <h2 class="props-head">
+        <button type="button" id="props-toggle" class="props-toggle" aria-expanded="true" aria-controls="props-body">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+          <span id="props-title">Properties</span>
+          <span id="props-what" class="props-what"></span>
+        </button>
+      </h2>
+      <div id="props-body" class="props-body"></div>
+    </section>
+    <div class="sidebar-foot">
+      <button type="button" id="open-settings" class="btn block" title="Models, API keys and how the copilot behaves">Settings</button>
+      <button type="button" id="quit-app" class="btn block" hidden title="Stop OpenFillet and its CAD engine">Quit</button>
+      <p id="server-info" class="muted small"></p>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div id="setup-banner" class="setup-banner" role="status" hidden>
+      <div>
+        <strong>Choose a model to get started.</strong>
+        <span>OpenFillet works with Claude, OpenAI, Gemini and other providers, or with a local model. Add an API
+          key, or pick a local model, in Settings.</span>
+      </div>
+      <button type="button" id="setup-open" class="btn primary">Set up a model</button>
+    </div>
+    <section id="empty" class="empty" hidden>
+      <h1>Start a project</h1>
+      <p>A project holds one model: upload STEP, IGES, STL, OBJ, FreeCAD, DXF or SVG files, ask the copilot to
+        change them, and download the result in the format you need.</p>
+      <button type="button" id="empty-new" class="btn primary">+ New project</button>
+    </section>
+
+    <section id="project" class="project" hidden>
+      <header class="project-head">
+        <div class="titles">
+          <h1 id="p-name"></h1>
+          <p id="p-desc" class="muted"></p>
+        </div>
+        <div class="head-actions">
+          <label class="visually-hidden" for="profile">Model</label>
+          <select id="profile" title="Model used in this project"></select>
+          <div class="split" id="download">
+            <button type="button" id="download-btn" class="btn primary" title="Download the current model">Download</button>
+            <button type="button" id="download-more" class="btn primary caret" aria-haspopup="menu"
+                    aria-expanded="false" aria-label="Choose download format">▾</button>
+            <ul id="download-menu" class="menu" role="menu" hidden></ul>
+          </div>
+          <div class="split">
+            <button type="button" id="project-more" class="btn" aria-haspopup="menu" aria-expanded="false"
+                    aria-label="Project actions">⋯</button>
+            <ul id="project-menu" class="menu" role="menu" hidden>
+              <li role="none"><button type="button" role="menuitem" data-action="edit">Rename / edit…</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="compact"
+                      title="Summarize older turns for the model; the conversation here stays complete">Compact conversation</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="reset">New conversation</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="conversations"
+                      title="Reopen, rename or delete earlier conversations">Conversations…</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="history"
+                      title="Every version of the model: restore or download one">Version history…</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="usage"
+                      title="Tokens and estimated cost of this project's conversations, prices and budgets">Usage and cost…</button></li>
+              <li role="none"><button type="button" role="menuitem" data-action="delete" class="danger">Delete project…</button></li>
+            </ul>
+          </div>
+        </div>
+      </header>
+
+      <!-- commands for what is selected in the 3D view or the design tree (ribbon.js) -->
+      <section id="ribbon" class="ribbon" aria-label="Commands for the selection"></section>
+
+      <div class="workspace">
+        <section class="chat" aria-label="Conversation">
+          <div id="transcript" class="transcript" aria-live="polite"></div>
+          <div id="status" class="status muted small"></div>
+          <div id="cost-bar" class="cost-bar muted small" aria-live="polite" hidden></div>
+          <form id="composer" class="composer">
+            <div id="selection" class="selection" hidden>
+              <span class="muted small">Selected:</span>
+              <ul id="selection-chips" class="chips" aria-label="Selected faces and edges"></ul>
+              <button type="button" id="selection-clear" class="icon-btn" title="Clear the selection (Esc)">Clear</button>
+            </div>
+            <label class="visually-hidden" for="input">Message</label>
+            <textarea id="input" rows="3"
+                      placeholder="Describe what to model or change…  (Enter to send, Shift+Enter for a new line)"></textarea>
+            <div class="composer-row">
+              <button type="button" id="undo" class="btn hist-arrow" aria-label="Undo" title="Undo the last change to the model: the copilot's last turn, a toolbar command or an added file">↶</button>
+              <span class="spacer"></span>
+              <button type="button" id="stop" class="btn" disabled>Stop</button>
+              <button type="submit" id="send" class="btn primary">Send</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- drag (or focus and use the arrow keys) to share the width between the conversation and the 3D view (layout.js) -->
+        <div id="workspace-split" class="splitter" role="separator" tabindex="0" aria-orientation="vertical"
+             aria-label="Resize the conversation and the 3D view" aria-controls="viewer-pane"
+             title="Drag to resize; double-click to reset"></div>
+
+        <section id="viewer-pane" class="viewer-pane" aria-label="3D view">
+          <div class="viewer-bar" role="toolbar" aria-label="3D view">
+            <div class="view-buttons">
+              <button type="button" class="vbtn" data-view="fit" title="Fit the model in the view (F)">Fit</button>
+              <button type="button" class="vbtn" data-view="iso" title="Isometric (0)">Iso</button>
+              <button type="button" class="vbtn" data-view="front" title="Front (1)">Front</button>
+              <button type="button" class="vbtn" data-view="top" title="Top (2)">Top</button>
+              <button type="button" class="vbtn" data-view="right" title="Right (3)">Right</button>
+              <button type="button" class="vbtn" data-view="back" title="Back (4)">Back</button>
+              <button type="button" class="vbtn" data-view="bottom" title="Bottom (5)">Bottom</button>
+              <button type="button" class="vbtn" data-view="left" title="Left (6)">Left</button>
+            </div>
+            <span class="spacer"></span>
+            <button type="button" id="edges-btn" class="vbtn" aria-pressed="true" title="Show or hide edges">Edges</button>
+            <button type="button" id="grid-btn" class="vbtn" aria-pressed="true" title="Show or hide the grid on the XY plane (G)">Grid</button>
+            <button type="button" id="persp-btn" class="vbtn" aria-pressed="false" title="Perspective or orthographic view (P)">Perspective</button>
+            <button type="button" id="section-btn" class="vbtn" aria-pressed="false" title="Cut the model with a section plane">Section</button>
+            <button type="button" id="measure-btn" class="vbtn" aria-pressed="false" title="Measure in the view: distances, lengths, radii, angles (M)">Measure</button>
+            <div class="split">
+              <button type="button" id="objects-btn" class="vbtn" aria-haspopup="true" aria-expanded="false"
+                      title="Show or hide objects in this view (the model does not change)">Objects ▾</button>
+              <div id="objects-menu" class="menu objects-menu" hidden></div>
+            </div>
+            <button type="button" id="viewer-collapse" class="vbtn" title="Hide the 3D view" aria-label="Hide the 3D view">⟩</button>
+          </div>
+          <div id="viewer" class="viewer"></div>
+          <p class="viewer-hint muted small">Drag: orbit · Right-drag: pan · Scroll: zoom to the pointer · Click: select a face or edge
+            and see its properties (Shift adds, Esc clears) · Cube: click to look from a side</p>
+        </section>
+        <button type="button" id="viewer-expand" class="viewer-expand" title="Show the 3D view" hidden>
+          <span>3D view</span></button>
+
+        <aside id="files-pane" class="files" aria-label="Files">
+          <div class="files-head">
+            <h2>Files</h2>
+            <button type="button" id="upload-btn" class="btn">Upload…</button>
+            <input type="file" id="file-input" multiple hidden>
+            <button type="button" id="files-collapse" class="vbtn" title="Hide the files panel"
+                    aria-label="Hide the files panel" aria-controls="files-pane" aria-expanded="true">⟩</button>
+          </div>
+          <div id="dropzone" class="dropzone">
+            <strong>Drop CAD files here</strong>
+            <span class="muted small">They are added to the model so you can ask about them.</span>
+          </div>
+          <ul id="file-list" class="file-list"></ul>
+        </aside>
+        <button type="button" id="files-expand" class="files-expand" title="Show the files panel"
+                aria-controls="files-pane" aria-expanded="false" hidden>
+          <span>Files<span id="files-count"></span></span></button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="project-dialog">
+  <form method="dialog" id="project-form" class="dialog-form">
+    <h2 id="project-dialog-title">New project</h2>
+    <label>Name <input id="pd-name" name="name" required maxlength="120" autocomplete="off"></label>
+    <label>Description <span class="muted small">(optional)</span>
+      <textarea id="pd-desc" name="description" rows="3" maxlength="2000"></textarea></label>
+    <label id="pd-files-label">CAD files <span class="muted small">(optional, you can add more later)</span>
+      <input type="file" id="pd-files" multiple></label>
+    <p id="pd-error" class="error small" hidden></p>
+    <div class="dialog-buttons">
+      <button type="button" class="btn" id="pd-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="pd-submit">Create project</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="preview-dialog" class="preview-dialog" aria-labelledby="preview-title">
+  <div class="preview-head">
+    <h2 id="preview-title"></h2>
+    <a id="preview-download" class="btn" href="#">Download</a>
+    <button type="button" class="btn" id="preview-close">Close</button>
+  </div>
+  <div class="preview-body"><img id="preview-img" alt=""></div>
+</dialog>
+
+<dialog id="cost-dialog" class="cost-dialog" aria-labelledby="cost-title">
+  <div class="cost-head">
+    <h2 id="cost-title">Usage and cost</h2>
+    <button type="button" class="btn" id="cost-close">Close</button>
+  </div>
+  <div id="cost-body" class="cost-body"></div>
+</dialog>
+
+<dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+  <form method="dialog" id="settings-form" class="settings-form" novalidate>
+    <header class="settings-head">
+      <h2 id="settings-title">Settings</h2>
+      <div class="tabs" role="tablist" aria-label="Settings sections">
+        <button type="button" role="tab" id="st-tab-models" aria-controls="st-panel-models" aria-selected="true">Models</button>
+        <button type="button" role="tab" id="st-tab-behaviour" aria-controls="st-panel-behaviour" aria-selected="false"
+                tabindex="-1">Behaviour</button>
+      </div>
+    </header>
+
+    <div class="settings-body">
+      <section id="st-panel-models" role="tabpanel" aria-labelledby="st-tab-models" class="st-models">
+        <div class="st-side">
+          <ul id="st-profiles" class="st-profiles" aria-label="Model profiles"></ul>
+          <div class="st-side-buttons">
+            <div class="split">
+              <button type="button" id="st-add" class="btn" aria-haspopup="menu" aria-expanded="false">Add ▾</button>
+              <ul id="st-add-menu" class="menu st-add-menu" role="menu" hidden></ul>
+            </div>
+            <button type="button" id="st-duplicate" class="btn">Duplicate</button>
+            <button type="button" id="st-remove" class="btn">Remove</button>
+          </div>
+        </div>
+
+        <div class="st-fields">
+          <label>Name <input id="st-name" maxlength="80" autocomplete="off"></label>
+          <label>Provider protocol
+            <select id="st-kind"></select></label>
+          <label>Base URL <input id="st-url" type="url" maxlength="500" autocomplete="off" spellcheck="false"></label>
+          <label for="st-model">Model</label>
+          <div class="st-row">
+            <input id="st-model" list="st-model-list" maxlength="200" autocomplete="off" spellcheck="false">
+            <datalist id="st-model-list"></datalist>
+            <button type="button" id="st-fetch" class="btn" title="List the models this endpoint offers">Fetch models</button>
+          </div>
+          <label for="st-key">API key</label>
+          <div class="st-row">
+            <input id="st-key" type="password" maxlength="2000" autocomplete="off" spellcheck="false">
+            <button type="button" id="st-key-remove" class="btn" hidden>Remove key</button>
+          </div>
+          <p id="st-key-note" class="muted small"></p>
+
+          <details class="st-advanced">
+            <summary>Advanced</summary>
+            <label>Read the key from this environment variable when none is saved
+              <input id="st-key-env" maxlength="100" autocomplete="off" spellcheck="false" placeholder="for example ANTHROPIC_API_KEY"></label>
+            <div class="st-pair">
+              <label>Max output tokens <input id="st-max-tokens" type="number" min="256" max="1000000" step="1024"></label>
+              <label>Context window <span class="muted small">(tokens; 0 = automatic)</span>
+                <input id="st-window" type="number" min="0" max="10000000" step="8192"></label>
+            </div>
+            <label class="check"><input id="st-stream" type="checkbox"> Stream responses</label>
+            <label>Provider options <span class="muted small">(JSON)</span>
+              <textarea id="st-options" rows="4" spellcheck="false"></textarea></label>
+            <label>Extra HTTP headers <span class="muted small">(JSON)</span>
+              <input id="st-headers" autocomplete="off" spellcheck="false" placeholder='{"HTTP-Referer": "https://example.com"}'></label>
+          </details>
+
+          <div class="st-row st-actions">
+            <button type="button" id="st-test" class="btn">Test connection</button>
+            <label class="check"><input id="st-default" type="radio" name="st-default"> Use this model by default</label>
+          </div>
+          <p id="st-result" class="small" role="status"></p>
+          <p id="st-note" class="muted small"></p>
+        </div>
+      </section>
+
+      <section id="st-panel-behaviour" role="tabpanel" aria-labelledby="st-tab-behaviour" class="st-behaviour" hidden>
+        <label class="check"><input id="st-auto" type="checkbox"> Run Python code from the copilot without asking
+          <span class="muted small">(switched on only in the settings file)</span></label>
+        <label class="check"><input id="st-context" type="checkbox"> Send a summary of the model and the selection with each message</label>
+        <label>Model calls allowed per request
+          <input id="st-steps" type="number" min="1" max="500"></label>
+        <label>Custom instructions <span class="muted small">(added to every conversation)</span>
+          <textarea id="st-instructions" rows="4" maxlength="20000"
+                    placeholder="House rules, for example: Always use PartDesign. Default wall thickness 2 mm."></textarea></label>
+
+        <h3>Long conversations</h3>
+        <label class="check"><input id="st-compact" type="checkbox"> Compact long conversations to stay within the model's context window</label>
+        <div class="st-pair">
+          <label>Recent turns kept in full <input id="st-keep" type="number" min="1" max="50"></label>
+          <label>Compact at <span class="muted small">(% of the context window)</span>
+            <input id="st-threshold" type="number" min="20" max="95"></label>
+        </div>
+        <label>Summarize with <select id="st-summary"></select></label>
+
+        <h3>Model services you allowed</h3>
+        <p class="muted small">OpenFillet asks before it sends anything to a model service outside this
+          computer. Withdraw a permission to be asked again.</p>
+        <div id="st-consent"></div>
+
+        <h3>Cost and limits</h3>
+        <p class="muted small">Costs are estimates from each model's published prices (a profile's options can set
+          <code>price_in_per_mtok</code> and <code>price_out_per_mtok</code>). 0 means no limit. The copilot warns at 80%
+          of a limit and pauses at the limit.</p>
+        <div class="st-pair">
+          <label>Budget per request <span class="muted small">(US$)</span>
+            <input id="st-budget-turn-usd" type="number" min="0" step="0.05"></label>
+          <label>Tokens per request <span class="muted small">(input incl. cached, and output)</span>
+            <input id="st-budget-turn-tokens" type="number" min="0" step="10000"></label>
+        </div>
+        <div class="st-pair">
+          <label>Budget per day <span class="muted small">(US$, per project)</span>
+            <input id="st-budget-day-usd" type="number" min="0" step="0.5"></label>
+          <label>Tokens per day <span class="muted small">(per project)</span>
+            <input id="st-budget-day-tokens" type="number" min="0" step="100000"></label>
+        </div>
+        <div class="st-pair">
+          <label>Budget per project <span class="muted small">(US$)</span>
+            <input id="st-budget-project-usd" type="number" min="0" step="1"></label>
+          <label>Tokens per project <span class="muted small">(all its conversations)</span>
+            <input id="st-budget-project-tokens" type="number" min="0" step="1000000"></label>
+        </div>
+        <label class="check"><input id="st-loop-guard" type="checkbox"> Stop the copilot when it goes round in circles
+          (the same call again and again, repeated failures, no change to the model)</label>
+        <label class="check"><input id="st-lean" type="checkbox"> Lean tool set: send the drawing, assembly and
+          cutting-file tools only when the copilot asks for them (smaller requests; always on for a model
+          with a small context window, such as a local one)</label>
+
+        <h3 id="st-tools-title">Tools the copilot may use</h3>
+        <ul id="st-tools" class="st-tools" aria-labelledby="st-tools-title"></ul>
+      </section>
+    </div>
+
+    <footer class="settings-foot">
+      <p id="st-error" class="error small" role="alert" hidden></p>
+      <span id="st-path" class="muted small"></span>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="st-cancel">Cancel</button>
+      <button type="submit" class="btn primary" id="st-save">Save</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="search-dialog" class="search-dialog" aria-label="Search commands and features">
+  <div class="search-box">
+    <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg>
+    <input id="search-input" type="text" role="combobox" aria-expanded="true" aria-controls="search-list"
+           aria-autocomplete="list" aria-label="Search commands, CAD features, projects, objects and files"
+           placeholder="Search commands, CAD features, projects, objects…" autocomplete="off" spellcheck="false">
+  </div>
+  <div id="search-list" class="search-list" role="listbox" aria-label="Results"></div>
+  <div class="search-foot muted small" aria-hidden="true">
+    <span><kbd>↑</kbd><kbd>↓</kbd> choose</span><span><kbd>Enter</kbd> run</span><span><kbd>Esc</kbd> close</span>
+  </div>
+  <div id="search-status" class="visually-hidden" role="status" aria-live="polite"></div>
+</dialog>
+
+<div id="overlay" class="overlay" role="alertdialog" aria-labelledby="overlay-title" aria-describedby="overlay-text" hidden>
+  <div class="overlay-card">
+    <h2 id="overlay-title"></h2>
+    <p id="overlay-text"></p>
+  </div>
+</div>
+
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+</body>
+</html>

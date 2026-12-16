@@ -4,11 +4,11 @@ import math
 
 import pytest
 
-from cad_copilot.tools import build_registry
-from cad_copilot.tools.drawing_geometry import group_holes, hole_callout, thread_label
-from cad_copilot.tools.mesh_tools import mesh_mass_properties, open_edges, signed_volume
-from cad_copilot.tools.registry import Measured, SchemaError, validate
-from cad_copilot.tools.units import fmt_inch, fmt_inch_auto, parse_length, parse_number, parse_quantity
+from openfillet.tools import build_registry
+from openfillet.tools.drawing_geometry import group_holes, hole_callout, thread_label
+from openfillet.tools.mesh_tools import mesh_mass_properties, open_edges, signed_volume
+from openfillet.tools.registry import Measured, SchemaError, validate
+from openfillet.tools.units import fmt_inch, fmt_inch_auto, parse_length, parse_number, parse_quantity
 
 IN = 25.4
 

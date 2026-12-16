@@ -202,11 +202,11 @@ def main(argv=None):
     import argparse
 
     sys.path.insert(0, ROOT)
-    from cad_copilot.cli import main as cli_main
+    from openfillet.cli import main as cli_main
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--record", metavar="DIR", required=True, help="cassette folder to write")
-    ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "cad-copilot-scripted"))
+    ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "openfillet-scripted"))
     args = ap.parse_args(argv)
     with ScriptedModelServer() as server, tempfile.TemporaryDirectory() as tmp:
         config = server.write_config(os.path.join(tmp, "config.json"))

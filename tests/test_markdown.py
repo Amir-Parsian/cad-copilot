@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from cad_copilot.gui.render import inline, markdown_to_html
+from openfillet.gui.render import inline, markdown_to_html
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

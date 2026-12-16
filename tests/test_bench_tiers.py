@@ -6,8 +6,8 @@ import zipfile
 
 import pytest
 
-from cad_copilot.bench import cadgenbench as CGB
-from cad_copilot.bench.report import (
+from openfillet.bench import cadgenbench as CGB
+from openfillet.bench.report import (
     TABLE_END,
     TABLE_START,
     finish_results,
@@ -17,8 +17,8 @@ from cad_copilot.bench.report import (
     table_rows,
     update_marked,
 )
-from cad_copilot.bench.runner import BenchOptions, ProfileRef, run_bench
-from cad_copilot.bench.tasks import TaskError, load_suite, validate_task
+from openfillet.bench.runner import BenchOptions, ProfileRef, run_bench
+from openfillet.bench.tasks import TaskError, load_suite, validate_task
 
 from test_bench import FakeBackend, SequenceHttp, factory_with, fake_run, make_config, oa_text
 
@@ -148,7 +148,7 @@ def tier_results(label="A", model="model-a", mode="live", prices=True, started="
     profile = {"label": label, "name": label, "kind": "anthropic", "model": model}
     if prices:
         profile["prices"] = {"price_in_per_mtok": 3, "price_out_per_mtok": 15, "price_cached_per_mtok": 0.3}
-    return {"started": started, "finished": started, "mode": mode, "freecad": "1.0.2", "cad_copilot": "0.9.0",
+    return {"started": started, "finished": started, "mode": mode, "freecad": "1.0.2", "openfillet": "0.9.0",
             "options": {"repeat": 2, "python": "allow"}, "profiles": [profile],
             "tasks": [{"id": "plate", "category": "holes", "tier": "basic", "difficulty": None},
                       {"id": "gear", "category": "gears", "tier": "advanced", "difficulty": 3}],
@@ -181,7 +181,7 @@ def test_publishable_table_by_model_and_tier(tmp_path):
     assert table.index("model-a") < table.index("gpt-x")  # best overall pass rate first
     cost_a = [ln for ln in lines if ln.startswith("| model-a | **all**")][0]
     assert "$0.0117" in cost_a and "| - |" in [ln for ln in lines if ln.startswith("| gpt-x | **all**")][0]
-    assert "2026-12-01: live, FreeCAD 1.0.2, cad-copilot 0.9.0, 2 task(s) x 2 repeat(s), run_python allowed" in table
+    assert "2026-12-01: live, FreeCAD 1.0.2, openfillet 0.9.0, 2 task(s) x 2 repeat(s), run_python allowed" in table
 
     rows = table_rows([a], by="category")
     assert [(r["group"], r["passed"], r["runs"]) for r in rows] == [("gears", 1, 2), ("holes", 2, 2), ("all", 3, 4)]
@@ -211,7 +211,7 @@ def test_publishable_table_by_model_and_tier(tmp_path):
 
 
 def test_cli_table(tmp_path, capsys):
-    from cad_copilot import cli
+    from openfillet import cli
 
     folder = tmp_path / "res"
     folder.mkdir()
@@ -308,7 +308,7 @@ def test_package_writes_the_submission_layout(tmp_path):
                  model="claude-x", cost=0.12),
             dict(fake_run("Claude", "201", category="editing", tier="cadgenbench", passed=False),
                  dir="runs/Claude/201-1", export_error="ToolError: nothing to export")]
-    results = {"profiles": [{"label": "Claude", "model": "claude-x"}], "runs": runs, "cad_copilot": "0.9",
+    results = {"profiles": [{"label": "Claude", "model": "claude-x"}], "runs": runs, "openfillet": "0.9",
                "freecad": "1.0", "started": "2026-12-11T10:00:00"}
     meta = CGB.submission_meta("Tester", None, None, "notes", agree=False)
     summary = CGB.package(results, str(out), samples, meta)
@@ -317,7 +317,7 @@ def test_package_writes_the_submission_layout(tmp_path):
                                        "editing": {"samples": 1, "with_candidate": 0, "locally_valid": 0}}
     folder = out / "cadgenbench" / "Claude"
     written = json.loads((folder / "meta.json").read_text())
-    assert written == {"submitter_name": "Tester", "submission_name": "CAD Copilot (claude-x)",
+    assert written == {"submitter_name": "Tester", "submission_name": "OpenFillet (claude-x)",
                        "agent_url": CGB.AGENT_URL, "notes": "notes", "agree_to_publish": False}
     assert (folder / "101" / "output.step").read_text() == "ISO-10303-21; candidate"
     assert (folder / "201").is_dir() and not (folder / "201" / "output.step").exists()
@@ -331,8 +331,8 @@ def test_package_writes_the_submission_layout(tmp_path):
 
 
 def test_cli_cadgenbench(tmp_path, capsys, monkeypatch):
-    from cad_copilot import cli
-    from cad_copilot.bench import runner as R
+    from openfillet import cli
+    from openfillet.bench import runner as R
 
     assert cli.main(["bench", "--cadgenbench", CGB_DATA, "--list"]) == 0
     out = capsys.readouterr().out

@@ -13,9 +13,9 @@ import threading
 
 import pytest
 
-from cad_copilot.config import load_settings
-from cad_copilot.web.service import FreeCADBackend, FreeCADWorker, ProjectService
-from cad_copilot.web.store import ProjectStore
+from openfillet.config import load_settings
+from openfillet.web.service import FreeCADBackend, FreeCADWorker, ProjectService
+from openfillet.web.store import ProjectStore
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

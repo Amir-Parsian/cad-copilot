@@ -217,12 +217,12 @@ Limits:
 
 ## Where the code is
 
-- `cad_copilot/tools/dfm.py`: the checks, in plain Python. They work on triangles and face data and are
+- `openfillet/tools/dfm.py`: the checks, in plain Python. They work on triangles and face data and are
   tested without FreeCAD (`tests/test_dfm.py`).
-- `cad_copilot/tools/dfm_tools.py`: reads FreeCAD shapes and meshes into that form, and registers the two
+- `openfillet/tools/dfm_tools.py`: reads FreeCAD shapes and meshes into that form, and registers the two
   tools.
-- `cad_copilot/tools/standards.py`: drill and hole size tables (`standard_hole`, `nearest_drills`).
-- `cad_copilot/web/static/dfm.js` and `dfm.css`: the results panel. The ribbon commands are in `ribbon.js`.
+- `openfillet/tools/standards.py`: drill and hole size tables (`standard_hole`, `nearest_drills`).
+- `openfillet/web/static/dfm.js` and `dfm.css`: the results panel. The ribbon commands are in `ribbon.js`.
   Orange highlighting uses the viewer's `setMarks` and `fitMarks`.
 - `tests/freecad/test_dfm_freecad.py`: one part that breaks each rule and one that doesn't, built in
   real FreeCAD.

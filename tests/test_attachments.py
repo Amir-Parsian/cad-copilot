@@ -6,15 +6,15 @@ import struct
 
 import pytest
 
-from cad_copilot.agent import Agent
-from cad_copilot.agent import compaction
-from cad_copilot.agent.compaction import Checkpoint, build_view, estimate_block
-from cad_copilot.agent.session import messages_from_json, messages_to_json, transcript_markdown
-from cad_copilot.llm import ChatRequest, Message, ProviderConfig, create_provider
-from cad_copilot.llm import attachments as att
-from cad_copilot.llm.types import STOP_END, DocumentBlock, ImageBlock, TextBlock, ToolResult
-from cad_copilot.scene.png import encode_png
-from cad_copilot.tools import ToolContext, ToolRegistry
+from openfillet.agent import Agent
+from openfillet.agent import compaction
+from openfillet.agent.compaction import Checkpoint, build_view, estimate_block
+from openfillet.agent.session import messages_from_json, messages_to_json, transcript_markdown
+from openfillet.llm import ChatRequest, Message, ProviderConfig, create_provider
+from openfillet.llm import attachments as att
+from openfillet.llm.types import STOP_END, DocumentBlock, ImageBlock, TextBlock, ToolResult
+from openfillet.scene.png import encode_png
+from openfillet.tools import ToolContext, ToolRegistry
 
 from test_agent import ScriptedProvider
 from test_web import new_project, web  # noqa: F401 - the web app fixture

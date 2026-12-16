@@ -73,7 +73,7 @@ def test_hidden_lines_survive_a_projection_that_started_before_they_were_switche
     """A projection group projects a view as soon as it is added, in a thread where Qt runs (the GUI, and
     these tests). On a busy computer that projection can finish before the tool has switched hidden lines
     on; the views must get them all the same."""
-    from cad_copilot.tools import drawing_tools
+    from openfillet.tools import drawing_tools
 
     holed_plate(doc, App, 3)
     real = drawing_tools.set_if_present

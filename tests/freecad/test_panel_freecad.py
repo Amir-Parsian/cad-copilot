@@ -12,11 +12,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SCRIPT = textwrap.dedent('''
     import base64, json, sys
     sys.path.insert(0, %r)
-    from cad_copilot.gui.qt import QtCore, QtGui, QtWidgets
+    from openfillet.gui.qt import QtCore, QtGui, QtWidgets
     app = QtWidgets.QApplication([])
-    from cad_copilot.gui import panel
-    from cad_copilot.agent.session import messages_to_json
-    from cad_copilot.llm.types import ImageBlock, Message, TextBlock, ToolCall, ToolResult
+    from openfillet.gui import panel
+    from openfillet.agent.session import messages_to_json
+    from openfillet.llm.types import ImageBlock, Message, TextBlock, ToolCall, ToolResult
 
     img = QtGui.QImage(640, 400, QtGui.QImage.Format_RGB32)
     img.fill(QtGui.QColor("#3366cc"))
@@ -66,7 +66,7 @@ SCRIPT = textwrap.dedent('''
 
 def test_panel_shows_screenshots(tmp_path):
     try:
-        from cad_copilot.gui import qt  # noqa: F401
+        from openfillet.gui import qt  # noqa: F401
     except ImportError:
         pytest.skip("no Qt binding")
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
@@ -78,5 +78,5 @@ def test_panel_shows_screenshots(tmp_path):
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out["loaded"] and all(out["loaded"])  # the image was found (was "img://0.0.0.0" before)
     assert out["kinds"] == ["user", "tool", "assistant", "info"]
-    assert out["enlarged"] == ["CAD Copilot screenshot"]
+    assert out["enlarged"] == ["OpenFillet screenshot"]
     assert "3.  three" in out["markdown"]

@@ -63,7 +63,7 @@ Ask for what you need, for example:
   | fit | `{"kind": "fit", "fit": "H7"}` | `Ø10 H7 (+0.015/0)`; on a hole callout `4× Ø6.6 H7 THRU …` |
   | basic | `{"kind": "basic"}` | the size in a frame (theoretically exact) |
 
-  Fit deviations come from the ISO 286 tables in `cad_copilot/tools/standards.py` (holes C to S and
+  Fit deviations come from the ISO 286 tables in `openfillet/tools/standards.py` (holes C to S and
   JS, shafts c to s and js, IT1 to IT16, sizes up to 500 mm) for the measured size, and follow the
   dimension if the model changes. Deviations are written as ISO 129-1 / ISO 14405-1 ask: same
   number of decimals, zero without a sign, lower deviation on the baseline. The tolerance is also
@@ -160,7 +160,7 @@ button; PDF and DXF files download.
 
 ## How it works
 
-The tools are in `cad_copilot/tools/drawing_tools.py`, with the page logic and renderer in
+The tools are in `openfillet/tools/drawing_tools.py`, with the page logic and renderer in
 `drawing_pages.py`, the geometry in `drawing_geometry.py`, centre lines, balloons and tolerances
 found with FreeCAD in `drawing_features.py`, and in pure Python: the sheet, layout and SVG/PDF
 writer in `drawing_sheet.py`, tolerances, centre lines, details, balloons, parts list and notes in
