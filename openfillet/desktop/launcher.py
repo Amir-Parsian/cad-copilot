@@ -351,7 +351,7 @@ def run(args: argparse.Namespace) -> int:
             status = 1
             problem(folder, "The CAD engine keeps stopping",
                     "FreeCAD stopped and could not be kept running, so OpenFillet closed. Your projects are as "
-                    "last saved.\n\n%s\n\nThe engine's full output is in %s" % (proc.log_tail(), folder.log), True)
+                    "last saved.\n\n%s\n\nThe engine's full output is in %s" % (proc.log_tail(), folder.log), show_pages)
     finally:
         proc.stop(STOP_TIMEOUT)
         if control is not None:

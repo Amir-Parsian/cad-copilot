@@ -26,6 +26,23 @@ def _never_start_freecad(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_open_a_browser(monkeypatch):
+    """No unit test opens a page in the real browser: on a developer's computer a tab appears with every
+    run, and on a test machine the browser that starts (Safari on macOS) takes the processor from the
+    tests that follow, which then fail on time. Tests of a step that opens a page patch
+    ``webbrowser.open`` themselves. The app opens pages from threads of its own, so the test fails
+    when it ends, not where the page was asked for."""
+    import webbrowser
+
+    asked = []
+    monkeypatch.setattr(webbrowser, "open", lambda url, *args, **kwargs: asked.append(url) or False)
+    yield
+    if asked:
+        pytest.fail("a unit test tried to open %s in the real browser; patch webbrowser.open" % ", ".join(asked),
+                    pytrace=False)
+
+
+@pytest.fixture(autouse=True)
 def _own_cache_folder(tmp_path_factory, monkeypatch):
     """The app remembers the FreeCAD it used last in the user's cache folder (launcher.engine_memory), and
     the headless commands start that FreeCAD: tests neither read nor write the real one."""

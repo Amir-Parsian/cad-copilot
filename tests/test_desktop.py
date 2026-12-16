@@ -5,10 +5,12 @@ No FreeCAD is needed: ``fake_engine.py`` stands in for it.
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
 import time
+import traceback
 import types
 import urllib.error
 import urllib.request
@@ -58,6 +60,165 @@ def wait_for(condition, timeout=20.0):
             return value
         assert time.monotonic() < deadline, "timed out"
         time.sleep(0.03)
+
+
+def traced(monkeypatch):
+    """Records what the app does with its engine process from here on, for :func:`within` to show when
+    a step is slow: every signal it sends, and each wait, stop and start that takes a moment or fails.
+    Call it before the app starts. Returns the record: ``(began, seconds, thread, text)`` entries."""
+    record = []
+
+    def note(began, text):
+        record.append((began, time.monotonic() - began, threading.current_thread().name, text[:160]))
+
+    def wrap(owner, name, label, always=False, only=lambda *args: True):
+        plain = getattr(owner, name)
+
+        def traced_call(*args, **kwargs):
+            if not only(*args):
+                return plain(*args, **kwargs)
+            began = time.monotonic()
+            try:
+                result = plain(*args, **kwargs)
+            except BaseException as exc:
+                note(began, "%s raised %r" % (label(*args, **kwargs), exc))
+                raise
+            if always or time.monotonic() - began > 0.02:
+                note(began, "%s -> %r" % (label(*args, **kwargs), result))
+            return result
+
+        monkeypatch.setattr(owner, name, traced_call)
+
+    class NotedLock:
+        """The supervisor's lock, noting a wait for it."""
+
+        def __init__(self, lock):
+            self.lock = lock
+
+        def __enter__(self):
+            began = time.monotonic()
+            self.lock.acquire()
+            if time.monotonic() - began > 0.02:
+                note(began, "waited for the supervisor's lock")
+
+        def __exit__(self, *exc):
+            self.lock.release()
+
+    plain_init = launcher.Supervisor.__init__
+
+    def init(self, *args, **kwargs):
+        plain_init(self, *args, **kwargs)
+        self._lock = NotedLock(self._lock)
+
+    monkeypatch.setattr(launcher.Supervisor, "__init__", init)
+    for name in ("restart", "quit"):
+        wrap(launcher.Supervisor, name, lambda self, name=name: "supervisor.%s()" % name, always=True)
+    wrap(launcher.Supervisor, "alive", lambda self: "supervisor.alive()")
+    for name in ("kill", "stop", "start", "wait_ready"):
+        wrap(EngineProcess, name, lambda self, *a, name=name, **k: "engine.%s(%s)" % (
+            name, ", ".join([repr(v) for v in a] + ["%s=%r" % kv for kv in k.items()])), always=True)
+    wrap(os, "killpg", lambda pid, sig: "killpg(%d, %s)" % (pid, signal.Signals(sig).name), always=True)
+    wrap(subprocess.Popen, "wait", lambda self, timeout=None: "wait for process %d (timeout=%r)" % (self.pid, timeout),
+         only=lambda self, *a: FAKE_ENGINE in (self.args if isinstance(self.args, (list, tuple)) else ()))
+    return record
+
+
+class within:
+    """``with within(5, "ending the engine"):`` fails if the block takes longer than 5 seconds, and
+    then says where the time went, which the number alone never does:
+
+    * where every thread of this process was, sampled while the block ran (from 1.5 seconds on, so a
+      block that is quick is not disturbed);
+    * what the system said about process ``pid`` at those moments, and which processes were busiest;
+    * the longest stretch in which no thread of this process ran at all;
+    * the calls ``record`` holds (see :func:`traced`), and the end of the file ``log``."""
+
+    FIRST, EVERY, BEAT = 1.5, 1.5, 0.05
+
+    def __init__(self, seconds, what, pid=None, record=None, log=None):
+        self.seconds, self.what, self.pid, self.record, self.log = seconds, what, pid, record, log
+        self.samples, self.stall, self.done = [], 0.0, threading.Event()
+
+    def __enter__(self):
+        self.started = time.monotonic()
+        self.watcher = threading.Thread(target=self.watch, name="within-watcher", daemon=True)
+        self.watcher.start()
+        return self
+
+    def __exit__(self, kind, exc, tb):
+        took = time.monotonic() - self.started
+        self.done.set()
+        self.watcher.join(10)
+        if kind is None and took > self.seconds:
+            raise AssertionError("%s took %.2f s, more than %g s.\n%s" % (self.what, took, self.seconds, self.report()))
+        return False
+
+    def watch(self):
+        last, next_sample, before = time.monotonic(), self.started + self.FIRST, None
+        while not self.done.wait(self.BEAT):
+            now = time.monotonic()
+            self.stall, last = max(self.stall, now - last - self.BEAT), now
+            if now < next_sample or len(self.samples) >= 8:
+                continue
+            threads = self.threads()
+            lines = ["  (threads as before)"] if threads == before else threads
+            before = threads
+            if self.pid is not None:
+                lines += self.system("the process", "ps", "-o", "pid,ppid,pgid,stat,pri,ni,pcpu,time,etime,command",
+                                     "-p", str(self.pid))
+                if sys.platform == "darwin":
+                    lines += self.system("its threads", "ps", "-M", "-p", str(self.pid))
+            busy = self.system("", "ps", "-A", "-o", "pcpu,pid,stat,command")
+            lines += ["  busiest processes:"] + ["  " + ln[:150] for ln in sorted(
+                busy[1:], key=lambda ln: -_number(ln.split()[0]))[:6]]
+            self.samples.append("%.2f s:\n%s" % (now - self.started, "\n".join(lines)))
+            last, next_sample = time.monotonic(), time.monotonic() + self.EVERY  # sampling is not a stall
+
+    def threads(self):
+        names = {t.ident: t.name for t in threading.enumerate()}
+        lines = []
+        for ident, frame in sorted(sys._current_frames().items()):
+            if ident == threading.get_ident():
+                continue
+            stack = traceback.extract_stack(frame)[-6:]
+            lines.append("  %s: %s" % (names.get(ident, ident), " > ".join(
+                "%s:%d %s" % (os.path.basename(f.filename), f.lineno, f.name) for f in stack)))
+        return lines
+
+    @staticmethod
+    def system(title, *command):
+        try:
+            out = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 timeout=10).stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError) as exc:
+            out = "%s: %r" % (" ".join(command), exc)
+        return (["  %s:" % title] if title else []) + ["    " + ln.rstrip()[:200] for ln in out.splitlines()]
+
+    def report(self):
+        parts = ["Seconds are counted from the start of the step."]
+        if self.record is not None:
+            parts.append("What the app did with its engine (start, duration, thread, call):")
+            parts += ["  %6.2f s  %5.2f s  %-28s %s" % (began - self.started, took, thread, text)
+                      for began, took, thread, text in sorted(self.record) if began + took >= self.started]
+        parts.append("Where this process's threads were, and what the system said:")
+        parts += self.samples or ["  (no sample was taken)"]
+        parts.append("Longest stretch in which no thread of this process ran: %.2f s" % self.stall)
+        if self.log is not None:
+            try:
+                with open(self.log, "rb") as fh:
+                    text = fh.read().decode("utf-8", "replace")
+            except OSError as exc:
+                text = repr(exc)
+            parts.append("The engine log ends:")
+            parts += ["  " + ln for ln in text.splitlines()[-14:]]
+        return "\n".join(parts)
+
+
+def _number(text):
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        return 0.0
 
 
 # ----------------------------------------------------------------------
@@ -393,6 +554,7 @@ def test_a_hung_engine_is_ended_with_everything_it_started(tmp_path, monkeypatch
     """FreeCAD stuck in an operation answers nothing, not even its lifeline: stop() ends it anyway,
     with the processes it started, in a bounded time."""
     monkeypatch.setattr(engine_module, "TERMINATE_GRACE", 0.5)
+    record = traced(monkeypatch)
     data = str(tmp_path / "projects")
     port, token = free_port(), "t"
     proc = EngineProcess(fake_engine(FAKE_ENGINE_STUBBORN=1), port, token, "c", data, str(tmp_path / "engine.log"))
@@ -403,9 +565,8 @@ def test_a_hung_engine_is_ended_with_everything_it_started(tmp_path, monkeypatch
         child = int(wait_for(lambda: os.path.exists(os.path.join(data, "child.pid"))
                              and open(os.path.join(data, "child.pid")).read()))
         wait_for(lambda: fetch_info(port, token, timeout=1) is None)  # it hangs
-        started = time.monotonic()
-        code = proc.stop(timeout=0.5)
-        assert time.monotonic() - started < 5
+        with within(5, "Stopping a hung engine", pid, record, proc.log_path):
+            code = proc.stop(timeout=0.5)
     finally:
         if proc.poll() is None:
             proc.proc.kill()
@@ -636,9 +797,15 @@ def test_app_survives_an_engine_crash(app, capsys):
     assert "stopped unexpectedly (exit code 7); starting it again" in capsys.readouterr().out
 
 
-def test_app_gives_up_on_an_engine_that_keeps_crashing(app, capsys, monkeypatch):
+@pytest.mark.parametrize("mode", ["none", "browser"])
+def test_app_gives_up_on_an_engine_that_keeps_crashing(app, capsys, monkeypatch, mode):
+    """It says why on stderr. Started without a console it also opens the reason as a page, but not
+    when it runs without a window: there a page would open on a computer nobody is looking at."""
     monkeypatch.setattr(launcher, "MAX_RESTARTS", 1)
-    inst = app.start("--window", "none")
+    monkeypatch.setattr(launcher, "_has_console", lambda: False)  # as from a desktop shortcut, or a service
+    opened = []
+    monkeypatch.setattr(launcher.webbrowser, "open", lambda url: opened.append(url) or True)
+    inst = app.start("--window", mode)
     port, token = inst["port"], inst["token"]
     first = fetch_info(port, token)["pid"]
     post(port, token, "/crash")
@@ -647,6 +814,12 @@ def test_app_gives_up_on_an_engine_that_keeps_crashing(app, capsys, monkeypatch)
     assert app.finish() == 1
     assert "The CAD engine keeps stopping" in capsys.readouterr().err
     assert not os.path.exists(app.folder.instance)
+    reasons = [url for url in opened if url.endswith("problem.html")]
+    if mode == "none":
+        assert opened == [] and not os.path.exists(app.folder.problem)
+    else:
+        assert len(opened) == 2 and len(reasons) == 1  # the app's own page, then why it closed
+        assert "<h1>The CAD engine keeps stopping</h1>" in open(app.folder.problem).read()
 
 
 def control_post(info, action, timeout=30):
@@ -664,6 +837,7 @@ def test_stop_ends_a_hung_engine_and_quit_does_too(app, capsys, monkeypatch):
     monkeypatch.setattr(engine_module, "TERMINATE_GRACE", 0.5)
     monkeypatch.setattr(launcher, "ANSWER_TIMEOUT", 1.0)
     monkeypatch.setattr(launcher, "MAX_RESTARTS", 0)  # an ended engine is not a crash
+    record = traced(monkeypatch)
     app.engines = [fake_engine(FAKE_ENGINE_STUBBORN=1)]
     inst = app.start("--window", "none")
     port, token = inst["port"], inst["token"]
@@ -673,9 +847,9 @@ def test_stop_ends_a_hung_engine_and_quit_does_too(app, capsys, monkeypatch):
     first = info["pid"]
     assert post(port, token, "/hang") == 200
     wait_for(lambda: fetch_info(port, token, timeout=1) is None)
-    started = time.monotonic()
-    assert control_post(info, "restart") == 200
-    assert time.monotonic() - started < 5 and gone(first)
+    with within(5, "Ending a hung engine for Stop", first, record, app.folder.log):
+        assert control_post(info, "restart") == 200
+    assert gone(first)
     second = wait_for(lambda: (fetch_info(port, token) or {}).get("pid") not in (None, first)
                       and fetch_info(port, token)["pid"])
     assert "did not stop when asked and was ended; starting it again" in capsys.readouterr().out
@@ -683,9 +857,9 @@ def test_stop_ends_a_hung_engine_and_quit_does_too(app, capsys, monkeypatch):
     assert post(port, token, "/hang?child=1") == 200
     child = int(wait_for(lambda: os.path.exists(os.path.join(app.data, "child.pid"))
                          and open(os.path.join(app.data, "child.pid")).read()))
-    started = time.monotonic()
-    assert control_post(info, "quit") == 200  # answered once the engine is gone
-    assert time.monotonic() - started < 6 and gone(second) and wait_for(lambda: gone(child), timeout=5)
+    with within(6, "Quitting with a hung engine", second, record, app.folder.log):
+        assert control_post(info, "quit") == 200  # answered once the engine is gone
+    assert gone(second) and wait_for(lambda: gone(child), timeout=5)
     assert app.finish() == 0
     assert not os.path.exists(app.folder.instance)
 
