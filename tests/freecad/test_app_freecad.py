@@ -17,17 +17,17 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def launcher(tmp_path, *more):
-    env = dict(os.environ, PYTHONPATH=ROOT, PYTHONUNBUFFERED="1", CAD_COPILOT_CACHE=str(tmp_path / "cache"))
-    for name in ("CAD_COPILOT_ARGS", "CAD_COPILOT_CONFIG", "CAD_COPILOT_DATA"):
+    env = dict(os.environ, PYTHONPATH=ROOT, PYTHONUNBUFFERED="1", OPENFILLET_CACHE=str(tmp_path / "cache"))
+    for name in ("OPENFILLET_ARGS", "OPENFILLET_CONFIG", "OPENFILLET_DATA"):
         env.pop(name, None)
-    argv = [sys.executable, "-m", "cad_copilot", "--config", str(tmp_path / "config.json"),
+    argv = [sys.executable, "-m", "openfillet", "--config", str(tmp_path / "config.json"),
             "--data", str(tmp_path / "projects")] + list(more)
     return subprocess.Popen(argv, env=env, cwd=str(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True)
 
 
 def request(method, url, cookie="", body=None):
-    headers = {"Cookie": cookie, "X-CAD-Copilot": "1", "Content-Type": "application/json"}
+    headers = {"Cookie": cookie, "X-OpenFillet": "1", "Content-Type": "application/json"}
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
@@ -99,12 +99,12 @@ def test_app_runs_freecad_in_the_background(tmp_path, App):
 
 
 def test_serve_always_needs_the_session_token(tmp_path, App):
-    """`cad-copilot serve` makes a session token for each start: other users of the computer cannot
+    """`openfillet serve` makes a session token for each start: other users of the computer cannot
     use the copilot or change its settings (such as the Python approval prompt) through the port."""
     env = dict(os.environ, PYTHONPATH=ROOT, PYTHONUNBUFFERED="1")
-    for name in ("CAD_COPILOT_ARGS", "CAD_COPILOT_CONFIG", "CAD_COPILOT_DATA", "CAD_COPILOT_TOKEN"):
+    for name in ("OPENFILLET_ARGS", "OPENFILLET_CONFIG", "OPENFILLET_DATA", "OPENFILLET_TOKEN"):
         env.pop(name, None)
-    argv = [sys.executable, "-m", "cad_copilot", "--config", str(tmp_path / "config.json"), "serve",
+    argv = [sys.executable, "-m", "openfillet", "--config", str(tmp_path / "config.json"), "serve",
             "--port", "0", "--data", str(tmp_path / "projects")]
     proc = subprocess.Popen(argv, env=env, cwd=str(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True)

@@ -1,11 +1,11 @@
-// Unit tests for cad_copilot/web/static/viewmath.js (the 3D view's geometry). Run: node --test tests/js
+// Unit tests for openfillet/web/static/viewmath.js (the 3D view's geometry). Run: node --test tests/js
 "use strict";
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
-const VM = require(path.join(__dirname, "..", "..", "cad_copilot", "web", "static", "viewmath.js"));
+const VM = require(path.join(__dirname, "..", "..", "openfillet", "web", "static", "viewmath.js"));
 
 const close = (a, b, tol = 1e-6) => {
   if (Array.isArray(a)) { a.forEach((x, i) => close(x, b[i], tol)); return; }

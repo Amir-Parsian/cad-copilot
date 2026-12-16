@@ -9,7 +9,7 @@ from conftest import ROOT
 
 
 def test_document_fingerprint_follows_the_model(doc):
-    from cad_copilot.tools.fc import FreeCADContext
+    from openfillet.tools.fc import FreeCADContext
 
     ctx = FreeCADContext(gui=False)
     empty = ctx.document_fingerprint()

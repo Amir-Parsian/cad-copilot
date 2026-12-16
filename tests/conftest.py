@@ -9,7 +9,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 # Never touch the real keyring, also in the processes the tests start (the app, the engine, workers).
-os.environ["CAD_COPILOT_KEYRING"] = "off"
+os.environ["OPENFILLET_KEYRING"] = "off"
 
 
 @pytest.fixture(autouse=True)
@@ -17,7 +17,7 @@ def _never_start_freecad(monkeypatch):
     """No unit test starts a real FreeCAD. Where FreeCAD is installed but this Python cannot import it,
     chat, serve, bench and mcp run themselves again inside FreeCAD, which on POSIX replaces the test
     process. Tests of that step patch ``cli.run_in_freecad`` themselves (tests/test_headless.py)."""
-    from cad_copilot import cli
+    from openfillet import cli
 
     def refuse(args, argv):
         pytest.fail("a unit test tried to run %r inside FreeCAD; patch cli.run_in_freecad" % (argv,), pytrace=False)
@@ -29,15 +29,15 @@ def _never_start_freecad(monkeypatch):
 def _own_cache_folder(tmp_path_factory, monkeypatch):
     """The app remembers the FreeCAD it used last in the user's cache folder (launcher.engine_memory), and
     the headless commands start that FreeCAD: tests neither read nor write the real one."""
-    monkeypatch.setenv("CAD_COPILOT_CACHE", str(tmp_path_factory.mktemp("cache")))
+    monkeypatch.setenv("OPENFILLET_CACHE", str(tmp_path_factory.mktemp("cache")))
 
 
 @pytest.fixture(autouse=True)
 def _consent_and_keys():
     """Tests talk to fake or scripted model servers: every service counts as allowed, and keys stay in
     the settings file. tests/test_consent.py and tests/test_keystore.py set up their own."""
-    from cad_copilot import keystore
-    from cad_copilot.llm import consent
+    from openfillet import keystore
+    from openfillet.llm import consent
 
     previous = consent.set_store(consent.ConsentStore(None, assume_all=True))
     previous_backend = keystore.set_backend(None)
@@ -105,7 +105,7 @@ class ScriptedHttp:
         self.requests = []
 
     def stream_sse(self, url, headers, body, cancel=None):
-        from cad_copilot.llm.http import HTTPStatusError
+        from openfillet.llm.http import HTTPStatusError
 
         body = json.loads(json.dumps(body))
         tokens = wire_tokens(body)
@@ -129,10 +129,10 @@ def run_long_conversation(provider, turns, window, keep=3, compact_every=None):
     The window is small, so the conversation is compacted many times. ``compact_every`` adds a manual
     compaction every that many turns. Returns the agent.
     """
-    from cad_copilot.agent import Agent, AgentSettings
-    from cad_copilot.llm.types import ImageBlock
-    from cad_copilot.tools import ToolContext, ToolOutput, ToolRegistry
-    from cad_copilot.tools.registry import integer
+    from openfillet.agent import Agent, AgentSettings
+    from openfillet.llm.types import ImageBlock
+    from openfillet.tools import ToolContext, ToolOutput, ToolRegistry
+    from openfillet.tools.registry import integer
 
     reg = ToolRegistry()
 

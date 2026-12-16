@@ -9,12 +9,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6 import QtCore, QtGui  # noqa: E402
 
-from cad_copilot.agent import Agent  # noqa: E402
-from cad_copilot.llm import ChatResponse, Message, ProviderConfig  # noqa: E402
-from cad_copilot.llm import attachments as att  # noqa: E402
-from cad_copilot.llm.base import Provider  # noqa: E402
-from cad_copilot.llm.types import STOP_END, DocumentBlock, ImageBlock, TextBlock  # noqa: E402
-from cad_copilot.tools import ToolContext, ToolRegistry  # noqa: E402
+from openfillet.agent import Agent  # noqa: E402
+from openfillet.llm import ChatResponse, Message, ProviderConfig  # noqa: E402
+from openfillet.llm import attachments as att  # noqa: E402
+from openfillet.llm.base import Provider  # noqa: E402
+from openfillet.llm.types import STOP_END, DocumentBlock, ImageBlock, TextBlock  # noqa: E402
+from openfillet.tools import ToolContext, ToolRegistry  # noqa: E402
 
 PDF = b"%PDF-1.7\n1 0 obj << /Type /Pages /Count 1 >> endobj\n2 0 obj << /Type /Page >> endobj\n%%EOF\n"
 
@@ -38,8 +38,8 @@ def app():
 
 @pytest.fixture
 def panel(app, tmp_path, monkeypatch):
-    monkeypatch.setenv("CAD_COPILOT_CONFIG", str(tmp_path / "config.json"))
-    from cad_copilot.gui.panel import CopilotPanel
+    monkeypatch.setenv("OPENFILLET_CONFIG", str(tmp_path / "config.json"))
+    from openfillet.gui.panel import CopilotPanel
 
     p = CopilotPanel()
     yield p
@@ -47,7 +47,7 @@ def panel(app, tmp_path, monkeypatch):
 
 
 def test_large_images_are_scaled_and_other_formats_converted(app, tmp_path):
-    from cad_copilot.gui.attach import block_from_file, block_from_image
+    from openfillet.gui.attach import block_from_file, block_from_image
 
     big = QtGui.QImage(5000, 2500, QtGui.QImage.Format_ARGB32)
     big.fill(QtGui.QColor(30, 60, 90, 128))

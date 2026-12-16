@@ -18,12 +18,12 @@ import threading
 
 import pytest
 
-from cad_copilot.scene.model import Scene, SceneObject
-from cad_copilot.tools.registry import string
-from cad_copilot.config import Profile, Settings
-from cad_copilot.web.server import make_server
-from cad_copilot.web.service import FreeCADWorker, ProjectService
-from cad_copilot.web.store import ProjectStore
+from openfillet.scene.model import Scene, SceneObject
+from openfillet.tools.registry import string
+from openfillet.config import Profile, Settings
+from openfillet.web.server import make_server
+from openfillet.web.service import FreeCADWorker, ProjectService
+from openfillet.web.store import ProjectStore
 
 from test_web import Client, FakeBackend, Scripted, make_registry, new_project
 
@@ -82,7 +82,7 @@ def test_viewmath_unit_tests():
 
 
 def test_page_loads_the_view_tools(tmp_path):
-    with open(os.path.join(ROOT, "cad_copilot", "web", "static", "index.html")) as fh:
+    with open(os.path.join(ROOT, "openfillet", "web", "static", "index.html")) as fh:
         page = fh.read()
     # viewmath.js before viewer.js, layout.js before app.js
     assert page.index("/static/viewmath.js") < page.index("/static/viewer.js")

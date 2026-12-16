@@ -79,8 +79,8 @@ def demo():
 
 def test_demo_calls_are_valid_tool_calls(demo):
     """Each scripted step, fed plausible results, calls registered tools with arguments that validate."""
-    from cad_copilot.llm.types import ToolCall
-    from cad_copilot.tools import build_registry
+    from openfillet.llm.types import ToolCall
+    from openfillet.tools import build_registry
 
     reg = build_registry()
     result = json.dumps({"created": {"name": "Obj"}, "elements": [{"name": "Edge1"}, {"name": "Face2"}],
@@ -111,8 +111,8 @@ def showcase():
 
 def test_showcase_calls_are_valid_tool_calls(showcase):
     """The demo film's scripted steps call registered tools with arguments that validate."""
-    from cad_copilot.llm.types import ToolCall
-    from cad_copilot.tools import build_registry
+    from openfillet.llm.types import ToolCall
+    from openfillet.tools import build_registry
 
     reg = build_registry()
     result = json.dumps({"created": {"name": "Obj"}, "elements": [{"name": "Edge1"}, {"name": "Face2"}],
@@ -134,11 +134,11 @@ def test_showcase_calls_are_valid_tool_calls(showcase):
 def test_demo_film_is_in_the_repository():
     if not os.path.isdir(os.path.join(ROOT, "docs", "demo")):
         pytest.skip("the source distribution leaves the film out (pyproject.toml)")
-    film = os.path.join(ROOT, "docs", "demo", "cad-copilot-demo.mp4")
+    film = os.path.join(ROOT, "docs", "demo", "openfillet-demo.mp4")
     poster = os.path.join(ROOT, "docs", "demo", "poster.png")
     with open(film, "rb") as fh:
         assert fh.read(12)[4:8] == b"ftyp"  # an MP4
     assert os.path.getsize(film) < 12 * 1024 * 1024, "keep the film small enough for a git repository"
     assert png_size(poster) == (1280, 720)
     assert os.path.getsize(poster) <= MAX_IMAGE_BYTES
-    assert "docs/demo/cad-copilot-demo.mp4" in read("README.md")
+    assert "docs/demo/openfillet-demo.mp4" in read("README.md")

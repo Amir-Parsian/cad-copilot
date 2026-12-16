@@ -8,7 +8,7 @@ import math
 
 import pytest
 
-from cad_copilot.tools.fc import global_shape
+from openfillet.tools.fc import global_shape
 
 
 def _moved_part(App, doc, name="Asm"):

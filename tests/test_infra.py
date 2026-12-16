@@ -8,10 +8,10 @@ import urllib.error
 
 import pytest
 
-from cad_copilot.agent.session import messages_from_json, messages_to_json, transcript_markdown
-from cad_copilot.config import Profile, Settings, config_warning, load_settings, save_settings
-from cad_copilot.llm.http import CancelledError, CancelToken, HttpClient, HTTPStatusError, iter_sse
-from cad_copilot.llm.types import ImageBlock, Message, TextBlock, ToolCall, ToolResult
+from openfillet.agent.session import messages_from_json, messages_to_json, transcript_markdown
+from openfillet.config import Profile, Settings, config_warning, load_settings, save_settings
+from openfillet.llm.http import CancelledError, CancelToken, HttpClient, HTTPStatusError, iter_sse
+from openfillet.llm.types import ImageBlock, Message, TextBlock, ToolCall, ToolResult
 
 
 def test_iter_sse():
@@ -226,7 +226,7 @@ def test_save_sets_a_damaged_file_aside_first(tmp_path):
 
 
 def test_settings_backup_used_and_save_is_atomic(tmp_path, monkeypatch):
-    from cad_copilot import config as config_module
+    from openfillet import config as config_module
 
     path = str(tmp_path / "config.json")
     save_settings(_keyed_settings(), path)
@@ -277,7 +277,7 @@ def test_session_roundtrip():
 
 
 def test_markdown_render():
-    from cad_copilot.gui.render import markdown_to_html
+    from openfillet.gui.render import markdown_to_html
 
     html = markdown_to_html("# Title\nSome **bold** and `code` <tag>\n\n- a\n- b\n\n```\nx < 1\n```\n1. one")
     assert "<h3>Title</h3>" in html
@@ -289,7 +289,7 @@ def test_markdown_render():
 
 
 def test_format_tool_text():
-    from cad_copilot.gui.render import format_tool_text
+    from openfillet.gui.render import format_tool_text
 
     # one-line JSON results are re-indented so no line runs off the panel
     result = json.dumps({"created": {"name": "Fillet", "label": "Enclosure", "type": "Part::Fillet",
@@ -312,7 +312,7 @@ def test_format_tool_text():
 
 
 def test_cli_lists(capsys, tmp_path, monkeypatch):
-    from cad_copilot.cli import join_command_line, main
+    from openfillet.cli import join_command_line, main
 
     cfg = str(tmp_path / "c.json")
     assert main(["--config", cfg, "profiles"]) == 0
@@ -320,13 +320,13 @@ def test_cli_lists(capsys, tmp_path, monkeypatch):
     assert "Anthropic" in out and "claude-opus-5-5" in out
     assert main(["tools"]) == 0
     assert "create_sketch" in capsys.readouterr().out
-    monkeypatch.setenv("CAD_COPILOT_ARGS", join_command_line(["--config", cfg, "config-path"]))
+    monkeypatch.setenv("OPENFILLET_ARGS", join_command_line(["--config", cfg, "config-path"]))
     assert main() == 0
     assert capsys.readouterr().out.strip() == cfg
 
 
 def test_session_format_1_still_loads():
-    from cad_copilot.agent.session import read_session
+    from openfillet.agent.session import read_session
 
     v1 = json.dumps({"format": 1, "saved": "2026-01-01T00:00:00", "meta": {"project": "x"}, "messages": [
         {"role": "user", "content": [{"type": "text", "text": "make a box"}], "raw": None},
@@ -341,8 +341,8 @@ def test_session_format_1_still_loads():
 
 
 def test_session_saves_the_compaction_checkpoint():
-    from cad_copilot.agent.compaction import Checkpoint
-    from cad_copilot.agent.session import FORMAT_VERSION, read_session
+    from openfillet.agent.compaction import Checkpoint
+    from openfillet.agent.session import FORMAT_VERSION, read_session
 
     msgs = [Message.user("a"), Message.assistant("b"), Message.user("c"), Message.assistant("d")]
     ck = Checkpoint(summary="We talked about a.", upto=2, images_upto=2, context_upto=2, results_upto=2, raw_from=3)
@@ -363,8 +363,8 @@ def test_session_saves_the_compaction_checkpoint():
 
 
 def test_context_window_settings(tmp_path):
-    from cad_copilot.copilot import agent_settings, summary_provider
-    from cad_copilot.llm.presets import known_context_window
+    from openfillet.copilot import agent_settings, summary_provider
+    from openfillet.llm.presets import known_context_window
 
     assert known_context_window("claude-opus-5-5") == 1000000
     assert known_context_window("anthropic/claude-sonnet-5-5") == 1000000

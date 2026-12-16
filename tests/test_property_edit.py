@@ -7,11 +7,11 @@ import re
 
 import pytest
 
-from cad_copilot.tools import property_edit as pe
-from cad_copilot.tools import values as V
-from cad_copilot.tools.registry import ToolError
+from openfillet.tools import property_edit as pe
+from openfillet.tools import values as V
+from openfillet.tools.registry import ToolError
 
-STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cad_copilot", "web", "static")
+STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "openfillet", "web", "static")
 
 
 def test_lengths_and_angles_with_units():
@@ -195,7 +195,7 @@ def test_sketch_dimensions_and_expressions():
 
 
 def test_the_page_runs_only_command_tools():
-    from cad_copilot.web.service import COMMAND_TOOLS
+    from openfillet.web.service import COMMAND_TOOLS
 
     with open(os.path.join(STATIC, "propedit.js"), encoding="utf-8") as fh:
         js = fh.read()
@@ -211,7 +211,7 @@ def test_the_page_runs_only_command_tools():
 def test_the_panel_marks_editable_rows():
     from test_properties import box
 
-    from cad_copilot.scene.properties import object_properties
+    from openfillet.scene.properties import object_properties
 
     data = object_properties(box(), shape_of=lambda o: o.Shape)
     rows = {r["name"]: r for s in data["sections"] for r in s["rows"]}

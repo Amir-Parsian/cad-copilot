@@ -1,11 +1,11 @@
 """How the features of separate branches work together: attachments (images, PDFs) with Retry/Edit
 and the version history's turn numbers."""
 
-from cad_copilot.llm.attachments import ATTACHMENT_NOTE_PREFIX
-from cad_copilot.llm.types import DocumentBlock, ImageBlock, Message, TextBlock
-from cad_copilot.web.conversation import user_turns
-from cad_copilot.web.conversations import user_texts
-from cad_copilot.web.service import transcript_entries
+from openfillet.llm.attachments import ATTACHMENT_NOTE_PREFIX
+from openfillet.llm.types import DocumentBlock, ImageBlock, Message, TextBlock
+from openfillet.web.conversation import user_turns
+from openfillet.web.conversations import user_texts
+from openfillet.web.service import transcript_entries
 
 from test_attachments import PNG, attach
 from test_web import new_project, web  # noqa: F401 - the web app fixture
@@ -54,9 +54,9 @@ def test_retry_sends_the_attachments_again(web):  # noqa: F811
 
 
 def test_the_loop_guard_note_is_not_a_request():
-    from cad_copilot.agent.guard import NUDGE_PREFIX
-    from cad_copilot.llm.attachments import LOOP_GUARD_PREFIX
-    from cad_copilot.llm.types import ToolCall, ToolResult
+    from openfillet.agent.guard import NUDGE_PREFIX
+    from openfillet.llm.attachments import LOOP_GUARD_PREFIX
+    from openfillet.llm.types import ToolCall, ToolResult
 
     assert LOOP_GUARD_PREFIX == NUDGE_PREFIX
     messages = [Message("user", [TextBlock("make a box")]),
@@ -74,7 +74,7 @@ def test_the_loop_guard_note_is_not_a_request():
 # ----------------------------------------------------------------------
 
 def _responses_provider(**options):
-    from cad_copilot.llm import ProviderConfig, create_provider
+    from openfillet.llm import ProviderConfig, create_provider
 
     cfg = ProviderConfig(kind="openai_responses", model="gpt-test", base_url="https://api.openai.com/v1",
                          api_key="k", max_tokens=1000, options=options)
@@ -82,7 +82,7 @@ def _responses_provider(**options):
 
 
 def test_responses_sends_attached_images_and_pdfs():
-    from cad_copilot.llm.types import DocumentBlock, ImageBlock, Message, TextBlock
+    from openfillet.llm.types import DocumentBlock, ImageBlock, Message, TextBlock
 
     msg = Message("user", [ImageBlock("aW1n", "image/png"), DocumentBlock("cGRm", "application/pdf", "plate.pdf"),
                            TextBlock("model this")])
@@ -94,7 +94,7 @@ def test_responses_sends_attached_images_and_pdfs():
 
 
 def test_responses_says_what_a_text_only_model_was_not_sent():
-    from cad_copilot.llm.types import DocumentBlock, ImageBlock, Message, TextBlock
+    from openfillet.llm.types import DocumentBlock, ImageBlock, Message, TextBlock
 
     msg = Message("user", [ImageBlock("aW1n", "image/png"), DocumentBlock("cGRm", "application/pdf", "plate.pdf"),
                            TextBlock("model this")])

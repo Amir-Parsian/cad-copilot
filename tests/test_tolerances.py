@@ -2,9 +2,9 @@
 
 import pytest
 
-from cad_copilot.tools import drawing_annotations as annot
-from cad_copilot.tools import drawing_sheet as ds
-from cad_copilot.tools import standards as st
+from openfillet.tools import drawing_annotations as annot
+from openfillet.tools import drawing_sheet as ds
+from openfillet.tools import standards as st
 
 
 # Limit deviations in mm as printed in ISO 286-2:2010 (tables 2 to 17)

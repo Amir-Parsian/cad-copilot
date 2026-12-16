@@ -1,28 +1,28 @@
 #!/bin/sh
-# CAD Copilot installer for Linux and macOS. Installs for the current user only; never needs root.
+# OpenFillet installer for Linux and macOS. Installs for the current user only; never needs root.
 #
-#   curl -LsSf https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.sh | sh
+#   curl -LsSf https://raw.githubusercontent.com/Amir-Parsian/openfillet/main/install.sh | sh
 #
-# It installs CAD Copilot with pipx or uv if you have one, otherwise into a private virtual environment
-# (or, without venv/pip, as plain files run by your Python), puts a `cad-copilot` launcher on your PATH,
+# It installs OpenFillet with pipx or uv if you have one, otherwise into a private virtual environment
+# (or, without venv/pip, as plain files run by your Python), puts an `openfillet` launcher on your PATH,
 # then looks for FreeCAD and offers to install it if it is missing. Running it again upgrades in place.
 #
 # Settings, all optional (environment variables):
-#   CAD_COPILOT_SPEC             what to install: a PyPI requirement (default: cad-copilot), a wheel file,
+#   OPENFILLET_SPEC             what to install: a PyPI requirement (default: openfillet), a wheel file,
 #                                a folder with the source, or a URL
-#   CAD_COPILOT_METHOD           pipx, uv, venv or files (default: the first of pipx, uv, venv, files that works)
-#   CAD_COPILOT_PYTHON           the Python to use (default: python3 or python 3.8+, else FreeCAD's own Python)
-#   CAD_COPILOT_HOME             folder for the private environment (default: ~/.local/share/cad-copilot/app)
-#   CAD_COPILOT_BIN_DIR          folder for the launcher (default: ~/.local/bin)
-#   CAD_COPILOT_INSTALL_FREECAD  yes, no or ask (default: ask if there is a terminal, otherwise no)
-#   CAD_COPILOT_NO_MODIFY_PATH   set to 1 to leave your shell's startup files alone
+#   OPENFILLET_METHOD           pipx, uv, venv or files (default: the first of pipx, uv, venv, files that works)
+#   OPENFILLET_PYTHON           the Python to use (default: python3 or python 3.8+, else FreeCAD's own Python)
+#   OPENFILLET_HOME             folder for the private environment (default: ~/.local/share/openfillet/app)
+#   OPENFILLET_BIN_DIR          folder for the launcher (default: ~/.local/bin)
+#   OPENFILLET_INSTALL_FREECAD  yes, no or ask (default: ask if there is a terminal, otherwise no)
+#   OPENFILLET_NO_MODIFY_PATH   set to 1 to leave your shell's startup files alone
 #
 # The whole script is read before anything runs (see `main` at the end), so a cut-off download does nothing.
 
 set -eu
 
-REPO_URL="https://github.com/Amir-Parsian/cad-copilot"
-MARKER="# added by the CAD Copilot installer"
+REPO_URL="https://github.com/Amir-Parsian/openfillet"
+MARKER="# added by the OpenFillet installer"
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\n==> %s\n' "$*"; }
@@ -34,9 +34,9 @@ have() { command -v "$1" >/dev/null 2>&1; }
 python_ok() { [ -n "$1" ] && "$1" -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; }
 
 find_python() {
-    if [ -n "${CAD_COPILOT_PYTHON:-}" ]; then
-        python_ok "$CAD_COPILOT_PYTHON" || die "CAD_COPILOT_PYTHON=$CAD_COPILOT_PYTHON is not a Python 3.8 or newer"
-        PYTHON=$CAD_COPILOT_PYTHON
+    if [ -n "${OPENFILLET_PYTHON:-}" ]; then
+        python_ok "$OPENFILLET_PYTHON" || die "OPENFILLET_PYTHON=$OPENFILLET_PYTHON is not a Python 3.8 or newer"
+        PYTHON=$OPENFILLET_PYTHON
         return 0
     fi
     for candidate in python3 python; do
@@ -91,7 +91,7 @@ if " @ " in spec:
 
 
 def get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "cad-copilot-installer"})
+    req = urllib.request.Request(url, headers={"User-Agent": "openfillet-installer"})
     with urllib.request.urlopen(req, timeout=300) as resp:
         return resp.read()
 
@@ -113,7 +113,7 @@ def from_pypi(name):
 new = lib + ".new"
 shutil.rmtree(new, ignore_errors=True)
 if os.path.isdir(spec):
-    shutil.copytree(os.path.join(spec, "cad_copilot"), os.path.join(new, "cad_copilot"),
+    shutil.copytree(os.path.join(spec, "openfillet"), os.path.join(new, "openfillet"),
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 else:
     if os.path.isfile(spec):
@@ -129,15 +129,15 @@ else:
     with zipfile.ZipFile(io.BytesIO(data)) as zf:  # a wheel, or a source archive with one top folder
         for name in zf.namelist():
             parts = name.split("/")
-            if name.endswith("/") or ".." in parts or "cad_copilot" not in parts[:2] or "__pycache__" in parts:
+            if name.endswith("/") or ".." in parts or "openfillet" not in parts[:2] or "__pycache__" in parts:
                 continue
-            target = os.path.join(new, *parts[parts.index("cad_copilot"):])
+            target = os.path.join(new, *parts[parts.index("openfillet"):])
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with open(target, "wb") as out:
                 out.write(zf.read(name))
             found += 1
     if not found:
-        raise SystemExit("%s holds no cad_copilot package" % spec)
+        raise SystemExit("%s holds no openfillet package" % spec)
 shutil.rmtree(lib, ignore_errors=True)
 os.rename(new, lib)
 PYEOF
@@ -158,7 +158,7 @@ ours() {
 
 link_launcher() {  # $1: venv or files
     mkdir -p "$BIN_DIR"
-    for name in cad-copilot cad-copilot-app; do
+    for name in openfillet openfillet-app; do
         dest="$BIN_DIR/$name"
         if ! ours "$dest"; then
             warn "$dest exists and was not made by this installer; leaving it alone"
@@ -168,8 +168,8 @@ link_launcher() {  # $1: venv or files
         if [ "$1" = venv ]; then
             ln -s "$APP_HOME/venv/bin/$name" "$dest"
         else
-            module="cad_copilot"
-            [ "$name" = cad-copilot-app ] && module="cad_copilot.desktop.launcher"
+            module="openfillet"
+            [ "$name" = openfillet-app ] && module="openfillet.desktop.launcher"
             cat >"$dest" <<EOF
 #!/bin/sh
 $MARKER
@@ -178,7 +178,7 @@ EOF
             chmod 755 "$dest"
         fi
     done
-    APP="$BIN_DIR/cad-copilot"
+    APP="$BIN_DIR/openfillet"
 }
 
 on_path() {
@@ -189,8 +189,8 @@ on_path() {
 add_to_path() {
     dir=$1
     on_path "$dir" && return 0
-    if [ "${CAD_COPILOT_NO_MODIFY_PATH:-0}" = 1 ]; then
-        say "Add $dir to your PATH to start CAD Copilot by name."
+    if [ "${OPENFILLET_NO_MODIFY_PATH:-0}" = 1 ]; then
+        say "Add $dir to your PATH to start OpenFillet by name."
         return 0
     fi
     line="export PATH=\"$dir:\$PATH\"  $MARKER"
@@ -224,14 +224,14 @@ install_freecad() {
         say "$found"
         return 0
     fi
-    choice=${CAD_COPILOT_INSTALL_FREECAD:-ask}
+    choice=${OPENFILLET_INSTALL_FREECAD:-ask}
     if [ "$choice" = ask ]; then
         if can_ask; then
-            say "CAD Copilot uses FreeCAD (free, open source) as its CAD engine, and none was found."
+            say "OpenFillet uses FreeCAD (free, open source) as its CAD engine, and none was found."
             if [ "$(uname -s)" = Darwin ] && have brew; then
                 say "It can be installed with Homebrew: brew install --cask freecad"
             elif ! "$APP" install-freecad --dry-run; then
-                say "Install FreeCAD later with: cad-copilot install-freecad"
+                say "Install FreeCAD later with: openfillet install-freecad"
                 return 0
             fi
             printf 'Install FreeCAD now? [Y/n] ' >/dev/tty
@@ -243,14 +243,14 @@ install_freecad() {
     fi
     if [ "$choice" != yes ]; then
         say "FreeCAD was not found. Install it later with one command:"
-        say "    cad-copilot install-freecad"
+        say "    openfillet install-freecad"
         say "or from https://www.freecad.org/downloads.php"
         return 0
     fi
     if [ "$(uname -s)" = Darwin ] && have brew; then
-        brew install --cask freecad || "$APP" install-freecad || warn "FreeCAD was not installed; run: cad-copilot install-freecad"
+        brew install --cask freecad || "$APP" install-freecad || warn "FreeCAD was not installed; run: openfillet install-freecad"
     else
-        "$APP" install-freecad || warn "FreeCAD was not installed; run: cad-copilot install-freecad"
+        "$APP" install-freecad || warn "FreeCAD was not installed; run: openfillet install-freecad"
     fi
 }
 
@@ -259,23 +259,23 @@ install_freecad() {
 main() {
     case "$(uname -s)" in
         Linux|Darwin) ;;
-        MINGW*|MSYS*|CYGWIN*) die "on Windows, run in PowerShell: irm https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.ps1 | iex" ;;
+        MINGW*|MSYS*|CYGWIN*) die "on Windows, run in PowerShell: irm https://raw.githubusercontent.com/Amir-Parsian/openfillet/main/install.ps1 | iex" ;;
         *) die "this installer supports Linux and macOS; see $REPO_URL#install-and-start" ;;
     esac
     [ -n "${HOME:-}" ] || die "HOME is not set"
-    [ "$(id -u)" -eq 0 ] && warn "running as root: CAD Copilot is installed for root only (no root rights are needed)"
+    [ "$(id -u)" -eq 0 ] && warn "running as root: OpenFillet is installed for root only (no root rights are needed)"
 
-    SPEC=${CAD_COPILOT_SPEC:-cad-copilot}
+    SPEC=${OPENFILLET_SPEC:-openfillet}
     # Until a release is on PyPI, the default falls back to the source on GitHub.
     FALLBACK=""
-    [ -z "${CAD_COPILOT_SPEC:-}" ] && FALLBACK=${CAD_COPILOT_FALLBACK_SPEC:-"cad-copilot @ $REPO_URL/archive/refs/heads/main.zip"}
+    [ -z "${OPENFILLET_SPEC:-}" ] && FALLBACK=${OPENFILLET_FALLBACK_SPEC:-"openfillet @ $REPO_URL/archive/refs/heads/main.zip"}
     DATA_HOME=${XDG_DATA_HOME:-"$HOME/.local/share"}
-    APP_HOME=${CAD_COPILOT_HOME:-"$DATA_HOME/cad-copilot/app"}
-    BIN_DIR=${CAD_COPILOT_BIN_DIR:-"$HOME/.local/bin"}
+    APP_HOME=${OPENFILLET_HOME:-"$DATA_HOME/openfillet/app"}
+    BIN_DIR=${OPENFILLET_BIN_DIR:-"$HOME/.local/bin"}
     PATH_CHANGED=""
 
     find_python || true
-    methods=${CAD_COPILOT_METHOD:-}
+    methods=${OPENFILLET_METHOD:-}
     if [ -z "$methods" ]; then
         have pipx && methods="$methods pipx"
         have uv && methods="$methods uv"
@@ -283,12 +283,12 @@ main() {
     fi
     [ -n "$methods" ] || die "no Python 3.8 or newer was found. Install Python (https://www.python.org/downloads/) or uv (https://docs.astral.sh/uv/), or FreeCAD, then run this again."
 
-    step "Installing CAD Copilot ($SPEC)"
+    step "Installing OpenFillet ($SPEC)"
     APP=""
     for method in $methods; do
         case "$method" in
             pipx|uv|venv|files) ;;
-            *) die "CAD_COPILOT_METHOD must be pipx, uv, venv or files" ;;
+            *) die "OPENFILLET_METHOD must be pipx, uv, venv or files" ;;
         esac
         if [ "$method" != pipx ] && [ "$method" != uv ] && [ -z "$PYTHON" ]; then
             warn "$method needs a Python 3.8 or newer"; continue
@@ -305,24 +305,24 @@ main() {
         fi
         if [ "$status" -eq 0 ]; then
             case "$method" in
-                pipx) APP="${PIPX_BIN_DIR:-$HOME/.local/bin}/cad-copilot"
-                      [ -x "$APP" ] || APP=$(command -v cad-copilot || true)
+                pipx) APP="${PIPX_BIN_DIR:-$HOME/.local/bin}/openfillet"
+                      [ -x "$APP" ] || APP=$(command -v openfillet || true)
                       add_to_path "$(dirname "$APP")" ;;
-                uv) APP="$(uv tool dir --bin)/cad-copilot"; add_to_path "$(dirname "$APP")" ;;
+                uv) APP="$(uv tool dir --bin)/openfillet"; add_to_path "$(dirname "$APP")" ;;
                 *) link_launcher "$method"; add_to_path "$BIN_DIR" ;;
             esac
             break
         fi
         warn "installing with $method did not work; trying the next way"
     done
-    [ -n "$APP" ] && [ -x "$APP" ] || die "CAD Copilot could not be installed (tried:$methods)"
+    [ -n "$APP" ] && [ -x "$APP" ] || die "OpenFillet could not be installed (tried:$methods)"
     "$APP" --version
 
     step "Looking for FreeCAD"
     install_freecad
 
     step "Done"
-    say "Start CAD Copilot with:  cad-copilot"
+    say "Start OpenFillet with:  openfillet"
     [ -n "$PATH_CHANGED" ] && say "(open a new terminal first, or run: export PATH=\"$(dirname "$APP"):\$PATH\")"
     say "On first start, add a model and its API key under Settings."
 }

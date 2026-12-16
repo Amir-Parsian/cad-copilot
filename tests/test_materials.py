@@ -4,9 +4,9 @@ import math
 
 import pytest
 
-from cad_copilot.tools import ToolError, build_registry
-from cad_copilot.tools import materials as mat
-from cad_copilot.tools.material_tools import MassProps, eigen_sym3, inertia_report, shift_inertia, sig
+from openfillet.tools import ToolError, build_registry
+from openfillet.tools import materials as mat
+from openfillet.tools.material_tools import MassProps, eigen_sym3, inertia_report, shift_inertia, sig
 
 # plausible density ranges per category (kg/m^3)
 RANGES = {

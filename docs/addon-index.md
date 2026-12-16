@@ -1,6 +1,6 @@
-# FreeCAD Addon Index: requirements and how CAD Copilot meets them
+# FreeCAD Addon Index: requirements and how OpenFillet meets them
 
-This page collects what the FreeCAD Addon Index requires of an AI add-on, what CAD Copilot does for each
+This page collects what the FreeCAD Addon Index requires of an AI add-on, what OpenFillet does for each
 rule, and what is left before it can be submitted. The rules are quoted from the FreeCAD Addon Academy
 as read on 11 December 2026:
 
@@ -33,7 +33,7 @@ and, under *Compliance*:
 >
 > The addon informs its users and re-requests consent if its use of their data changes.
 
-What CAD Copilot does (`cad_copilot/llm/consent.py`):
+What OpenFillet does (`openfillet/llm/consent.py`):
 
 - **What is remote.** A *service* is the origin (`scheme://host:port`) of a profile's base URL, or of the
   protocol's default URL when the field is empty. Endpoints on this computer (`localhost`,
@@ -44,7 +44,7 @@ What CAD Copilot does (`cad_copilot/llm/consent.py`):
   before anything is sent (`ConsentGate` in `llm/base.py`). So no code path can reach a remote service
   without consent: chat turns, conversation summaries (compaction), *Fetch models*, *Test connection*
   and benchmark runs all go through it. Without consent the request fails with `ConsentRequired`
-  ("Nothing was sent"). CAD Copilot's MCP server makes no model requests at all (the MCP client's model
+  ("Nothing was sent"). OpenFillet's MCP server makes no model requests at all (the MCP client's model
   does the work), and it has no sampling.
 - **Where it is asked.** Before the first request to a service:
   - in the FreeCAD add-on, a Qt dialog (`gui/consent_dialog.py`) when you send a message, compact the
@@ -61,14 +61,14 @@ What CAD Copilot does (`cad_copilot/llm/consent.py`):
   properties, file names and paths, error messages and FreeCAD output, output of approved Python
   code); contents of text files the tools read; screenshots of the 3D view; summaries of older turns;
   the API key and model name (and what *Fetch models* and *Test connection* send). It also says what is
-  not sent (CAD files are not uploaded as files; nothing goes to the makers of CAD Copilot) and that the
+  not sent (CAD files are not uploaded as files; nothing goes to the makers of OpenFillet) and that the
   permission can be withdrawn.
 - **Per service, asked again on change.** Consent is stored per service origin with a fingerprint of
   `DATA_KINDS`. Another host, or a changed base URL pointing to another host, is asked about again; so
   is every service when a new version changes what is sent. A summary model on a service you have not
   allowed is not used; summaries then go to the model in use.
 - **Revocable.** Settings lists the allowed services: *Behaviour → Model services you allowed* in the
-  app, *Privacy* in the add-on, `cad-copilot consent` on the command line. Withdrawing one makes CAD
+  app, *Privacy* in the add-on, `openfillet consent` on the command line. Withdrawing one makes CAD
   Copilot ask again before the next request.
 - **Where it is kept.** `consent.json` next to the settings file, written with owner-only permissions:
   the add-on, the desktop app and a CLI `--config` file each have their own.
@@ -86,7 +86,7 @@ What CAD Copilot does (`cad_copilot/llm/consent.py`):
   is allowed: `Profile.has_key` and `ProviderConfig.resolved_api_key` are the only places that read
   such variables, and both check consent first (`tests/test_consent.py` checks that no other code reads
   them). Until then Settings says the key in that variable will be read after you allow the service.
-  CAD Copilot reads no other program's saved logins.
+  OpenFillet reads no other program's saved logins.
 
 ## Credentials in secure storage
 
@@ -95,22 +95,22 @@ What CAD Copilot does (`cad_copilot/llm/consent.py`):
 > The addon makes an effort to use secure storage options of the user's system if it saves data
 > locally.
 
-What CAD Copilot does (`cad_copilot/keystore.py`, standard library only):
+What OpenFillet does (`openfillet/keystore.py`, standard library only):
 
 | System | Store | How |
 |---|---|---|
 | macOS | login Keychain | `/usr/bin/security`; the key goes in through `security -i` on standard input, never on the command line |
-| Windows | Credential Manager | `CredWriteW`, `CredReadW`, `CredDeleteW` through `ctypes`; generic credentials named `cad-copilot:<account>` |
+| Windows | Credential Manager | `CredWriteW`, `CredReadW`, `CredDeleteW` through `ctypes`; generic credentials named `openfillet:<account>` |
 | Linux and other Unix | Secret Service (GNOME Keyring, KWallet, KeePassXC) | libsecret's `secret-tool`, key on standard input; used when it is installed and a keyring answers |
 
 - The settings file keeps `"api_key": ""` and a reference (`"key_store"`: backend and a revision per
-  profile). Each key is stored under the service `cad-copilot` and an account made of the profile id
+  profile). Each key is stored under the service `openfillet` and an account made of the profile id
   and a hash of the settings file's path, so the add-on and the desktop app keep separate keys.
 - **Migration.** Keys that an earlier version wrote into `config.json` are moved into the store the
   first time the settings are loaded, and removed from the file.
 - **Fallback.** Without a secure store (or when it refuses a key), keys stay in the settings file,
   written with owner-only permissions as before, and Settings says so (under the key field in the app,
-  on the *Privacy* tab in the add-on). `CAD_COPILOT_KEYRING=off` chooses the file on purpose, for
+  on the *Privacy* tab in the add-on). `OPENFILLET_KEYRING=off` chooses the file on purpose, for
   example on a headless server.
 - Keys are never sent to the page: it only learns whether a key is saved and where keys are kept.
 - Tests: `tests/test_keystore.py` covers the settings round trip, migration, fallback and errors with
@@ -125,10 +125,10 @@ The CLI, the benchmark and scripts have no dialog. They consent in one of these 
 
 - `--allow-remote` on `chat`, `models` and `bench`: for this run only, for the services of the profiles
   the run uses; the CLI prints what is sent to standard error. Benchmark worker processes inherit it
-  (`CAD_COPILOT_ALLOW_REMOTE`, which only the CLI and the benchmark workers read).
-- `cad-copilot consent --grant PROFILE` once: shows the question and asks y/N (`--yes` skips the
+  (`OPENFILLET_ALLOW_REMOTE`, which only the CLI and the benchmark workers read).
+- `openfillet consent --grant PROFILE` once: shows the question and asks y/N (`--yes` skips the
   question). This is the same permission the app and the add-on record, kept in `consent.json` next to
-  the settings file. `cad-copilot consent` lists the services; `--revoke PROFILE` withdraws one.
+  the settings file. `openfillet consent` lists the services; `--revoke PROFILE` withdraws one.
 - On an interactive terminal, `chat` and `models` ask y/N themselves.
 
 Without any of these, the command stops before sending anything and says how to allow the service.
@@ -142,10 +142,10 @@ These are outside this change; they are listed so that nothing is missed before 
 |---|---|
 | *Show the code, then wait for approval* ... "Tools that read or write files at paths the model chooses also need approval" | `run_python` asks first in the add-on, the app and the CLI. The file tools (import/export, drawings, bill of materials) do not ask in the add-on; in the app they are confined to the project folder. **Needs a decision before submitting.** |
 | *Automatic approval is opt-in*: off by default, "warns in the interface itself ... that the model's code will run with the user's full permissions" | Off by default. Check that the Settings checkbox itself carries the warning (not only a tooltip). |
-| *Bridges keep the agent's approval prompt*; "When started, the bridge warns inside FreeCAD that connected agents can run code with the user's full permissions." | `run_python` is off by default for MCP (`--allow-python`). Check the warning in *CAD Copilot > MCP server*. |
+| *Bridges keep the agent's approval prompt*; "When started, the bridge warns inside FreeCAD that connected agents can run code with the user's full permissions." | `run_python` is off by default for MCP (`--allow-python`). Check the warning in *OpenFillet > MCP server*. |
 | *Listeners always require authentication*; loopback by default | The MCP listener in FreeCAD and the app's engine bind to `127.0.0.1` and require a token. |
 | *Agent files stay private* | Tokens, the connection file, `consent.json` and the settings file are owner-only. |
-| *No implied endorsement* | Name, icon and description are CAD Copilot's own. |
+| *No implied endorsement* | Name, icon and description are OpenFillet's own. |
 
 ## Repository age and "not alpha"
 
@@ -167,14 +167,14 @@ and from *Publishing to the Index*:
 > community feedback, is not yet suitable for inclusion in the Index.
 
 The Index does not define "alpha" by a version number; it is about the add-on's state and how it is
-presented. Checked on 11 December 2026: `package.xml`, `pyproject.toml`, `cad_copilot/__init__.py` and
+presented. Checked on 11 December 2026: `package.xml`, `pyproject.toml`, `openfillet/__init__.py` and
 the README contain no `alpha`, `beta`, `pre-release`, `experimental` or `WIP` marker, and no
 pre-release suffix (`<version>0.1.0</version>`; the manifest accepts SemVer such as `1.0.2-beta`, which
 would signal a pre-release). Nothing needed changing in the metadata.
 
 **Recommended (not done here; the version is bumped with the release):** release the version that is
 submitted as **1.0.0** (`<version>` and `<date>` in `package.xml`, `version` in `pyproject.toml`,
-`__version__` in `cad_copilot/__init__.py`), and tag it. Under SemVer a `0.x` version means "initial
+`__version__` in `openfillet/__init__.py`), and tag it. Under SemVer a `0.x` version means "initial
 development, anything may change", which a reviewer can read as alpha. Also:
 
 - add a short *What works / known limitations* section to the README, as the Qualities ask;
@@ -190,12 +190,12 @@ Submission is an issue in [`FreeCAD/Addons`](https://github.com/FreeCAD/Addons/i
 the type **Addon - Addition** (or the Codeberg mirror, or a post in the Addons subforum). The form has
 two fields:
 
-**Repository:** `https://github.com/Amir-Parsian/cad-copilot`
+**Repository:** `https://github.com/Amir-Parsian/openfillet`
 
 **Notes:**
 
 ```text
-CAD Copilot: an AI copilot in a chat panel (workbench "CAD Copilot", also under Tools)
+OpenFillet: an AI copilot in a chat panel (workbench "OpenFillet", also under Tools)
 that models, edits and inspects geometry through tool calls to a language model the user chooses
 (Anthropic, OpenAI, Gemini, OpenAI-compatible services, or local models through Ollama / LM Studio).
 Standard library only: no Python dependencies, nothing vendored. Legacy InitGui layout; the add-on
@@ -221,12 +221,12 @@ If the maintainers add it to `Data/Index.json`, the entry follows the Addon Cata
 `main` branch it would look like this (with a release branch, use its name in `git_ref` and the zip URL):
 
 ```json
-"CAD-Copilot": [
+"OpenFillet": [
   {
-    "repository": "https://github.com/Amir-Parsian/cad-copilot",
+    "repository": "https://github.com/Amir-Parsian/openfillet",
     "git_ref": "main",
     "branch_display_name": "main",
-    "zip_url": "https://github.com/Amir-Parsian/cad-copilot/archive/refs/heads/main.zip"
+    "zip_url": "https://github.com/Amir-Parsian/openfillet/archive/refs/heads/main.zip"
   }
 ]
 ```
@@ -235,7 +235,7 @@ If the maintainers add it to `Data/Index.json`, the entry follows the Addon Cata
 
 1. Wait until 30 December 2026 (repository age).
 2. Decide on the file-tool approval in the add-on and the auto-approve and MCP warnings (table above).
-3. Release 1.0.0 (version and date in `package.xml`, `pyproject.toml`, `cad_copilot/__init__.py`) and
+3. Release 1.0.0 (version and date in `package.xml`, `pyproject.toml`, `openfillet/__init__.py`) and
    tag it; add the *What works / known limitations* section to the README.
 4. Try the consent dialog and key storage once on real macOS and Windows (only Linux was run for real).
 5. Gather user testing feedback; add the `freecad` and `addon` topics to the repository.

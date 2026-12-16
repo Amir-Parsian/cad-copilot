@@ -1,9 +1,9 @@
 import pytest
 
-from cad_copilot.llm.types import ToolCall
-from cad_copilot.tools import ToolContext, ToolError, ToolOutput, ToolRegistry, build_registry
-from cad_copilot.tools.registry import SchemaError, array, boolean, enum, integer, num, object_schema, string, validate
-from cad_copilot.llm.types import ImageBlock
+from openfillet.llm.types import ToolCall
+from openfillet.tools import ToolContext, ToolError, ToolOutput, ToolRegistry, build_registry
+from openfillet.tools.registry import SchemaError, array, boolean, enum, integer, num, object_schema, string, validate
+from openfillet.llm.types import ImageBlock
 
 SCHEMA = object_schema(
     {

@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from cad_copilot.llm import ChatRequest, Message, ProviderConfig, ToolSpec, create_provider
-from cad_copilot.llm.types import ImageBlock, TextBlock, ToolCall, ToolResult
+from openfillet.llm import ChatRequest, Message, ProviderConfig, ToolSpec, create_provider
+from openfillet.llm.types import ImageBlock, TextBlock, ToolCall, ToolResult
 
 TOOLS = [ToolSpec("make_box", "Make a box", {"type": "object", "properties": {"length": {"type": "number"}}})]
 
@@ -162,8 +162,8 @@ def test_compacted_conversation_requests_are_well_formed(scripted_http, long_con
 
 
 def plain_agent(p):
-    from cad_copilot.agent import Agent, AgentSettings
-    from cad_copilot.tools import ToolContext, ToolRegistry
+    from openfillet.agent import Agent, AgentSettings
+    from openfillet.tools import ToolContext, ToolRegistry
 
     return Agent(p, ToolRegistry(), ToolContext(), "sys", AgentSettings(provider_retries=0))
 
@@ -201,7 +201,7 @@ def test_blank_raw_turn_from_an_old_log_is_replaced_when_sent(fake_http):
     [chunk(role="assistant", content="Half"), chunk(content=" a sent")],
 ])
 def test_truncated_stream_is_an_incomplete_reply(fake_http, events):
-    from cad_copilot.llm.base import IncompleteReplyError
+    from openfillet.llm.base import IncompleteReplyError
 
     with pytest.raises(IncompleteReplyError) as exc:
         provider(fake_http(events=events)).generate(ChatRequest("", [Message.user("x")]))

@@ -1,16 +1,16 @@
-# CAD Copilot
+# OpenFillet
 
-[![CI](https://github.com/Amir-Parsian/cad-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Amir-Parsian/cad-copilot/actions/workflows/ci.yml)
+[![CI](https://github.com/Amir-Parsian/openfillet/actions/workflows/ci.yml/badge.svg)](https://github.com/Amir-Parsian/openfillet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
 <!-- After the first PyPI release:
-[![PyPI](https://img.shields.io/pypi/v/cad-copilot.svg)](https://pypi.org/project/cad-copilot/)
+[![PyPI](https://img.shields.io/pypi/v/openfillet.svg)](https://pypi.org/project/openfillet/)
 -->
 
 **Say what the part should be; the copilot builds it in FreeCAD as real, editable CAD, one undo step at a
 time, with the model of your choice.**
 
-![The CAD Copilot desktop app: the chat that built a mounting plate and its drawing, two edges picked in
+![The OpenFillet desktop app: the chat that built a mounting plate and its drawing, two edges picked in
 the 3D view with the Fillet and Chamfer commands above them, and their properties in the sidebar](docs/images/hero.png)
 
 <sub>The desktop app with FreeCAD as its engine. The model's side of this conversation is a scripted replay
@@ -19,7 +19,7 @@ real.</sub>
 
 **Watch the demo (1 min 48 s):** [![One sentence becomes a pillow-block bearing housing; the bearing is
 changed in place, the part is checked for CNC milling and fixed by hand, a drawing with a section is made,
-and the part is cut open in the 3D view](docs/demo/poster.png)](docs/demo/cad-copilot-demo.mp4)
+and the part is cut open in the 3D view](docs/demo/poster.png)](docs/demo/openfillet-demo.mp4)
 
 <sub>A pillow block for a 6204 bearing from one sentence, changed to a 6206 in place, checked for 3-axis
 milling from the ribbon (two sharp corners), filleted by hand from two edges picked in the 3D view, drawn
@@ -33,7 +33,7 @@ tools. It sketches, extrudes, pockets, fillets, applies booleans, assigns materi
 exports, and it makes dimensioned 2D drawings (PDF, SVG, DXF). Every step is one undo step, and it can
 check its own work by measuring the geometry and looking at the 3D view.
 
-CAD Copilot is a desktop app: you start `cad-copilot`, and a window opens with your projects, the chat
+OpenFillet is a desktop app: you start `openfillet`, and a window opens with your projects, the chat
 and a 3D view. FreeCAD must be installed, but you never see it: the app finds it, starts it without its
 GUI and stops it when you close the window.
 
@@ -50,7 +50,7 @@ You choose the model. Any of these work through their HTTP APIs:
 
 *Not affiliated with or endorsed by the FreeCAD project.*
 
-CAD Copilot uses **only the Python standard library**, so it runs inside FreeCAD's bundled Python without
+OpenFillet uses **only the Python standard library**, so it runs inside FreeCAD's bundled Python without
 installing anything else.
 
 ## Features
@@ -117,7 +117,7 @@ installing anything else.
 - **Long conversations keep working.** When a conversation nears the model's context window, the copilot
   trims old screenshots and tool results and then summarizes older turns, for the model only. The
   transcript keeps everything. See [Long conversations](#long-conversations).
-- **Headless CLI** for scripting and batch generation: `cad-copilot chat`, `serve`, `bench` and `mcp`.
+- **Headless CLI** for scripting and batch generation: `openfillet chat`, `serve`, `bench` and `mcp`.
 - **Projects.** Create a project, upload STEP, IGES, STL, OBJ, FreeCAD, DXF or SVG files, ask the
   copilot to change them, and download the changed model as STEP, STL, FCStd and more. The 3D view
   follows every change, and you can pick faces and edges there to tell the copilot what "these edges"
@@ -145,29 +145,29 @@ installing anything else.
 
 ## Install and start
 
-One line installs CAD Copilot for you, without administrator rights, and offers to install FreeCAD if
+One line installs OpenFillet for you, without administrator rights, and offers to install FreeCAD if
 you don't have it yet.
 
 Linux and macOS:
 
 ```bash
-curl -LsSf https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/Amir-Parsian/openfillet/main/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/install.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Amir-Parsian/openfillet/main/install.ps1 | iex"
 ```
 
 Then start it:
 
 ```bash
-cad-copilot
+openfillet
 ```
 
 The installer uses pipx or uv if you have one, otherwise a private environment of its own, and puts
-`cad-copilot` on your PATH (on Windows also in the Start menu). It needs Python 3.8 or newer, uv, or
+`openfillet` on your PATH (on Windows also in the Start menu). It needs Python 3.8 or newer, uv, or
 FreeCAD's own Python. If no FreeCAD is found, it offers to install the official release: the AppImage
 on Linux, FreeCAD.app in `~/Applications` on macOS (or Homebrew), a per-user install on Windows (or
 winget). Options, uninstalling and what goes where: [docs/install.md](docs/install.md).
@@ -175,24 +175,24 @@ winget). Options, uninstalling and what goes where: [docs/install.md](docs/insta
 With pipx or uv, install it yourself:
 
 ```bash
-pipx install cad-copilot          # or: uv tool install cad-copilot
-cad-copilot install-freecad       # only if you don't have FreeCAD yet
+pipx install openfillet          # or: uv tool install openfillet
+openfillet install-freecad       # only if you don't have FreeCAD yet
 ```
 
 (Until the first release is on PyPI, the one-line installers install from GitHub, and
-`pipx install git+https://github.com/Amir-Parsian/cad-copilot` does the same.)
+`pipx install git+https://github.com/Amir-Parsian/openfillet` does the same.)
 
-CAD Copilot uses [FreeCAD](https://www.freecad.org/downloads.php) 0.21 or newer as its engine (1.0+
-recommended; assembly joints need 1.0+). `cad-copilot install-freecad` downloads FreeCAD's latest
+OpenFillet uses [FreeCAD](https://www.freecad.org/downloads.php) 0.21 or newer as its engine (1.0+
+recommended; assembly joints need 1.0+). `openfillet install-freecad` downloads FreeCAD's latest
 release from FreeCAD's GitHub, checks the download against the SHA-256 digest GitHub lists for it and
 installs it for you alone; if you start
-`cad-copilot` in a terminal without FreeCAD, it offers to do that for you.
+`openfillet` in a terminal without FreeCAD, it offers to do that for you.
 
-Other ways: `pip install git+https://github.com/Amir-Parsian/cad-copilot`, or without installing, from
+Other ways: `pip install git+https://github.com/Amir-Parsian/openfillet`, or without installing, from
 a clone of this repository:
 
 ```bash
-python -m cad_copilot
+python -m openfillet
 ```
 
 The app starts FreeCAD in the background and opens its window. On first start it shows a welcome
@@ -206,18 +206,18 @@ To stop, close the window or choose **Quit**; FreeCAD stops with it.
 **Finding FreeCAD.** The app looks for the FreeCAD that worked last time, then `freecadcmd` or
 `freecad` on your `PATH`, then the usual places: `/Applications/FreeCAD.app` on macOS,
 `Program Files\FreeCAD *` on Windows, `/usr/bin`, `/opt` and AppImages in `~/Applications`,
-`~/Downloads` and `~/Desktop` on Linux, what `cad-copilot install-freecad` installed, and an active conda
+`~/Downloads` and `~/Desktop` on Linux, what `openfillet install-freecad` installed, and an active conda
 environment. If yours is somewhere else,
 name the program, the installation folder, the AppImage or the macOS app bundle:
 
 ```bash
-cad-copilot --freecad ~/Apps/FreeCAD_1.0.2.AppImage
+openfillet --freecad ~/Apps/FreeCAD_1.0.2.AppImage
 ```
 
-`CAD_COPILOT_FREECAD` does the same as `--freecad`. To see what the app finds and whether it starts:
+`OPENFILLET_FREECAD` does the same as `--freecad`. To see what the app finds and whether it starts:
 
 ```bash
-cad-copilot --check
+openfillet --check
 ```
 
 Flatpak and snap packages of FreeCAD are sandboxed and cannot be used as the engine; use the
@@ -228,20 +228,20 @@ AppImage, the installer, a distribution package or conda instead.
 | `--window` | What you get |
 |---|---|
 | `native` | a native window through [pywebview](https://pywebview.flowrl.com), if it is installed (`pip install pywebview`) |
-| `app` | a Chrome, Edge, Chromium, Brave or Vivaldi window without tabs or address bar, with a browser profile of its own (set `CAD_COPILOT_BROWSER` to pick the browser) |
+| `app` | a Chrome, Edge, Chromium, Brave or Vivaldi window without tabs or address bar, with a browser profile of its own (set `OPENFILLET_BROWSER` to pick the browser) |
 | `browser` | a tab in your default browser; stop the app with **Quit** in the page |
 | `none` | no window: the app prints an address to open |
 
-Starting `cad-copilot` again while it runs opens another window on the running app. `cad-copilot-app`
+Starting `openfillet` again while it runs opens another window on the running app. `openfillet-app`
 is the same program without a console window, for a desktop shortcut on Windows.
 
-**Where things are kept.** Settings are in `~/.config/cad-copilot/config.json` (`%APPDATA%\cad-copilot`
+**Where things are kept.** Settings are in `~/.config/openfillet/config.json` (`%APPDATA%\openfillet`
 on Windows; the model services you allowed are in `consent.json` beside it, API keys in your system's
-secure storage) and projects in `~/.local/share/cad-copilot/projects` (`%LOCALAPPDATA%\cad-copilot\projects`).
-`--config FILE` and `--data DIR` (or `CAD_COPILOT_CONFIG` and `CAD_COPILOT_DATA`) choose other places.
+secure storage) and projects in `~/.local/share/openfillet/projects` (`%LOCALAPPDATA%\openfillet\projects`).
+`--config FILE` and `--data DIR` (or `OPENFILLET_CONFIG` and `OPENFILLET_DATA`) choose other places.
 If the engine does not start, its output is in `.app/engine.log` in the projects folder.
 
-CAD Copilot also runs as a chat panel inside FreeCAD's own window: see [The FreeCAD add-on](docs/addon-panel.md).
+OpenFillet also runs as a chat panel inside FreeCAD's own window: see [The FreeCAD add-on](docs/addon-panel.md).
 
 ## Set up a model
 
@@ -356,14 +356,14 @@ A loop guard stops tool loops that repeat the same call, keep failing or stop ch
 
 ### What is sent to the model provider
 
-**CAD Copilot asks before it sends anything to a model service outside your computer**, also for
+**OpenFillet asks before it sends anything to a model service outside your computer**, also for
 **Fetch** and **Test connection**: a dialog in the app names the service and
 everything it would receive, and nothing is sent until you allow it. It asks once per service, and again
 if you point a profile at another host or a new version sends other kinds of data. Local servers
 (`localhost`, such as Ollama or LM Studio) are not asked about. Withdraw a permission under **Settings →
 Behaviour → Model services you allowed**. On the command line, `chat`,
 `models` and `bench` take `--allow-remote` (this run only), or allow a service once with
-`cad-copilot consent --grant PROFILE`. Details: [docs/addon-index.md](docs/addon-index.md).
+`openfillet consent --grant PROFILE`. Details: [docs/addon-index.md](docs/addon-index.md).
 
 What the service receives: your messages, a short summary of the active document (object names, types, sizes and materials) and
 your selection, plus tool results (geometry data and, if used, screenshots) and the images and PDFs you
@@ -549,17 +549,17 @@ The same interface can be served to browsers, for example from a workstation to 
 the CAD work on the server:
 
 ```bash
-cad-copilot serve --open
+openfillet serve --open
 ```
 
-Like the app, `serve` finds FreeCAD and runs inside it (`--freecad PATH` or `CAD_COPILOT_FREECAD` pick
+Like the app, `serve` finds FreeCAD and runs inside it (`--freecad PATH` or `OPENFILLET_FREECAD` pick
 one). Then open the address it prints, `http://localhost:8765/login?token=...` (`--open` does that for
-you). The token is new for each start; set `CAD_COPILOT_TOKEN` to keep one. The page works in Chrome, Edge
+you). The token is new for each start; set `OPENFILLET_TOKEN` to keep one. The page works in Chrome, Edge
 and Firefox 90 or newer and in Safari 14.1 or newer (macOS 10.14+, iOS 14.5+); an older browser shows a
 message instead of an empty page. The server also prints where it keeps its settings and projects: the
 app's folders (see *Where things are kept* in [Install and start](#install-and-start)), so the model
 profiles, keys and projects are the same as in the app. `--config FILE` and `--data DIR` (or
-`CAD_COPILOT_CONFIG` and `CAD_COPILOT_DATA`) choose others. Options: `--port`, `--data DIR`,
+`OPENFILLET_CONFIG` and `OPENFILLET_DATA`) choose others. Options: `--port`, `--data DIR`,
 `--max-upload-mb` (default 512) and `--host`. You can reload the page or close it mid-turn; the
 copilot keeps working and the page picks the turn up again.
 
@@ -572,27 +572,27 @@ name with `--allow-host`.
 
 ## Use from an MCP client
 
-CAD Copilot is also an [MCP](https://modelcontextprotocol.io) server. An AI app you already use, such as
+OpenFillet is also an [MCP](https://modelcontextprotocol.io) server. An AI app you already use, such as
 Claude Desktop, Claude Code, Cursor or another MCP client, can then model in FreeCAD with the same
-tools. The client's own model does the work, so CAD Copilot's model profiles and API keys aren't used.
+tools. The client's own model does the work, so OpenFillet's model profiles and API keys aren't used.
 Tool calls get the same argument checks as in the app's chat: each change is one undo step, and a
 change that fails or leaves invalid features is rolled back.
 
-The client starts FreeCAD in the background (`cad-copilot mcp`), without a window. This suits
+The client starts FreeCAD in the background (`openfillet mcp`), without a window. This suits
 generating, inspecting and converting parts. `capture_view` renders the model in software, so vision
 models can still check their work. Keep the result with `--save` or by asking the client to export it.
 
 ### Set it up
 
-The client starts `cad-copilot mcp`, which finds FreeCAD like the app does and runs inside it, with the
-client's standard input and output passed straight through. Give the full path to `cad-copilot` (see
-`which cad-copilot`; pipx puts it in `~/.local/bin`), because clients often start servers with a minimal
+The client starts `openfillet mcp`, which finds FreeCAD like the app does and runs inside it, with the
+client's standard input and output passed straight through. Give the full path to `openfillet` (see
+`which openfillet`; pipx puts it in `~/.local/bin`), because clients often start servers with a minimal
 `PATH`. If FreeCAD is somewhere the app doesn't look, add `--freecad PATH`.
 
 **Claude Code:**
 
 ```bash
-claude mcp add freecad -- cad-copilot mcp --root $HOME/cad
+claude mcp add freecad -- openfillet mcp --root $HOME/cad
 ```
 
 **Claude Desktop** (`claude_desktop_config.json`) and **other clients** that start stdio servers use
@@ -602,7 +602,7 @@ the same command and arguments:
 {
   "mcpServers": {
     "freecad": {
-      "command": "/home/me/.local/bin/cad-copilot",
+      "command": "/home/me/.local/bin/openfillet",
       "args": ["mcp", "--root", "/home/me/cad"]
     }
   }
@@ -615,30 +615,30 @@ the same command and arguments:
 {
   "mcpServers": {
     "freecad": {
-      "command": "C:\\Users\\me\\.local\\bin\\cad-copilot.exe",
+      "command": "C:\\Users\\me\\.local\\bin\\openfillet.exe",
       "args": ["mcp", "--root", "C:\\Users\\me\\My CAD"]
     }
   }
 }
 ```
 
-**Without the `cad-copilot` command** (CAD Copilot installed only as the FreeCAD add-on), the client can
+**Without the `openfillet` command** (OpenFillet installed only as the FreeCAD add-on), the client can
 start FreeCAD's own interpreter. `freecadcmd` takes no arguments for the script it runs, so they go in
-`CAD_COPILOT_ARGS`:
+`OPENFILLET_ARGS`:
 
 ```json
 {
   "mcpServers": {
     "freecad": {
       "command": "/usr/bin/freecadcmd",
-      "args": ["-c", "import cad_copilot.cli as c; c.main()"],
-      "env": {"CAD_COPILOT_ARGS": "mcp --root /home/me/cad"}
+      "args": ["-c", "import openfillet.cli as c; c.main()"],
+      "env": {"OPENFILLET_ARGS": "mcp --root /home/me/cad"}
     }
   }
 }
 ```
 
-`CAD_COPILOT_ARGS` is split by the rules of the system it runs on. On Windows backslashes stay as they
+`OPENFILLET_ARGS` is split by the rules of the system it runs on. On Windows backslashes stay as they
 are, and a path with spaces goes in double quotes, written `\"` inside the JSON string. Don't end a
 quoted path with a backslash (`"C:\cad\"`), because `\"` is a literal quote there.
 
@@ -647,8 +647,8 @@ quoted path with a backslash (`"C:\cad\"`), because `\"` is a literal quote ther
   "mcpServers": {
     "freecad": {
       "command": "C:\\Program Files\\FreeCAD 1.0\\bin\\freecadcmd.exe",
-      "args": ["-c", "import cad_copilot.cli as c; c.main()"],
-      "env": {"CAD_COPILOT_ARGS": "mcp --root \"C:\\Users\\me\\My CAD\""}
+      "args": ["-c", "import openfillet.cli as c; c.main()"],
+      "env": {"OPENFILLET_ARGS": "mcp --root \"C:\\Users\\me\\My CAD\""}
     }
   }
 }
@@ -664,7 +664,7 @@ quoted path with a backslash (`"C:\cad\"`), because `\"` is a literal quote ther
 | `--freecad PATH` | The FreeCAD to run in: its program, installation folder or macOS app bundle (default: the one the app uses). |
 
 To try the server, run the [MCP Inspector](https://github.com/modelcontextprotocol/inspector):
-`npx @modelcontextprotocol/inspector cad-copilot mcp`. Only protocol messages go to stdout;
+`npx @modelcontextprotocol/inspector openfillet mcp`. Only protocol messages go to stdout;
 FreeCAD's own output and the server's log go to stderr.
 
 ### What the client gets
@@ -676,26 +676,26 @@ FreeCAD's own output and the server's log go to stderr.
 - **Resource** `freecad://context`: the summary of the document and your selection that the copilot
   attaches to every message. Clients don't receive it automatically, so the server's instructions ask
   the model to read it first.
-- **Prompt** `cad_copilot`: the copilot's modelling guidance, including your custom instructions from
+- **Prompt** `openfillet`: the copilot's modelling guidance, including your custom instructions from
   **Behaviour**.
 - **Protocol versions**: 2024-11-05 to 2025-11-25 (with the `initialize` handshake) and 2026-07-28
   (stateless, with `server/discover`).
 
 ## Headless / CLI
 
-Besides the app (`cad-copilot` without a command), the core runs from the command line, which is handy for
+Besides the app (`openfillet` without a command), the core runs from the command line, which is handy for
 scripting, batch generation and CI. Commands that need FreeCAD (`chat`, `serve`, `bench`, `mcp`) find it
 like the app does and run inside it, with the app's settings:
 
 ```bash
-cad-copilot profiles        # the model profiles
-cad-copilot tools           # the CAD tools
+openfillet profiles        # the model profiles
+openfillet tools           # the CAD tools
 
 # one-shot request, saving the result
-cad-copilot chat --prompt "a 30 mm cube with a 10 mm through hole on top" --save cube.FCStd
+openfillet chat --prompt "a 30 mm cube with a 10 mm through hole on top" --save cube.FCStd
 
 # interactive session
-cad-copilot chat --profile Ollama
+openfillet chat --profile Ollama
 ```
 
 Interactive commands: `/new`, `/undo`, `/compact` (summarize the conversation so far for the model), `/usage`
@@ -709,17 +709,17 @@ here too. `serve` starts the [web server](#run-it-as-a-web-server-instead), and 
 
 ## Benchmark
 
-`cad-copilot bench` runs CAD tasks against model profiles and checks the geometry each model builds:
+`openfillet bench` runs CAD tasks against model profiles and checks the geometry each model builds:
 solids, validity, bounding box, volume, holes, PartDesign use, parameters that really drive the model,
 exported files and numeric answers. It needs FreeCAD, like `chat`, and the task files in `bench/`, so run
 it from a clone of this repository:
 
 ```bash
-python -m cad_copilot bench --profile anthropic --profile openai --repeat 3 --out bench-results
-python -m cad_copilot bench --profile anthropic=claude-haiku-5-5 --category holes   # another model, some tasks
-python -m cad_copilot bench --list                                                   # the tasks (no FreeCAD needed)
-python -m cad_copilot bench --profile anthropic --tier advanced --repeat 3          # only the advanced tier
-python -m cad_copilot bench --table bench-results --update docs/results.md          # publish the pass-rate table
+python -m openfillet bench --profile anthropic --profile openai --repeat 3 --out bench-results
+python -m openfillet bench --profile anthropic=claude-haiku-5-5 --category holes   # another model, some tasks
+python -m openfillet bench --list                                                   # the tasks (no FreeCAD needed)
+python -m openfillet bench --profile anthropic --tier advanced --repeat 3          # only the advanced tier
+python -m openfillet bench --table bench-results --update docs/results.md          # publish the pass-rate table
 ```
 
 Each run gets a fresh document and agent, in its own process with a time limit, so one failing or hanging
@@ -729,7 +729,7 @@ per category, steps, tool calls and errors, `run_python` use, tokens, time, and 
 final `.FCStd`, the exported files and what the checks measured. `--python deny` or `--python off` tests
 the models without `run_python`.
 
-The 33 basic tasks in `cad_copilot/bench/suite/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets
+The 33 basic tasks in `openfillet/bench/suite/tasks/` cover primitives and booleans, sketch and pad, holes and patterns, fillets
 and chamfers on specific edges, shells, revolve, loft and sweep, spreadsheet parameters, edits to an imported
 STEP file, measurement questions, export and a follow-up turn. The 14 advanced tasks are realistic parts with
 several features each (an enclosure with bosses and a lid lip, a flange, a keyed shaft, a gear, a sheet-metal
@@ -738,11 +738,11 @@ split pass rates by tier. `--table` turns result folders into the model x tier t
 [docs/results.md](docs/results.md), and `--cadgenbench DIR` runs the external
 [CADGenBench](docs/cadgenbench.md) samples and packages a submission. To add a task:
 
-1. Write `cad_copilot/bench/suite/tasks/<id>.json`: the request in `turns`, and `checks` such as
+1. Write `openfillet/bench/suite/tasks/<id>.json`: the request in `turns`, and `checks` such as
    `{"type": "volume", "value": 23528.76}` or `{"type": "cyl_faces", "radius": 2.5, "count": 4, "through": true}`.
-   For edits, put the start model in `cad_copilot/bench/suite/fixtures/` and name it in `start`.
-2. Write the reference solution `cad_copilot/bench/suite/solutions/<id>.py` in plain FreeCAD Python and check that it passes:
-   `python -m cad_copilot bench --solutions --task <id>`. CI runs every solution, so a broken check can't
+   For edits, put the start model in `openfillet/bench/suite/fixtures/` and name it in `start`.
+2. Write the reference solution `openfillet/bench/suite/solutions/<id>.py` in plain FreeCAD Python and check that it passes:
+   `python -m openfillet bench --solutions --task <id>`. CI runs every solution, so a broken check can't
    fail a model.
 
 `--record DIR` saves every provider exchange as a cassette, and `--replay DIR` runs those tasks again without
@@ -754,7 +754,7 @@ repository secrets; the job summary shows the report and the results folder is u
 ## Architecture
 
 ```
-cad_copilot/
+openfillet/
   llm/        provider-neutral messages + adapters (anthropic, openai_compat, openai_responses, gemini), stdlib HTTP/SSE
   tools/      registry + schema validation, FreeCAD context (transactions/rollback), tool modules,
               standards.py (metric screw and hole size tables)
@@ -788,7 +788,7 @@ conda-forge to run the headless integration suite (including every benchmark ref
 desktop app with a real FreeCAD as its engine), a replay
 of the recorded benchmark cassettes, and a GUI smoke test. The smoke test drives the real chat panel under
 Xvfb, exports a drawing through TechDraw's GUI, then lets an MCP client drive the same window, and uploads
-screenshots as artifacts. The MCP Inspector checks `cad-copilot mcp` as a reference client.
+screenshots as artifacts. The MCP Inspector checks `openfillet mcp` as a reference client.
 `.github/workflows/bench.yml` runs the benchmark against real models when started by hand.
 `.github/workflows/release.yml` publishes a tagged version to PyPI; see [docs/releasing.md](docs/releasing.md).
 
@@ -796,8 +796,8 @@ screenshots as artifacts. The MCP Inspector checks `cad-copilot mcp` as a refere
 
 MIT. See [LICENSE](LICENSE).
 
-CAD Copilot is an independent project and is not affiliated with or endorsed by the FreeCAD project. It
+OpenFillet is an independent project and is not affiliated with or endorsed by the FreeCAD project. It
 uses [FreeCAD](https://www.freecad.org) as its CAD engine: FreeCAD makes the geometry, the drawings and the
-exported files. FreeCAD is not included; you install it yourself, or `cad-copilot install-freecad` downloads
-FreeCAD's official release. FreeCAD is open-source software under the LGPL-2.1-or-later license; CAD Copilot
+exported files. FreeCAD is not included; you install it yourself, or `openfillet install-freecad` downloads
+FreeCAD's official release. FreeCAD is open-source software under the LGPL-2.1-or-later license; OpenFillet
 uses it through its Python API and does not include or change FreeCAD's code.

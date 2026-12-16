@@ -1,6 +1,6 @@
 """The web app's cost display in a real browser: the chat footer, a budget pause with "Continue
 anyway", and the "Usage and cost" dialog. Needs node with Playwright and its Chromium; skipped
-otherwise. Screenshots go to $CAD_COPILOT_SCREENSHOTS (default: the test's temporary folder)."""
+otherwise. Screenshots go to $OPENFILLET_SCREENSHOTS (default: the test's temporary folder)."""
 
 import json
 import os
@@ -9,8 +9,8 @@ import subprocess
 
 import pytest
 
-from cad_copilot.llm.pricing import PRICE_KEYS
-from cad_copilot.llm.types import TextBlock, ToolCall, Usage
+from openfillet.llm.pricing import PRICE_KEYS
+from openfillet.llm.types import TextBlock, ToolCall, Usage
 import test_web
 from test_web import new_project
 from test_web_cost import billed
@@ -52,7 +52,7 @@ def test_cost_display_in_the_browser(web, tmp_path):
         billed([TextBlock("Done.")], Usage(300, 80, 40000, 0)),
         billed([TextBlock("Went on.")], Usage(200, 40, 0, 0)),
     ]
-    shots = os.environ.get("CAD_COPILOT_SCREENSHOTS") or str(tmp_path)
+    shots = os.environ.get("OPENFILLET_SCREENSHOTS") or str(tmp_path)
     os.makedirs(shots, exist_ok=True)
     proc = subprocess.run([node, SCRIPT, web.client.base, pid, shots], env=env, capture_output=True, text=True,
                           timeout=180)

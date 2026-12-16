@@ -3,14 +3,14 @@
      what is actually merged at tag time, and add the launch-readiness work merged alongside it.
      Images use absolute URLs so they also show on PyPI and in the release page. -->
 
-# CAD Copilot 0.1.0
+# OpenFillet 0.1.0
 
 **Say what the part should be; the copilot builds it in FreeCAD as real, editable CAD, one undo step at a
 time, with the model of your choice.**
 
-![CAD Copilot: the chat, a mounting plate in the 3D view and the commands for two picked edges](https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/v0.1.0/docs/images/hero.png)
+![OpenFillet: the chat, a mounting plate in the 3D view and the commands for two picked edges](https://raw.githubusercontent.com/Amir-Parsian/openfillet/v0.1.0/docs/images/hero.png)
 
-This is the first public release. CAD Copilot is an AI copilot for mechanical CAD with FreeCAD as its
+This is the first public release. OpenFillet is an AI copilot for mechanical CAD with FreeCAD as its
 engine. You describe a part ("a 120 × 80 × 10 mm aluminium plate with a 40 mm boss and four M6
 counterbored holes"), and it sketches, pads, pockets, fillets, drills, assigns materials, measures and
 exports through about 50 FreeCAD tools. Every step is a FreeCAD transaction: a failed feature is rolled
@@ -19,7 +19,7 @@ FreeCAD model with its feature tree, not a mesh.
 
 ## Highlights
 
-- **A desktop app with FreeCAD in the background.** `cad-copilot` opens a window with projects, the chat, a
+- **A desktop app with FreeCAD in the background.** `openfillet` opens a window with projects, the chat, a
   3D view where you pick faces and edges, a design tree, a properties panel, a command ribbon for the
   selection and search (Ctrl+K). FreeCAD runs headless behind it and is restarted if it crashes.
 - **Also a FreeCAD add-on**, an **MCP server** (Claude Desktop, Claude Code, Cursor, ...) and a **CLI**.
@@ -32,28 +32,28 @@ FreeCAD model with its feature tree, not a mesh.
 - **A benchmark** of 33 CAD tasks with geometric checks, to see which models actually build correct parts.
 - **Standard library only**: it runs in FreeCAD's bundled Python (3.8+) without installing anything else.
 
-![The drawing CAD Copilot made for that plate](https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/v0.1.0/docs/images/drawing.png)
+![The drawing OpenFillet made for that plate](https://raw.githubusercontent.com/Amir-Parsian/openfillet/v0.1.0/docs/images/drawing.png)
 
 ## Install
 
 You need [FreeCAD](https://www.freecad.org/downloads.php) 0.21 or newer (1.0+ recommended) and Python 3.8+.
 
 ```bash
-pip install cad-copilot       # from PyPI once it is published; until then:
-pip install git+https://github.com/Amir-Parsian/cad-copilot@v0.1.0
-cad-copilot                   # finds FreeCAD, starts it in the background and opens the app
+pip install openfillet       # from PyPI once it is published; until then:
+pip install git+https://github.com/Amir-Parsian/openfillet@v0.1.0
+openfillet                   # finds FreeCAD, starts it in the background and opens the app
 ```
 
-On first start, add a model under **Settings**. `cad-copilot --check` shows which FreeCAD it found.
+On first start, add a model under **Settings**. `openfillet --check` shows which FreeCAD it found.
 
-Inside FreeCAD, add `https://github.com/Amir-Parsian/cad-copilot` (branch `main`) as a custom repository in
-the Addon Manager. See the [README](https://github.com/Amir-Parsian/cad-copilot#install-and-start) for all
+Inside FreeCAD, add `https://github.com/Amir-Parsian/openfillet` (branch `main`) as a custom repository in
+the Addon Manager. See the [README](https://github.com/Amir-Parsian/openfillet#install-and-start) for all
 options.
 
 ## Good to know
 
 - This is a 0.x release: settings, tool names and the MCP surface may still change; the
-  [changelog](https://github.com/Amir-Parsian/cad-copilot/blob/main/CHANGELOG.md) will say so.
+  [changelog](https://github.com/Amir-Parsian/openfillet/blob/main/CHANGELOG.md) will say so.
 - How well it works depends on the model. Tool-calling models with vision do best; the benchmark lets you
   compare. Check dimensions and manufacturability yourself before you make parts.
 - The web server mode has no login: keep it on `127.0.0.1` or put an authenticating proxy in front of it.
@@ -64,4 +64,4 @@ options.
 Built on [FreeCAD](https://www.freecad.org) and Open CASCADE. Bug reports and benchmark results from other
 models are very welcome.
 
-**Full changelog**: [CHANGELOG.md](https://github.com/Amir-Parsian/cad-copilot/blob/v0.1.0/CHANGELOG.md)
+**Full changelog**: [CHANGELOG.md](https://github.com/Amir-Parsian/openfillet/blob/v0.1.0/CHANGELOG.md)

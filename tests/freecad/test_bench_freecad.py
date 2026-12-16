@@ -6,9 +6,9 @@ import sys
 
 import pytest
 
-from cad_copilot.bench.checks import evaluate
-from cad_copilot.bench.runner import BenchOptions, FreeCADBackend, ProfileRef, run_bench
-from cad_copilot.bench.tasks import default_tasks_dir, load_suite
+from openfillet.bench.checks import evaluate
+from openfillet.bench.runner import BenchOptions, FreeCADBackend, ProfileRef, run_bench
+from openfillet.bench.tasks import default_tasks_dir, load_suite
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TASKS = default_tasks_dir()
@@ -47,7 +47,7 @@ def test_checks_catch_wrong_geometry(App, ctx):
     """A plausible but wrong model fails the right checks (blind holes, parameter not driving the part)."""
     import Part
 
-    from cad_copilot.bench.measure import measure
+    from openfillet.bench.measure import measure
 
     suite = load_suite(TASKS)
     doc = App.ActiveDocument
@@ -82,7 +82,7 @@ def test_checks_catch_wrong_geometry(App, ctx):
 def test_shape_description_flags_bad_results(App, ctx):
     import Part
 
-    from cad_copilot.bench.measure import describe_result
+    from openfillet.bench.measure import describe_result
 
     doc = App.ActiveDocument
     assert describe_result(ctx)["solids"] == 0

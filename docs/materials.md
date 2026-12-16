@@ -110,7 +110,7 @@ point; tensile strength 250 MPa · ⁵ along the grain, at 12 % moisture
 Plastics are solid material: 3D-printed parts with infill weigh less, and SLS-printed PA12 is about
 930 kg/m³. Wood varies by about 10 %. The tools repeat these caveats when they apply.
 
-Sources (also cited in `cad_copilot/tools/materials.py`): ASM Aerospace Specification Metals / MatWeb
+Sources (also cited in `openfillet/tools/materials.py`): ASM Aerospace Specification Metals / MatWeb
 data sheets; Aalco and EN 755-2 (6082); EN 1993-1-1 and EN 10025-2 (structural steel); AZoM and ASTM
 A240 (stainless steel); Copper Development Association (brass, copper); EN 1561 (grey cast iron);
 manufacturers' data sheets (NatureWorks Ingeo 4043D, Eastman Eastar 6763, Prusament ASA, Evonik

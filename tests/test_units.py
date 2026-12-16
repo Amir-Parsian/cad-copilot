@@ -1,9 +1,9 @@
-"""Exact, schema-independent text for FreeCAD Quantities (cad_copilot/tools/units.py), without FreeCAD."""
+"""Exact, schema-independent text for FreeCAD Quantities (openfillet/tools/units.py), without FreeCAD."""
 
 import json
 
-from cad_copilot.tools.registry import to_text
-from cad_copilot.tools.units import exact_number, quantity_text
+from openfillet.tools.registry import to_text
+from openfillet.tools.units import exact_number, quantity_text
 
 
 class Unit:

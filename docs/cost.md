@@ -15,7 +15,7 @@ output to count.
 
 `bench/cost_breakdown.py` runs conversations through the real agent loop and the real FreeCAD
 tools, records every request the agent sends, and rebuilds each request body with the Anthropic,
-OpenAI and Gemini adapters (`cad_copilot/bench/costs.py`):
+OpenAI and Gemini adapters (`openfillet/bench/costs.py`):
 
 ```bash
 FREECAD_LIB=/path/to/freecad/lib python bench/cost_breakdown.py --json costs.json
@@ -178,7 +178,7 @@ to the settings file for the FreeCAD add-on (`usage-freecad.json`) and the CLI (
 
 ### Prices
 
-The built-in table (`cad_copilot/llm/pricing.py`) holds list prices in US dollars per million tokens,
+The built-in table (`openfillet/llm/pricing.py`) holds list prices in US dollars per million tokens,
 checked on **2026-12-11**:
 
 | Model | Input | Cache read | Cache write | Output |
@@ -239,7 +239,7 @@ The FreeCAD settings dialog has the per-request and per-day dollar budgets; the 
 ## Loop guard
 
 The step limit (`max_steps`, default 40, in Settings) is the last line of defence. Before it, the
-loop guard (`cad_copilot/agent/guard.py`) watches each step's tool calls, their results and the
+loop guard (`openfillet/agent/guard.py`) watches each step's tool calls, their results and the
 document's state (a fingerprint of the objects, their sizes and topology):
 
 | Pattern | Nudge at | Stop at |

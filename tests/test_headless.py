@@ -13,11 +13,11 @@ import types
 
 import pytest
 
-from cad_copilot import cli
-from cad_copilot.desktop import engine as engine_module
-from cad_copilot.desktop import freecad
-from cad_copilot.desktop.freecad import Engine
-from cad_copilot.desktop.launcher import engine_memory
+from openfillet import cli
+from openfillet.desktop import engine as engine_module
+from openfillet.desktop import freecad
+from openfillet.desktop.freecad import Engine
+from openfillet.desktop.launcher import engine_memory
 
 run_in_freecad = cli.run_in_freecad  # the real one: tests/conftest.py replaces cli's during each test
 
@@ -27,7 +27,7 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="uses executable scripts
 @pytest.fixture
 def user_dirs(tmp_path, monkeypatch):
     """Per-user folders inside tmp_path, and no FreeCAD in this process or on this computer."""
-    for name in ("CAD_COPILOT_CONFIG", "CAD_COPILOT_DATA", "CAD_COPILOT_FREECAD", "CAD_COPILOT_ENGINE_ARGS",
+    for name in ("OPENFILLET_CONFIG", "OPENFILLET_DATA", "OPENFILLET_FREECAD", "OPENFILLET_ENGINE_ARGS",
                  "FREECAD_LIB", "FREECAD_PATH"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
@@ -39,7 +39,7 @@ def user_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(freecad, "_standard_places", lambda platform, environ: [])
     monkeypatch.setattr(freecad, "_importable", lambda: False)
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
-    from cad_copilot.config import config_path, data_dir
+    from openfillet.config import config_path, data_dir
 
     return types.SimpleNamespace(config=config_path(standalone=True), data=data_dir(standalone=True))
 
@@ -72,7 +72,7 @@ def test_the_headless_commands_take_freecad():
 # ----------------------------------------------------------------------
 
 def test_outside_freecad_the_commands_use_the_apps_settings_and_projects(user_dirs, tmp_path):
-    assert user_dirs.config == str(tmp_path / "config" / "cad-copilot" / "config.json")
+    assert user_dirs.config == str(tmp_path / "config" / "openfillet" / "config.json")
     args = parse(["serve"])
     cli.apply_standalone_defaults(args)
     assert (args.config, args.data) == (user_dirs.config, user_dirs.data)
@@ -86,8 +86,8 @@ def test_named_settings_win(user_dirs, tmp_path, monkeypatch):
     cli.apply_standalone_defaults(args)
     assert (args.config, args.data) == ("mine.json", "projects")
 
-    monkeypatch.setenv("CAD_COPILOT_CONFIG", str(tmp_path / "env.json"))
-    monkeypatch.setenv("CAD_COPILOT_DATA", str(tmp_path / "env-projects"))
+    monkeypatch.setenv("OPENFILLET_CONFIG", str(tmp_path / "env.json"))
+    monkeypatch.setenv("OPENFILLET_DATA", str(tmp_path / "env-projects"))
     args = parse(["serve"])
     cli.apply_standalone_defaults(args)
     assert (args.config, args.data) == (str(tmp_path / "env.json"), str(tmp_path / "env-projects"))
@@ -98,9 +98,9 @@ def test_the_engine_gets_the_settings_and_the_command_line(user_dirs, tmp_path):
     args = parse(argv)
     cli.apply_standalone_defaults(args)
     env = cli.engine_environment(args, argv, {"FREECAD_LIB": "/lib"}, environ={"PATH": "/bin", "KEEP": "1"})
-    assert json.loads(env["CAD_COPILOT_ENGINE_ARGS"]) == argv
-    assert env["CAD_COPILOT_ROOT"] == engine_module.PACKAGE_ROOT
-    assert (env["CAD_COPILOT_CONFIG"], env["CAD_COPILOT_DATA"]) == (user_dirs.config, user_dirs.data)
+    assert json.loads(env["OPENFILLET_ENGINE_ARGS"]) == argv
+    assert env["OPENFILLET_ROOT"] == engine_module.PACKAGE_ROOT
+    assert (env["OPENFILLET_CONFIG"], env["OPENFILLET_DATA"]) == (user_dirs.config, user_dirs.data)
     assert (env["FREECAD_LIB"], env["KEEP"], env["PYTHONIOENCODING"]) == ("/lib", "1", "utf-8")
 
     # a relative --config or --data means the same file inside FreeCAD
@@ -108,8 +108,8 @@ def test_the_engine_gets_the_settings_and_the_command_line(user_dirs, tmp_path):
     args = parse(argv)
     cli.apply_standalone_defaults(args)
     env = cli.engine_environment(args, argv, environ={})
-    assert env["CAD_COPILOT_CONFIG"] == os.path.abspath("c.json")
-    assert env["CAD_COPILOT_DATA"] == os.path.abspath(os.path.expanduser("~/p"))  # Windows: one kind of slash
+    assert env["OPENFILLET_CONFIG"] == os.path.abspath("c.json")
+    assert env["OPENFILLET_DATA"] == os.path.abspath(os.path.expanduser("~/p"))  # Windows: one kind of slash
 
 
 def test_inside_freecad_nothing_changes(user_dirs, monkeypatch):
@@ -167,7 +167,7 @@ def test_without_freecad_the_command_runs_again_inside_it(argv, user_dirs, tmp_p
 def test_with_freecad_importable_the_command_runs_here(user_dirs, tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "find_freecad", lambda: True)
     seen = []
-    monkeypatch.setattr("cad_copilot.web.server.serve", lambda **kw: seen.append(kw) or 0)
+    monkeypatch.setattr("openfillet.web.server.serve", lambda **kw: seen.append(kw) or 0)
     assert cli.main(["serve", "--port", "0"]) == 0  # the conftest guard fails the test if FreeCAD starts
     assert seen[0]["settings_path"] == user_dirs.config and seen[0]["data_dir"] == user_dirs.data
 
@@ -179,7 +179,7 @@ def test_commands_that_need_no_freecad_never_start_it(user_dirs, capsys):
 
 
 def test_inside_the_freecad_it_started_it_does_not_loop(user_dirs, monkeypatch, capsys):
-    monkeypatch.setenv("CAD_COPILOT_ENGINE_ARGS", "[]")
+    monkeypatch.setenv("OPENFILLET_ENGINE_ARGS", "[]")
     assert cli.main(["serve"]) == 2
     assert "FreeCAD could not be imported" in capsys.readouterr().err
 
@@ -220,7 +220,7 @@ def test_run_in_freecad_execs_the_engine_the_app_used_last(user_dirs, tmp_path, 
         run_in_freecad(args, argv)
     path, command, env = calls[0]
     assert command == ["/opt/fc/bin/freecadcmd", engine_module.BOOT_SCRIPT] and path == command[0]
-    assert json.loads(env["CAD_COPILOT_ENGINE_ARGS"]) == argv and env["CAD_COPILOT_CONFIG"] == user_dirs.config
+    assert json.loads(env["OPENFILLET_ENGINE_ARGS"]) == argv and env["OPENFILLET_CONFIG"] == user_dirs.config
 
 
 def test_run_in_freecad_ignores_an_engine_named_inside_the_projects_folder(user_dirs, tmp_path, monkeypatch, capsys):
@@ -241,9 +241,9 @@ def test_run_in_freecad_ignores_an_engine_named_inside_the_projects_folder(user_
         json.dump(Engine([planted], user_dirs.data, "planted").to_json(), fh)
     assert run_in_freecad(args, ["mcp", "--root", "."]) == 2
     # nor when the cache folder is made to be inside the projects folder
-    monkeypatch.setenv("CAD_COPILOT_CACHE", os.path.join(user_dirs.data, ".app"))
+    monkeypatch.setenv("OPENFILLET_CACHE", os.path.join(user_dirs.data, ".app"))
     assert run_in_freecad(args, ["mcp", "--root", "."]) == 2
-    assert "cad-copilot install-freecad" in capsys.readouterr().err
+    assert "openfillet install-freecad" in capsys.readouterr().err
 
 
 def test_run_in_freecad_tries_the_next_engine_when_one_cannot_start(user_dirs, monkeypatch, capsys):
@@ -266,13 +266,13 @@ def test_run_in_freecad_tries_the_next_engine_when_one_cannot_start(user_dirs, m
 
 def test_run_in_freecad_without_freecad_says_how_to_get_it(user_dirs, capsys):
     assert run_in_freecad(parse(["serve"]), ["serve"]) == 2
-    assert "cad-copilot install-freecad" in capsys.readouterr().err
+    assert "openfillet install-freecad" in capsys.readouterr().err
     assert run_in_freecad(parse(["serve", "--freecad", "/nowhere"]), ["serve"]) == 2
     assert "No FreeCAD was found at /nowhere" in capsys.readouterr().err
 
 
 def test_run_in_freecad_does_not_loop(user_dirs, monkeypatch, capsys):
-    monkeypatch.setenv("CAD_COPILOT_ENGINE_ARGS", "[]")
+    monkeypatch.setenv("OPENFILLET_ENGINE_ARGS", "[]")
     monkeypatch.setattr(freecad, "candidates", lambda *a: pytest.fail("looked for FreeCAD again"))
     assert run_in_freecad(parse(["chat"]), ["chat"]) == 2
     assert "FreeCAD could not be imported" in capsys.readouterr().err
@@ -286,18 +286,18 @@ def test_stdio_passes_straight_through_to_freecad(tmp_path):
     fake.parent.mkdir(parents=True)
     fake.write_text('#!/bin/sh\n'
                     'echo "script=$1"\n'
-                    'echo "args=$CAD_COPILOT_ENGINE_ARGS"\n'
-                    'echo "config=$CAD_COPILOT_CONFIG"\n'
-                    'echo "data=$CAD_COPILOT_DATA"\n'
+                    'echo "args=$OPENFILLET_ENGINE_ARGS"\n'
+                    'echo "config=$OPENFILLET_CONFIG"\n'
+                    'echo "data=$OPENFILLET_DATA"\n'
                     'echo "pid=$$"\n'
                     'cat\n'
                     'echo "to stderr" >&2\n'
                     'exit 3\n')
     fake.chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("CAD_COPILOT_", "FREECAD_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENFILLET_", "FREECAD_"))}
     env.update(XDG_CONFIG_HOME=str(tmp_path / "cfg"), XDG_DATA_HOME=str(tmp_path / "share"),
                PYTHONPATH=engine_module.PACKAGE_ROOT)
-    code = ("import sys, os; import cad_copilot.cli as c; c.find_freecad = lambda: False; print('pid=%d' % "
+    code = ("import sys, os; import openfillet.cli as c; c.find_freecad = lambda: False; print('pid=%d' % "
             "os.getpid(), file=sys.stderr); sys.exit(c.main(sys.argv[1:]))")
     done = subprocess.run([sys.executable, "-c", code, "mcp", "--freecad", str(fake), "--root", "."],
                           input=b'{"jsonrpc": "2.0", "id": 1, "method": "initialize"}\n', capture_output=True,
@@ -306,8 +306,8 @@ def test_stdio_passes_straight_through_to_freecad(tmp_path):
     assert done.returncode == 3, done.stderr
     assert out[0] == "script=%s" % engine_module.BOOT_SCRIPT
     assert json.loads(out[1].split("=", 1)[1]) == ["mcp", "--freecad", str(fake), "--root", "."]
-    assert out[2] == "config=%s" % (tmp_path / "cfg" / "cad-copilot" / "config.json")
-    assert out[3] == "data=%s" % (tmp_path / "share" / "cad-copilot" / "projects")
+    assert out[2] == "config=%s" % (tmp_path / "cfg" / "openfillet" / "config.json")
+    assert out[3] == "data=%s" % (tmp_path / "share" / "openfillet" / "projects")
     assert out[5] == '{"jsonrpc": "2.0", "id": 1, "method": "initialize"}'
     # the same process: an MCP client that stops the server stops FreeCAD
     assert out[4] == done.stderr.decode().splitlines()[0]
@@ -337,7 +337,7 @@ def test_ascii_output_becomes_utf8(monkeypatch):
 
 
 def test_tools_prints_on_an_ascii_console(monkeypatch):
-    """`cad-copilot tools` under freecadcmd without LANG: a '±' in a description used to raise."""
+    """`openfillet tools` under freecadcmd without LANG: a '±' in a description used to raise."""
     out = stream("ascii")
     monkeypatch.setattr(sys, "stdout", out)
     assert cli.main(["tools"]) == 0

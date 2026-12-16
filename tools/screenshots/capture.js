@@ -1,6 +1,6 @@
-// Drive the real CAD Copilot app in Chromium and take the README screenshots.
+// Drive the real OpenFillet app in Chromium and take the README screenshots.
 //
-// Started by make_screenshots.py, which starts the app's engine (FreeCAD running `cad-copilot serve`, as the
+// Started by make_screenshots.py, which starts the app's engine (FreeCAD running `openfillet serve`, as the
 // desktop app does) and the scripted demo model first. Usage: node capture.js URL OUT_DIR PROMPT1 PROMPT2
 //
 // Writes full-resolution PNGs (deviceScaleFactor 2) and the animation's frames (1x) to OUT_DIR,
@@ -195,8 +195,8 @@ async function main() {
   await shot("properties");
   await page.keyboard.press("Escape");
 
-  // search (Ctrl+K)
-  await page.keyboard.press("Control+k");
+  // search (Ctrl+K, Cmd+K on a Mac)
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
   await page.keyboard.type("countersunk");
   await page.waitForTimeout(400);
   report.boxes.search = await box("#search-dialog");

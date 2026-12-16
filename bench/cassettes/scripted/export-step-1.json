@@ -23,7 +23,7 @@
   "max_steps": 40,
   "timeout": 600.0
  },
- "cad_copilot": "0.1.0",
+ "openfillet": "0.1.0",
  "freecad": "1.0.0",
  "result": {
   "status": "done",

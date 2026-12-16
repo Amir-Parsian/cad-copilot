@@ -11,8 +11,8 @@ import zlib
 
 import pytest
 
-from cad_copilot.drawing2d.dxf import read_dxf
-from cad_copilot.tools import standards as st
+from openfillet.drawing2d.dxf import read_dxf
+from openfillet.tools import standards as st
 
 SVG = "{http://www.w3.org/2000/svg}"
 

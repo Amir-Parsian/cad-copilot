@@ -4,7 +4,7 @@ Everything shown is the real app with a real FreeCAD; only the model is scripted
 
 1. starts the scripted demo model (``showcase_model.py``: fixed tool calls over the OpenAI-compatible
    protocol, served on localhost; no API key, no network),
-2. starts the app's engine exactly as the desktop app does (FreeCAD running ``cad-copilot serve
+2. starts the app's engine exactly as the desktop app does (FreeCAD running ``openfillet serve
    --managed``, found by the desktop app's own FreeCAD discovery) with a fresh projects folder,
 3. drives the app's page in Chromium with Playwright (``record.js``) the way a person would: a new
    project, a request typed into the chat, a second one that changes the part, the ribbon's
@@ -15,7 +15,7 @@ Everything shown is the real app with a real FreeCAD; only the model is scripted
 5. composes the film: the window on a plain background, the mouse pointer and its clicks drawn from the
    recorded positions, a caption for each step, a title card and an end card; waiting and long typing
    play faster,
-6. writes ``docs/demo/cad-copilot-demo.mp4`` (1920 x 1080, H.264, about 7 MB) and ``docs/demo/poster.png``.
+6. writes ``docs/demo/openfillet-demo.mp4`` (1920 x 1080, H.264, about 7 MB) and ``docs/demo/poster.png``.
 
 Needs: FreeCAD (0.21+), Node.js with Playwright's Chromium (``npm i playwright && npx playwright install
 chromium``), Pillow (``pip install pillow``) and ``ffmpeg`` with libx264. Run from the repository root:
@@ -56,11 +56,11 @@ RADIUS = 14
 CAPTION_Y = 1034
 INK, MUTED, ACCENT = (17, 24, 39), (82, 94, 112), (37, 99, 235)
 INTRO_SECONDS, OUTRO_SECONDS, FADE = 3.0, 4.5, 0.45
-TITLE = "CAD Copilot"
+TITLE = "OpenFillet"
 TAGLINE = "Say what the part should be. It builds real, editable CAD in FreeCAD."
 DISCLOSURE = "Recorded in the real app with FreeCAD. The model's replies are a scripted replay."
 OUTRO = ["Open source  ·  your choice of model: Claude, GPT, Gemini or a local one",
-         "github.com/Amir-Parsian/cad-copilot"]
+         "github.com/Amir-Parsian/openfillet"]
 CRF = 24  # H.264 quality: the film stays a few megabytes and the text stays sharp
 
 
@@ -358,7 +358,7 @@ def compose(raw, video_dir):
     if not ffmpeg:
         raise SystemExit("ffmpeg is needed to write the film")
     os.makedirs(video_dir, exist_ok=True)
-    mp4 = os.path.join(video_dir, "cad-copilot-demo.mp4")
+    mp4 = os.path.join(video_dir, "openfillet-demo.mp4")
     clock = Clock(timeline)
     scenes = {s["name"]: INTRO_SECONDS + clock.film(s["t"]) for s in timeline["scenes"]}
     log("film: %.1f s (recorded in %.1f s); scenes at %s" % (
@@ -399,7 +399,7 @@ def main(argv=None):
     if args.compose:
         compose(os.path.join(args.compose, "raw"), args.out)
         return 0
-    work = args.keep or tempfile.mkdtemp(prefix="cad-copilot-demo-")
+    work = args.keep or tempfile.mkdtemp(prefix="openfillet-demo-")
     record(args.freecad, work, args.node, quick=args.rehearse)
     if not args.rehearse:
         compose(os.path.join(work, "raw"), args.out)

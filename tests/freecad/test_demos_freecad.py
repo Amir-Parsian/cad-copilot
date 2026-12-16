@@ -2,7 +2,7 @@
 
 A demo replays recorded model replies through the web app's real agent, tools and engine, so these tests
 show that every shipped demo still builds what its replies say, without an API key. When one fails after a
-tool changed, re-record the demos (``tests/demo_scripts.py --record cad_copilot/resources/demos``).
+tool changed, re-record the demos (``tests/demo_scripts.py --record openfillet/resources/demos``).
 """
 
 import json
@@ -10,10 +10,10 @@ import os
 
 import pytest
 
-from cad_copilot.config import Profile, Settings
-from cad_copilot.web import demos
-from cad_copilot.web.service import FreeCADBackend, FreeCADWorker, ProjectService
-from cad_copilot.web.store import ProjectStore
+from openfillet.config import Profile, Settings
+from openfillet.web import demos
+from openfillet.web.service import FreeCADBackend, FreeCADWorker, ProjectService
+from openfillet.web.store import ProjectStore
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def web(tmp_path, App):
     worker.bind()
     # no model is usable: the default profile needs a key that is not there
     settings = Settings(profiles=[Profile.from_preset("anthropic")])
-    settings.profiles[0].api_key_env = "CAD_COPILOT_TEST_NO_SUCH_KEY"
+    settings.profiles[0].api_key_env = "OPENFILLET_TEST_NO_SUCH_KEY"
     store = ProjectStore(str(tmp_path / "projects"))
     svc = ProjectService(store, FreeCADBackend(), worker, settings_loader=lambda: settings)
     svc.demo_pace = 0

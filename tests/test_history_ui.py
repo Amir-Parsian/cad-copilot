@@ -1,7 +1,7 @@
 """The version history and conversations panels in a real browser (Chromium through Playwright for Node,
 skipped where either is missing), against the web app with the fake CAD backend of test_web.
 
-Screenshots go to $CAD_COPILOT_SHOTS when set (to look at them), else to the test's temporary folder."""
+Screenshots go to $OPENFILLET_SHOTS when set (to look at them), else to the test's temporary folder."""
 
 import json
 import os
@@ -10,8 +10,8 @@ import subprocess
 
 import pytest
 
-from cad_copilot.llm.types import ToolCall
-from cad_copilot.scene.png import encode_png
+from openfillet.llm.types import ToolCall
+from openfillet.scene.png import encode_png
 
 from test_web import new_project, web  # noqa: F401 - the fixture
 
@@ -55,7 +55,7 @@ def test_history_and_conversations_in_the_browser(web, tmp_path):
         web.provider.script = [[ToolCall("t-" + name, "add_object", {"name": name})], "Added the %s." % name]
         c.chat(pid, "add a " + name)
 
-    shots = os.environ.get("CAD_COPILOT_SHOTS") or str(tmp_path)
+    shots = os.environ.get("OPENFILLET_SHOTS") or str(tmp_path)
     os.makedirs(shots, exist_ok=True)
     proc = subprocess.run([node, SCRIPT, c.base, pid, shots], env=env, capture_output=True, text=True, timeout=180)
     lines = [line for line in proc.stdout.splitlines() if line.startswith("{")]

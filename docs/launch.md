@@ -7,9 +7,12 @@ below has been run, no setting changed, nothing published.
 - [Social preview](#social-preview)
 - [Release checklist](#release-checklist)
 - [Screenshots](#screenshots): how the README images are made and refreshed
-- [The demo film](#the-demo-film): how `docs/demo/cad-copilot-demo.mp4` is made, and where to post it
-- [The name](#the-name-cad-copilot-and-adam-cad-copilot): the collision with "Adam CAD Copilot", other
-  similar names, five alternatives and a recommendation
+- [The demo film](#the-demo-film): how `docs/demo/openfillet-demo.mp4` is made, and where to post it
+- [Short cuts for LinkedIn and a website](#short-cuts-for-linkedin-and-a-website): a one-minute version in
+  4:5, square and 16:9, the website embed and a draft post
+- [The narrated tour](#the-narrated-tour): a longer film with a voice, subtitles and chapters
+- [The name](#the-name-openfillet-formerly-cad-copilot): why CAD Copilot became OpenFillet, and what is left
+  to check
 
 ## Repository metadata
 
@@ -22,7 +25,7 @@ The repository has no description, website or topics yet. Proposed:
 > local.
 
 **Website**: none until there is something better than the README. After the first PyPI release, use the
-PyPI page, `https://pypi.org/project/cad-copilot/`, which shows the install command and the version. (If
+PyPI page, `https://pypi.org/project/openfillet/`, which shows the install command and the version. (If
 the project gets a documentation site or its own domain later, point it there.)
 
 **Topics** (20, GitHub's maximum): `freecad`, `cad`, `ai`, `llm`, `copilot`, `ai-agent`,
@@ -32,24 +35,24 @@ the project gets a documentation site or its own domain later, point it there.)
 Commands, for the owner to run once (they change the live repository):
 
 ```bash
-gh api -X PATCH repos/Amir-Parsian/cad-copilot \
+gh api -X PATCH repos/Amir-Parsian/openfillet \
   -f description='AI copilot for mechanical CAD: describe a part in plain language and it builds real, editable geometry in FreeCAD. Desktop app, FreeCAD add-on, MCP server and CLI. Bring your own model: Claude, GPT, Gemini or local.'
 
 # after the package is on PyPI:
-gh api -X PATCH repos/Amir-Parsian/cad-copilot -f homepage='https://pypi.org/project/cad-copilot/'
+gh api -X PATCH repos/Amir-Parsian/openfillet -f homepage='https://pypi.org/project/openfillet/'
 
-gh api -X PUT repos/Amir-Parsian/cad-copilot/topics --input - <<'EOF'
+gh api -X PUT repos/Amir-Parsian/openfillet/topics --input - <<'EOF'
 {"names": ["freecad", "cad", "ai", "llm", "copilot", "ai-agent", "mechanical-engineering", "3d-modeling",
            "parametric-design", "cad-automation", "engineering-drawings", "techdraw", "step", "mcp",
            "model-context-protocol", "claude", "openai", "gemini", "ollama", "python"]}
 EOF
 
 # check
-gh api repos/Amir-Parsian/cad-copilot --jq '{description, homepage, topics}'
+gh api repos/Amir-Parsian/openfillet --jq '{description, homepage, topics}'
 ```
 
-If the project is renamed (see [The name](#the-name-cad-copilot-and-adam-cad-copilot)), rename first,
-because the description and topics carry over but `copilot` may no longer fit as a topic.
+Rename the repository to `openfillet` before running them (*Settings → General → Repository name*, or
+`gh repo rename openfillet`); GitHub redirects the old address.
 
 ## Social preview
 
@@ -61,7 +64,7 @@ regenerating the screenshots.
 ## Release checklist
 
 For 0.1.0, the first public release. Versions are in three places: `pyproject.toml`,
-`cad_copilot/__init__.py` (`__version__`) and `package.xml` (`<version>` and `<date>`, which the FreeCAD
+`openfillet/__init__.py` (`__version__`) and `package.xml` (`<version>` and `<date>`, which the FreeCAD
 Addon Manager shows). They already say 0.1.0.
 
 1. **Merge** the launch work and let CI pass on `main` (unit tests on Python 3.8 to 3.13, the FreeCAD
@@ -77,32 +80,32 @@ Addon Manager shows). They already say 0.1.0.
    by the PyPI-packaging work (a separate change; see that workflow's header for its trigger and setup).
    Before the first tag, register the project on PyPI as a *pending trusted publisher* for this repository
    and that workflow, so no API token is needed. Optionally publish to TestPyPI first and
-   `pip install --index-url https://test.pypi.org/simple/ cad-copilot` in a clean virtual environment.
+   `pip install --index-url https://test.pypi.org/simple/ openfillet` in a clean virtual environment.
 6. **Tag** on the merged `main`:
 
    ```bash
    git switch main && git pull
-   git tag -a v0.1.0 -m "CAD Copilot 0.1.0"
+   git tag -a v0.1.0 -m "OpenFillet 0.1.0"
    git push origin v0.1.0
    ```
 
 7. **GitHub release** (unless the release workflow creates it):
 
    ```bash
-   gh release create v0.1.0 --title "CAD Copilot 0.1.0" --notes-file docs/release-notes-0.1.0.md --verify-tag
+   gh release create v0.1.0 --title "OpenFillet 0.1.0" --notes-file docs/release-notes-0.1.0.md --verify-tag
    ```
 
-8. **Check the published package** in a clean environment: `pip install cad-copilot`, `cad-copilot --version`,
-   `cad-copilot --check` with FreeCAD installed, and the add-on install from the Addon Manager's custom
+8. **Check the published package** in a clean environment: `pip install openfillet`, `openfillet --version`,
+   `openfillet --check` with FreeCAD installed, and the add-on install from the Addon Manager's custom
    repository.
 9. **Repository metadata**: run the commands under [Repository metadata](#repository-metadata), add the
    website once PyPI has the package, and uncomment the PyPI badge at the top of the README.
 10. **The FreeCAD name**: the README and the demo film name FreeCAD as the engine, in plain text and without
-    its logo, and the README says that CAD Copilot is not affiliated with or endorsed by the FreeCAD
+    its logo, and the README says that OpenFillet is not affiliated with or endorsed by the FreeCAD
     project. Check freecad.org (and the FreeCAD Project Association) for a trademark or branding policy, which
     could not be reached from the environment these documents were written in, and follow it.
-11. **Optional, the owner's call**: list the add-on in FreeCAD's Addon Manager index (a pull request to
-    [FreeCAD/FreeCAD-addons](https://github.com/FreeCAD/FreeCAD-addons)), and announce it (FreeCAD forum,
+11. **Optional, the owner's call**: list the add-on in FreeCAD's Addon Manager index (an *Addon - Addition* issue in
+    [FreeCAD/Addons](https://github.com/FreeCAD/Addons)), and announce it (FreeCAD forum,
     r/FreeCAD, Show HN). Benchmark results from real models make a stronger announcement than claims; the
     **Benchmark** workflow produces them with the repository's API keys.
 
@@ -110,7 +113,7 @@ Addon Manager shows). They already say 0.1.0.
 
 The README images in [`docs/images/`](images/) are screenshots of the real app, not mock-ups.
 [`tools/screenshots/make_screenshots.py`](../tools/screenshots/make_screenshots.py) starts the app's engine
-the way the desktop app does (FreeCAD running `cad-copilot serve --managed`), drives the page in Chromium
+the way the desktop app does (FreeCAD running `openfillet serve --managed`), drives the page in Chromium
 with Playwright at device scale factor 2 (a new project, two requests, edges and a face picked with the
 mouse, the ribbon's Fillet form, search), renders the drawing PDF that FreeCAD exported in that
 conversation, runs the add-on's chat panel inside FreeCAD's own window under Xvfb, and writes palette PNGs,
@@ -137,7 +140,7 @@ animation about 220 KB); keep it that way.
 
 ## The demo film
 
-[`docs/demo/cad-copilot-demo.mp4`](demo/cad-copilot-demo.mp4) (1920 × 1080, 1 min 48 s, about 7 MB, no
+[`docs/demo/openfillet-demo.mp4`](demo/openfillet-demo.mp4) (1920 × 1080, 1 min 48 s, about 7 MB, no
 sound) is the one to post in an announcement, on the release page or in a talk;
 [`docs/demo/poster.png`](demo/poster.png) is its preview image, and the README shows it linked to the
 film. It tells one story in six captioned steps:
@@ -185,96 +188,148 @@ For a player inline in the README, the owner can drag the MP4 into the README ed
 uploaded as a `user-attachments` link) and put that link on a line of its own in place of the poster. The
 same upload works in a release's notes and in issues.
 
-## The name: "CAD Copilot" and "Adam CAD Copilot"
+## Short cuts for LinkedIn and a website
 
-### The collision
+The full film is long for a feed and its text is small on a phone.
+[`tools/demo/make_social.py`](../tools/demo/make_social.py) cuts it to about a minute: each scene is
+cropped to where the action is (the 3D view, the ribbon, the drawing), waiting plays faster, and the
+captions are large. It opens with the part cut open (the hook), then the same six steps, and ends on a card
+with the repository's address. A line under every frame says the model's replies are a scripted replay.
+Nothing is added to the app's own picture.
 
-"Adam CAD Copilot" is a commercial product of Adam, a Y Combinator-backed startup: an AI copilot for
-mechanical and hardware engineers that runs inside Onshape and Autodesk Fusion, uses the current model and
-selected geometry as context and edits feature trees. It is listed on Product Hunt, in the Autodesk App
-Store (as a Fusion add-in) and in the Onshape App Store, and Adam also publishes an open-source AI CAD
-project (CADAM). Searching for "CAD copilot" returns Adam's product first.
+| File | Size | For |
+|---|---|---|
+| `docs/demo/openfillet-linkedin.mp4` | 1080 × 1350 (4:5), H.264, silent AAC track | LinkedIn and other feeds: 4:5 is the tallest a feed shows |
+| `docs/demo/openfillet-square.mp4` | 1080 × 1080, H.264, silent AAC track | places that crop to a square |
+| `docs/demo/openfillet-web.mp4`, `.webm` | 1600 × 900, no sound track | a muted, looping video on a website |
+| `docs/demo/openfillet-web-poster.jpg` | 1600 × 900 | the website video's first frame |
 
-It is the same category as this project (an AI copilot that drives a parametric CAD program with selection
-as context), so the names are not just similar, they describe overlapping products. Search results, app
-store listings and word of mouth would mix them up, and Adam has the head start in search and press.
+```bash
+python3 tools/demo/make_social.py                         # every version (about 3 minutes)
+python3 tools/demo/make_social.py --only linkedin         # one of: linkedin, square, web
+python3 tools/demo/make_social.py --stills /tmp/stills    # a frame from every scene, to check the crops
+```
 
-"Copilot" is also crowded in CAD and outside it:
+It reads `docs/demo/openfillet-demo.mp4`, so record that again first when the UI changed. The crops are
+in the source film's pixels: if `make_demo.py`'s window size or position changes, check them with
+`--stills`.
 
-- Siemens markets an AI copilot in Designcenter / NX; IMSI ships "TurboCAD Copilot"; Backflip AI launched an
-  "AI copilot for CAD" (scan/mesh to parametric CAD, also as a Fusion add-in); Neural Concept announced an
-  "AI Design Copilot".
-- Microsoft uses "Copilot" as a product brand (Microsoft Copilot, GitHub Copilot). Whether that matters for
-  an open-source project's name is a trademark question for the owner, not something checked here.
+**On a website**, muted and looping, with the WebM first (smaller) and the MP4 for Safari:
 
-Among open-source FreeCAD AI projects the names are descriptive and close to each other: "FreeCAD AI"
-(ghbalf/freecad-ai, and a "FreeCAD AI" add-on from the mcp-freecad project), `cadpilot` on PyPI (a FreeCAD
-add-on), several "freecad-mcp" servers. "CAD Copilot" is a description rather than a name, which is why it
-collides.
+```html
+<video autoplay muted loop playsinline preload="metadata" width="1600" height="900"
+       poster="openfillet-web-poster.jpg" style="width: 100%; height: auto; border-radius: 12px"
+       aria-label="OpenFillet demo: one sentence becomes a pillow-block bearing housing, which is changed,
+       checked for CNC milling, filleted, drawn with a section and exported as STEP">
+  <source src="openfillet-web.webm" type="video/webm">
+  <source src="openfillet-web.mp4" type="video/mp4">
+</video>
+```
 
-### Candidates and what could be checked here
+Link the full film under it for people who want every step.
 
-Checked on 2026-12-11. PyPI: `https://pypi.org/pypi/<name>/json` (404 = no project of that name; PyPI may
-still refuse a name that is too close to an existing one). GitHub: the search API for accounts with exactly
-that login and repositories with the name in their name. Domains and trademarks could not be checked from
-here.
+**On LinkedIn**, upload `openfillet-linkedin.mp4` as a native video (not a link: native video plays in
+the feed) and pick a thumbnail from the part cut open or the drawing. A draft post, to adjust to your own
+voice:
 
-| Name | PyPI | GitHub account | GitHub repositories with the name | Notes |
-|---|---|---|---|---|
-| **OpenFillet** | free | none found | none | A CAD operation everyone in the field knows, plus "open". Short, searchable, no AI-CAD clash found. Narrow literal meaning (one feature; also a fish fillet). |
-| **Shapewright** | free | none found | 4, all small (largest 8 stars, no description) | "-wright" = maker (shipwright). Reads as a product name; says "makes shapes" without "AI" or "CAD". |
-| **FettleCAD** | free | none found | none | Fettling is finishing cast and machined parts. Distinctive, but the word is unknown to many, especially outside the UK. |
-| **GussetCAD** | free (`gusset` alone is taken) | none found | none | A gusset is a reinforcing plate: concrete and mechanical. Two-word feel, and "-CAD" names are common in this space. |
-| **Cadwright** | free | an account named `cadwright` exists | 1 (no description) | Clear meaning; the taken account means a different org name on GitHub. |
+> I've been building OpenFillet: describe a mechanical part in plain language, and it builds real,
+> editable CAD in FreeCAD (sketches, pads, pockets, fillets, holes from ISO tables), one undo step at a
+> time.
+>
+> In the one-minute demo:
+> 1. One sentence becomes a pillow block for a 6204 bearing, in grey cast iron.
+> 2. "The shaft is 30 mm now": it is changed in place, because the model is parametric.
+> 3. A CNC-milling check finds two inside corners an end mill can't cut.
+> 4. I fillet them by hand in the 3D view, and the check passes.
+> 5. An A3 drawing with a section, dimensions and hole callouts.
+> 6. Cut it open and download STEP.
+>
+> It's open source, and you bring your own model: Claude, GPT, Gemini or a local one.
+>
+> The demo is the real app with a real FreeCAD; the model's replies are a scripted replay, so the film
+> can be made again after every change.
+>
+> github.com/Amir-Parsian/openfillet
+>
+> #CAD #MechanicalEngineering #FreeCAD #AI #OpenSource
 
-Rejected after checking: **Partwright** (an active repository `kemper/partwright`, "AI Powered modeling in
-your browser"), **TalkCAD** (`outerreaches/talkcad`, "Conversational CAD: an LLM agent writes parametric
-OpenSCAD"), **CADPilot** (taken on PyPI by a FreeCAD AI add-on), **SayCAD** (a conversational CAD repo),
-**CADMate** (a 2026 research system for CAD assemblies), **FreeCAD Copilot** (suggests an official FreeCAD
-project; FreeCAD's name is the FreeCAD project's).
+## The narrated tour
 
-### Recommendation
+`docs/demo/openfillet-tour.mp4` (1920 × 1080, with a voice) is the long version, for a website's demo
+page, YouTube or a talk. It has seven chapters:
 
-Rename before the first public release, because now it costs least: nothing is on PyPI, the add-on is not
-in the Addon Manager index, and there are no users' settings folders to migrate. After 0.1.0 a rename means
-a new PyPI project, a moved settings folder (`<FreeCAD user data>/cad_copilot/`) and a renamed add-on.
+1. **From one sentence to a part**: the pillow block from the showcase, built and changed in place;
+2. **Check it, fix it by hand**: the Machinability check and the fillet from the ribbon;
+3. **Drawings and STEP**: the A3 drawing, the section plane and the STEP download;
+4. **From a sketch**: a hand sketch attached to a message becomes an aluminium bracket;
+5. **Edit anything**: the bracket's upright made taller from the Properties panel;
+6. **Your own files**: a STEP file uploaded, a feature found with search (Ctrl+K), the top face picked and
+   countersunk holes added for a NEMA 17 motor;
+7. **Undo, redo, history**, then **Your model**: the providers in Settings.
 
-First choice: **OpenFillet**: free on PyPI and GitHub as far as could be checked, no AI-CAD product of that
-name found, and it is recognisably CAD. Second: **Shapewright**, if a broader, less literal name is
-preferred. Either can keep the current phrase as a tagline ("OpenFillet, an AI CAD copilot for FreeCAD"),
-which keeps the search value of the words without claiming them as a name.
+Next to it: `openfillet-tour.vtt` and `.srt` (subtitles, which are also burned in),
+`openfillet-tour-chapters.txt` (timestamps for a YouTube description) and `openfillet-tour-poster.png`.
 
-Before deciding, the owner should check (not possible from here):
+How it is made: [`tools/demo/make_tour.py`](../tools/demo/make_tour.py) records the showcase with
+`record.js` (as `make_demo.py` does) and a second half with [`tour.js`](../tools/demo/tour.js), whose
+scripted conversations and files (the sketch, drawn by Pillow, and the STEP file, made by FreeCAD) are in
+[`tour_model.py`](../tools/demo/tour_model.py). [`tour_compose.py`](../tools/demo/tour_compose.py) holds the
+narration and times the film to it: every line is tied to a moment of a recording, and its stretch of film
+slows, holds or plays faster so the picture matches the voice. The voice is macOS's `say`: install a
+Premium voice first (System Settings → Accessibility → Spoken Content → System voice → Manage Voices, for
+example Ava or Zoe), or the script falls back to Samantha for a draft.
 
-- trademark registers for the chosen name in software and CAD (USPTO, EUIPO, WIPO Global Brand Database),
-  and get advice if the project may become commercial;
-- the domains (`openfillet.com`/`.dev`/`.org` or the equivalent) and social handles;
-- PyPI once more on the day, and reserve the name by publishing the release (or a placeholder through the
-  release workflow) promptly.
+```bash
+python3 tools/demo/make_tour.py --rehearse                       # the second half once, fast (1 min)
+python3 tools/demo/make_tour.py --keep /tmp/tour-take             # record, voice and compose (about 12 min)
+python3 tools/demo/make_tour.py --compose /tmp/tour-take          # voice and compose again (new voice, new words)
+python3 tools/demo/make_tour.py --compose /tmp/tour-take --voice "Zoe (Premium)"
+```
 
-What a rename touches, for whoever does it: the distribution name in `pyproject.toml`, the import package
-`cad_copilot` (or keep it and change only the distribution and display names), the `cad-copilot` and
-`cad-copilot-app` commands, `package.xml` and `InitGui.py` (the add-on and workbench names), the settings
-and data folder names in `cad_copilot/config.py` (with a fallback that reads the old folder), the app's
-title in `cad_copilot/web/static/index.html`, the MCP server name, the README, the docs and these launch
-assets (regenerate the screenshots), and the GitHub repository (GitHub redirects the old URL). This
-document does not rename anything; all other work assumes the package stays `cad-copilot`.
+To change what is said, edit the lines in `tour_compose.py` and compose again; no new recording is needed.
+The subtitle and the spoken text of a line can differ (numbers and names are spelled out for the voice).
 
-### Sources
+**On a website**, with the subtitles as a track for people who turn them off in the picture:
 
-Found by web search on 2026-12-11 (the pages themselves could not be opened from this environment, so the
-summaries above rely on the search results' descriptions):
+```html
+<video controls preload="metadata" poster="openfillet-tour-poster.png" width="1920" height="1080"
+       style="width: 100%; height: auto">
+  <source src="openfillet-tour.mp4" type="video/mp4">
+  <track kind="captions" src="openfillet-tour.vtt" srclang="en" label="English">
+</video>
+```
 
-- Adam CAD Copilot: [adam.new/copilot](https://adam.new/copilot),
-  [Product Hunt](https://www.producthunt.com/products/adam-cad-copilot),
-  [Onshape blog](https://www.onshape.com/en/blog/adam-ai-app-store-cad-co-pilot),
-  [Autodesk App Store](https://marketplace.autodesk.com/apps/ada81435-7335-4dcc-913f-30936f9ae0a1),
-  [Y Combinator](https://www.ycombinator.com/companies/adam),
-  [CADAM write-up](https://gipyeong-lee.github.io/2026/06/22/Launch-HN-Adam-YC-W25-Open-Source-AI-CAD.en/)
-- Other "copilot" CAD products: [Siemens Designcenter AI](https://www.siemens.com/en-us/products/designcenter/cad-software/ai/),
-  [TurboCAD Copilot](https://help.imsidesign.com/docs/turbocad-2026-user-guide/copilot/),
-  [Backflip AI](https://www.tctmagazine.com/backflip-ai-launches-ai-copilot-for-cad/),
-  [Neural Concept AI Design Copilot](https://www.designnews.com/artificial-intelligence/ai-tools-for-engineers-ai-design-copilot)
-- Open-source FreeCAD AI projects: [ghbalf/freecad-ai](https://github.com/ghbalf/freecad-ai),
-  [cadpilot on PyPI](https://pypi.org/project/cadpilot/), [neka-nat freecad-mcp](https://mcpservers.org/de/servers/github-com-neka-nat-freecad-mcp),
-  [Robust MCP Bridge](https://wiki.freecad.org/Robust_MCP_Bridge_Workbench)
+## The name: OpenFillet, formerly CAD Copilot
+
+The project was called CAD Copilot until December 2026, before its first release. It was renamed because
+"Adam CAD Copilot" is a commercial product in the same category: an AI copilot for mechanical engineers by
+Adam, a Y Combinator-backed startup, that runs inside Onshape and Autodesk Fusion. Adam also publishes an
+open-source AI CAD project (CADAM), and a search for "CAD copilot" finds Adam's product first. "Copilot" is
+crowded in CAD besides (Siemens, TurboCAD, Backflip AI, Neural Concept) and is a Microsoft product brand.
+
+**OpenFillet**: a CAD operation everyone in the field knows, plus "open". The word *copilot* stays in the
+text and the app as the ordinary word for the assistant, not as the name.
+
+Checked on 2026-12-16: no project `openfillet` on PyPI, no GitHub account or repository of that name, and no
+registration record found for `openfillet.com`, `.dev` and `.org`. Still for the owner to do:
+
+- check trademark registers for software and CAD (USPTO, EUIPO, WIPO Global Brand Database), and get advice
+  if the project may become commercial;
+- register a domain and the social handles, if wanted;
+- publish the first release soon: only that takes the name on PyPI.
+
+What the rename kept working, for anyone who used the project before it:
+
+- settings and projects in the old folders (`cad-copilot`, and `cad_copilot` in FreeCAD's user data folder)
+  stay in use where they are, until there are new ones (`_kept` in `openfillet/config.py`);
+- API keys saved in the system's secure storage as `cad-copilot` are still found (`openfillet/keystore.py`);
+- the `CAD_COPILOT_...` environment variables, the `cad-copilot` command and the `cad_copilot` package are
+  gone: they are `OPENFILLET_...`, `openfillet` and `openfillet`.
+
+Sources, found by web search on 2026-12-11: [Adam CAD Copilot](https://adam.new/copilot),
+[Product Hunt](https://www.producthunt.com/products/adam-cad-copilot),
+[Autodesk App Store](https://marketplace.autodesk.com/apps/ada81435-7335-4dcc-913f-30936f9ae0a1),
+[Siemens Designcenter AI](https://www.siemens.com/en-us/products/designcenter/cad-software/ai/),
+[TurboCAD Copilot](https://help.imsidesign.com/docs/turbocad-2026-user-guide/copilot/),
+[Backflip AI](https://www.tctmagazine.com/backflip-ai-launches-ai-copilot-for-cad/),
+[Neural Concept](https://www.designnews.com/artificial-intelligence/ai-tools-for-engineers-ai-design-copilot).

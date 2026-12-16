@@ -3,14 +3,14 @@ OpenAI-compatible adapter and HTTP client, with a small test registry in place o
 
 import pytest
 
-from cad_copilot.agent import Agent, AgentSettings
-from cad_copilot.agent.guard import NUDGE_PREFIX, GuardSettings, LoopGuard, call_signature, guard_from
-from cad_copilot.copilot import agent_settings
-from cad_copilot.config import Profile, Settings
-from cad_copilot.llm import ProviderConfig, create_provider
-from cad_copilot.llm.types import TextBlock, ToolCall, ToolResult
-from cad_copilot.tools import ToolContext, ToolRegistry
-from cad_copilot.tools.registry import ToolError, boolean, num, string
+from openfillet.agent import Agent, AgentSettings
+from openfillet.agent.guard import NUDGE_PREFIX, GuardSettings, LoopGuard, call_signature, guard_from
+from openfillet.copilot import agent_settings
+from openfillet.config import Profile, Settings
+from openfillet.llm import ProviderConfig, create_provider
+from openfillet.llm.types import TextBlock, ToolCall, ToolResult
+from openfillet.tools import ToolContext, ToolRegistry
+from openfillet.tools.registry import ToolError, boolean, num, string
 from scripted_model import MODEL, ScriptedModelServer
 
 

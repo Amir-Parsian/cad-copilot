@@ -14,7 +14,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from cad_copilot.gui.qt import QtWidgets
+    from openfillet.gui.qt import QtWidgets
 except ImportError:  # pragma: no cover - a FreeCAD without PySide
     pytest.skip("needs PySide", allow_module_level=True)
 
@@ -43,7 +43,7 @@ class FakeAgent:
     """What ProjectSession uses of an Agent: messages, reset/restore, the context builder."""
 
     def __init__(self, ctx):
-        from cad_copilot.agent.compaction import Checkpoint
+        from openfillet.agent.compaction import Checkpoint
 
         self.ctx = ctx
         self.messages = []
@@ -51,7 +51,7 @@ class FakeAgent:
         self.context_builder = lambda: "<freecad_context>\nDocument: x\n</freecad_context>"
 
     def reset(self):
-        from cad_copilot.agent.compaction import Checkpoint
+        from openfillet.agent.compaction import Checkpoint
 
         self.messages, self.checkpoint = [], Checkpoint()
 
@@ -61,15 +61,15 @@ class FakeAgent:
 
 @pytest.fixture
 def panel(qapp, App, tmp_path, monkeypatch):
-    from cad_copilot.gui import properties_view, ribbon
+    from openfillet.gui import properties_view, ribbon
 
-    monkeypatch.setenv("CAD_COPILOT_CONFIG", str(tmp_path / "config.json"))
-    monkeypatch.setenv("CAD_COPILOT_DATA", str(tmp_path / "projects"))
+    monkeypatch.setenv("OPENFILLET_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.setenv("OPENFILLET_DATA", str(tmp_path / "projects"))
     sel = Selection(App)
     for module in (ribbon, properties_view):
         monkeypatch.setattr(module, "freecad_selection", sel)
         monkeypatch.setattr(module, "_active_object", sel.lookup)
-    from cad_copilot.gui.panel import CopilotPanel
+    from openfillet.gui.panel import CopilotPanel
 
     p = CopilotPanel()
     p.resize(460, 900)
@@ -102,7 +102,7 @@ def test_panel_has_the_workspace(panel):
 
 
 def test_ribbon_runs_commands_in_one_undo_step(panel, App):
-    from cad_copilot.tools.registry import ToolError
+    from openfillet.tools.registry import ToolError
 
     doc = make_box(App)
     ws = panel.workspace
@@ -167,7 +167,7 @@ def test_properties_follow_the_selection(panel, App):
 
 
 def test_search(panel, App):
-    from cad_copilot.gui.search import SearchDialog, search_items
+    from openfillet.gui.search import SearchDialog, search_items
 
     make_box(App)
     ws = panel.workspace
@@ -187,9 +187,9 @@ def test_search(panel, App):
 
 
 def test_projects(panel, App, tmp_path):
-    from cad_copilot.agent.session import messages_from_json
-    from cad_copilot.llm.types import Message
-    from cad_copilot.web import project_lock
+    from openfillet.agent.session import messages_from_json
+    from openfillet.llm.types import Message
+    from openfillet.web import project_lock
 
     ws = panel.workspace
     session = ws.projects
@@ -206,7 +206,7 @@ def test_projects(panel, App, tmp_path):
     assert doc.FileName == model and doc.Label == "Bracket" and session.key == project.id
     assert project_lock.read(session.project_dir(project.id))["app"] == "freecad"
     assert len(messages_from_json(session.store.load_conversation(project.id))) == 2
-    assert "CAD Copilot project: Bracket." in agent.context_builder()
+    assert "OpenFillet project: Bracket." in agent.context_builder()
     # another document: the other conversation (empty: the chat went with the project)
     App.setActiveDocument(other.Name)
     session.poll()
@@ -242,7 +242,7 @@ def test_projects(panel, App, tmp_path):
 
 
 def test_project_open_in_the_desktop_app(panel, App):
-    from cad_copilot.web import project_lock
+    from openfillet.web import project_lock
 
     session = panel.workspace.projects
     p = session.store.create("Shared")
@@ -251,13 +251,13 @@ def test_project_open_in_the_desktop_app(panel, App):
         json.dump({"pid": os.getppid(), "host": socket.gethostname(), "app": "desktop", "since": time.time()}, fh)
     asked = []
     assert session.open_project(p.id, confirm=lambda m: asked.append(m) or False) is None
-    assert "the CAD Copilot desktop app" in asked[0] and not session.bound
+    assert "the OpenFillet desktop app" in asked[0] and not session.bound
     assert project_lock.read(folder)["app"] == "desktop"
     # File > Open of its model: warned in the chat, not bound (nothing is saved into it)
     doc = App.newDocument("Shared")
     doc.saveAs(session.store.model_path(p.id))
     session.poll()
-    assert not session.bound and "also open in the CAD Copilot desktop app" in panel.entries[-1]["text"]
+    assert not session.bound and "also open in the OpenFillet desktop app" in panel.entries[-1]["text"]
     App.closeDocument(doc.Name)
     # the user insists
     doc = session.open_project(p.id, confirm=lambda m: True)

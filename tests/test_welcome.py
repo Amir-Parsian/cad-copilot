@@ -11,10 +11,10 @@ import time
 
 import pytest
 
-from cad_copilot.bench.cassette import Cassette, CassetteError
-from cad_copilot.tools import build_registry
-from cad_copilot.web import demos
-from cad_copilot.web.templates import TEMPLATES, templates_public
+from openfillet.bench.cassette import Cassette, CassetteError
+from openfillet.tools import build_registry
+from openfillet.web import demos
+from openfillet.web.templates import TEMPLATES, templates_public
 from scripted_model import sse_chunks
 from test_web import web  # noqa: F401  (the fixture)
 
@@ -136,7 +136,7 @@ def test_demo_files_are_checked(tmp_path):
 def test_paced_replay_can_be_stopped(tmp_path):
     import threading
 
-    from cad_copilot.llm.http import CancelledError, CancelToken
+    from openfillet.llm.http import CancelledError, CancelToken
 
     replay = demos.PacedReplay(Cassette.load(write_demo(tmp_path)), pace=100)  # a 60 s pause before each reply
     cancel = CancelToken()

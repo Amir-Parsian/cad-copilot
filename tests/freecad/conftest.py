@@ -29,7 +29,7 @@ def _import_freecad():
     prefix = os.environ.get("CONDA_PREFIX")
     if prefix:
         candidates += [os.path.join(prefix, "lib"), os.path.join(prefix, "Library", "bin")]
-    from cad_copilot.cli import find_freecad
+    from openfillet.cli import find_freecad
 
     for c in candidates:
         if c and os.path.isdir(c) and c not in sys.path:
@@ -49,7 +49,7 @@ def _qt_application():
     that has one, so the drawing tests would otherwise break the panel tests that run after them."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
-        from cad_copilot.gui.qt import QtWidgets
+        from openfillet.gui.qt import QtWidgets
     except ImportError:  # a FreeCAD without PySide: the panel tests skip themselves
         yield None
         return
@@ -74,14 +74,14 @@ def doc(App):
 
 @pytest.fixture
 def ctx(doc):
-    from cad_copilot.tools.fc import FreeCADContext
+    from openfillet.tools.fc import FreeCADContext
 
     return FreeCADContext(gui=False)
 
 
 @pytest.fixture
 def reg():
-    from cad_copilot.tools import build_registry
+    from openfillet.tools import build_registry
 
     return build_registry()
 
@@ -100,7 +100,7 @@ class Runner:
             return res.text
 
     def raw(self, name, **args):
-        from cad_copilot.llm.types import ToolCall
+        from openfillet.llm.types import ToolCall
 
         self.n += 1
         return self.reg.execute(ToolCall("t%d" % self.n, name, args), self.ctx)

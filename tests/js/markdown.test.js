@@ -1,11 +1,11 @@
-// Unit tests of the chat's Markdown renderer (cad_copilot/web/static/markdown.js).
+// Unit tests of the chat's Markdown renderer (openfillet/web/static/markdown.js).
 // Run: node --test tests/js/markdown.test.js   (tests/test_markdown.py runs it too when Node is installed)
 "use strict";
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const md = require(path.join(__dirname, "..", "..", "cad_copilot", "web", "static", "markdown.js"));
+const md = require(path.join(__dirname, "..", "..", "openfillet", "web", "static", "markdown.js"));
 
 // blocks are separated by newlines; drop those (not the ones inside code blocks)
 const render = (s) => md.render(s).replace(/>\n</g, "><");

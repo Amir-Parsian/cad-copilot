@@ -10,17 +10,17 @@ import json
 
 import pytest
 
-from cad_copilot.agent import Agent, AgentSettings
-from cad_copilot.agent.compaction import estimate_text, estimate_tools
-from cad_copilot.agent.prompts import build_system_prompt
-from cad_copilot.bench.cassette import Cassette, RecordingHttp, ReplayHttp
-from cad_copilot.config import Profile
-from cad_copilot.llm import ChatRequest, ContextLengthError, Message, ProviderConfig, ToolSpec, create_provider
-from cad_copilot.llm.http import HTTPStatusError
-from cad_copilot.llm.ollama import OllamaProvider, native_base
-from cad_copilot.llm.openai_compat import OpenAICompatProvider
-from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, ImageBlock, TextBlock, ToolCall, ToolResult
-from cad_copilot.tools import ToolContext, build_registry
+from openfillet.agent import Agent, AgentSettings
+from openfillet.agent.compaction import estimate_text, estimate_tools
+from openfillet.agent.prompts import build_system_prompt
+from openfillet.bench.cassette import Cassette, RecordingHttp, ReplayHttp
+from openfillet.config import Profile
+from openfillet.llm import ChatRequest, ContextLengthError, Message, ProviderConfig, ToolSpec, create_provider
+from openfillet.llm.http import HTTPStatusError
+from openfillet.llm.ollama import OllamaProvider, native_base
+from openfillet.llm.openai_compat import OpenAICompatProvider
+from openfillet.llm.types import STOP_END, STOP_TOOL_USE, ImageBlock, TextBlock, ToolCall, ToolResult
+from openfillet.tools import ToolContext, build_registry
 
 from conftest import FakeHttp
 from test_agent import ScriptedProvider

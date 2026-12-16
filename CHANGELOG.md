@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to CAD Copilot are documented in this file.
+All notable changes to OpenFillet are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0, minor versions may change settings,
@@ -12,16 +12,16 @@ Launch-readiness work: fixes for the 15 gaps found in a review of the product.
 
 ### Added
 
-- **One-line install**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) install CAD Copilot
+- **One-line install**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) install OpenFillet
   without root through pipx, uv or a private venv, and offer to download FreeCAD;
-  `cad-copilot install-freecad` downloads FreeCAD's latest release for this computer and checks its
-  SHA-256. Packaged for PyPI as `cad-copilot`, with a release workflow that publishes through Trusted
+  `openfillet install-freecad` downloads FreeCAD's latest release for this computer and checks its
+  SHA-256. Packaged for PyPI as `openfillet`, with a release workflow that publishes through Trusted
   Publishing ([docs/install.md](docs/install.md), [docs/releasing.md](docs/releasing.md)).
 - **Benchmark results you can publish**: an advanced tier of tasks next to the 33 basic ones,
-  `cad-copilot bench --table` for a Markdown pass-rate table by model ([docs/results.md](docs/results.md)),
+  `openfillet bench --table` for a Markdown pass-rate table by model ([docs/results.md](docs/results.md)),
   and a CADGenBench adapter that packages a submission without uploading it
   ([docs/cadgenbench.md](docs/cadgenbench.md)).
-- **Demo film**: [`docs/demo/cad-copilot-demo.mp4`](docs/demo/cad-copilot-demo.mp4), 1 min 48 s of the
+- **Demo film**: [`docs/demo/openfillet-demo.mp4`](docs/demo/openfillet-demo.mp4), 1 min 48 s of the
   real app: a pillow block from one sentence, changed in place, checked for milling and fixed by hand,
   drawn with a section and downloaded as STEP. `tools/demo/make_demo.py` records it again
   ([docs/launch.md](docs/launch.md#the-demo-film)).
@@ -58,6 +58,10 @@ Launch-readiness work: fixes for the 15 gaps found in a review of the product.
 
 ### Changed
 
+- **The project is now called OpenFillet** (it was CAD Copilot): the command is `openfillet`, the Python
+  package `openfillet` and the environment variables `OPENFILLET_...`. Settings, projects and saved API keys
+  from before the rename stay in use. Uninstall the old `cad-copilot` package or add-on folder yourself, and
+  point MCP clients at `openfillet mcp`.
 - **Consent before remote requests**: nothing is sent to a remote model service until the user allows it
   in the app; environment API keys are read only after consent, and keys are kept in the OS's secure
   storage. The default profile is a local Ollama model ([docs/addon-index.md](docs/addon-index.md)).
@@ -105,9 +109,9 @@ The first public release. Everything merged up to now (pull requests #1 to #18).
 - **Engineering drawings** ([#10]): TechDraw pages on ISO sheets with a filled-in title block, first- or
   third-angle views, overall dimensions, hole callouts and positions, section views; PDF, SVG and DXF
   export, also without the GUI ([docs/drawings.md](docs/drawings.md)).
-- **MCP server** ([#8]): `cad-copilot mcp` for Claude Desktop, Claude Code, Cursor and other MCP clients,
+- **MCP server** ([#8]): `openfillet mcp` for Claude Desktop, Claude Code, Cursor and other MCP clients,
   headless, or in an open FreeCAD window through the add-on's MCP listener and a relay.
-- **The desktop app** ([#13]): `cad-copilot` opens CAD Copilot's own window and runs FreeCAD in the
+- **The desktop app** ([#13]): `openfillet` opens OpenFillet's own window and runs FreeCAD in the
   background as its engine; it finds FreeCAD, restarts it after a crash, and keeps the engine private to
   the session with a token.
 - **Design tree** ([#15]): the model's features in the sidebar, as in FreeCAD's tree; select, highlight
@@ -134,27 +138,27 @@ The first public release. Everything merged up to now (pull requests #1 to #18).
 ## [0.1.0a1] - 2026-12-15
 
 A pre-release of 0.1.0 on PyPI: `main` as it is on this date, with everything listed above. It makes
-`cad-copilot` installable with `pipx` and `uv` before the 0.1.0 release. The add-on's `package.xml` stays
+`openfillet` installable with `pipx` and `uv` before the 0.1.0 release. The add-on's `package.xml` stays
 at 0.1.0 ([docs/releasing.md](docs/releasing.md#each-release)).
 
-[Unreleased]: https://github.com/Amir-Parsian/cad-copilot/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Amir-Parsian/cad-copilot/releases/tag/v0.1.0
-[0.1.0a1]: https://github.com/Amir-Parsian/cad-copilot/releases/tag/v0.1.0a1
-[#1]: https://github.com/Amir-Parsian/cad-copilot/pull/1
-[#2]: https://github.com/Amir-Parsian/cad-copilot/pull/2
-[#3]: https://github.com/Amir-Parsian/cad-copilot/pull/3
-[#4]: https://github.com/Amir-Parsian/cad-copilot/pull/4
-[#5]: https://github.com/Amir-Parsian/cad-copilot/pull/5
-[#6]: https://github.com/Amir-Parsian/cad-copilot/pull/6
-[#7]: https://github.com/Amir-Parsian/cad-copilot/pull/7
-[#8]: https://github.com/Amir-Parsian/cad-copilot/pull/8
-[#9]: https://github.com/Amir-Parsian/cad-copilot/pull/9
-[#10]: https://github.com/Amir-Parsian/cad-copilot/pull/10
-[#11]: https://github.com/Amir-Parsian/cad-copilot/pull/11
-[#12]: https://github.com/Amir-Parsian/cad-copilot/pull/12
-[#13]: https://github.com/Amir-Parsian/cad-copilot/pull/13
-[#14]: https://github.com/Amir-Parsian/cad-copilot/pull/14
-[#15]: https://github.com/Amir-Parsian/cad-copilot/pull/15
-[#16]: https://github.com/Amir-Parsian/cad-copilot/pull/16
-[#17]: https://github.com/Amir-Parsian/cad-copilot/pull/17
-[#18]: https://github.com/Amir-Parsian/cad-copilot/pull/18
+[Unreleased]: https://github.com/Amir-Parsian/openfillet/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Amir-Parsian/openfillet/releases/tag/v0.1.0
+[0.1.0a1]: https://github.com/Amir-Parsian/openfillet/releases/tag/v0.1.0a1
+[#1]: https://github.com/Amir-Parsian/openfillet/pull/1
+[#2]: https://github.com/Amir-Parsian/openfillet/pull/2
+[#3]: https://github.com/Amir-Parsian/openfillet/pull/3
+[#4]: https://github.com/Amir-Parsian/openfillet/pull/4
+[#5]: https://github.com/Amir-Parsian/openfillet/pull/5
+[#6]: https://github.com/Amir-Parsian/openfillet/pull/6
+[#7]: https://github.com/Amir-Parsian/openfillet/pull/7
+[#8]: https://github.com/Amir-Parsian/openfillet/pull/8
+[#9]: https://github.com/Amir-Parsian/openfillet/pull/9
+[#10]: https://github.com/Amir-Parsian/openfillet/pull/10
+[#11]: https://github.com/Amir-Parsian/openfillet/pull/11
+[#12]: https://github.com/Amir-Parsian/openfillet/pull/12
+[#13]: https://github.com/Amir-Parsian/openfillet/pull/13
+[#14]: https://github.com/Amir-Parsian/openfillet/pull/14
+[#15]: https://github.com/Amir-Parsian/openfillet/pull/15
+[#16]: https://github.com/Amir-Parsian/openfillet/pull/16
+[#17]: https://github.com/Amir-Parsian/openfillet/pull/17
+[#18]: https://github.com/Amir-Parsian/openfillet/pull/18

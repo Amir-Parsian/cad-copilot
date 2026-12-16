@@ -418,9 +418,9 @@ def test_web_edits_are_commands(tmp_path, App):
 
     from test_web_freecad import Scripted, chat  # noqa: F401 (the web fixture's helpers)
 
-    from cad_copilot.config import Profile, Settings
-    from cad_copilot.web.service import FreeCADBackend, FreeCADWorker, ProjectService
-    from cad_copilot.web.store import ProjectStore, StoreError
+    from openfillet.config import Profile, Settings
+    from openfillet.web.service import FreeCADBackend, FreeCADWorker, ProjectService
+    from openfillet.web.store import ProjectStore, StoreError
 
     # a plate with a hole, saved to upload
     doc = App.newDocument("Upload")

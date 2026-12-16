@@ -1,33 +1,33 @@
 # Benchmark: which models can actually do CAD
 
-`cad-copilot bench` runs a set of CAD tasks against one or more model profiles, headless, and checks the
+`openfillet bench` runs a set of CAD tasks against one or more model profiles, headless, and checks the
 resulting geometry: number of solids, validity, bounding box, volume, holes, PartDesign use, spreadsheet
 parameters that really drive the model, exported files and numeric answers. It writes a comparison report
 (pass rate, steps, tool calls and errors, `run_python` use, tokens, time and, if you give prices, cost).
 
 Use it to compare models before you pick one, and to catch regressions after changing the system prompt
-(`cad_copilot/agent/prompts.py`) or a tool's description.
+(`openfillet/agent/prompts.py`) or a tool's description.
 
 ## Run it
 
 Run it from a clone of this repository, which has the task files in `bench/`:
 
 ```bash
-cad-copilot bench --profile anthropic --profile openai --repeat 3 --out bench-results
+openfillet bench --profile anthropic --profile openai --repeat 3 --out bench-results
 ```
 
-`python -m cad_copilot bench ...` from the clone does the same. The benchmark needs FreeCAD, like `chat`:
+`python -m openfillet bench ...` from the clone does the same. The benchmark needs FreeCAD, like `chat`:
 when the Python it starts in cannot import FreeCAD, it runs itself again inside the FreeCAD the desktop
-app uses (`--freecad PATH` or `$CAD_COPILOT_FREECAD` pick another), with the app's settings file, so the
+app uses (`--freecad PATH` or `$OPENFILLET_FREECAD` pick another), with the app's settings file, so the
 model profiles and keys you set up in the app are the ones benchmarked (`--config FILE` names another).
 
-Profiles come from the settings file (see `cad-copilot profiles`); preset ids such as `anthropic`, `openai`
+Profiles come from the settings file (see `openfillet profiles`); preset ids such as `anthropic`, `openai`
 and `gemini` work as names. `NAME=MODEL` benchmarks a profile with another model, for example
 `--profile anthropic=claude-haiku-5-5`. Without `--profile` the active profile is used.
 
 | Option | |
 |---|---|
-| `--tasks DIR` | tasks folder or one task file (default `cad_copilot/bench/suite/tasks`) |
+| `--tasks DIR` | tasks folder or one task file (default `openfillet/bench/suite/tasks`) |
 | `--task ID`, `--category C` | only these tasks; wildcards like `--task 'param-*'` work (repeatable) |
 | `--tier T` | only this tier: `basic` or `advanced` (repeatable) |
 | `--repeat N` | runs per task and profile; models are not deterministic, so use 3 or more for comparisons |
@@ -84,7 +84,7 @@ Cache prices fall back to the input price. Nothing is hard-coded: prices change,
 
 ## Tasks
 
-A task is one JSON file in `cad_copilot/bench/suite/tasks/`, named after its id:
+A task is one JSON file in `openfillet/bench/suite/tasks/`, named after its id:
 
 ```json
 {
@@ -109,11 +109,11 @@ A task is one JSON file in `cad_copilot/bench/suite/tasks/`, named after its id:
 | `id` | lowercase letters, digits, `-` and `_`; the file name without `.json` |
 | `category` | groups tasks in the report |
 | `turns` | the user's messages, sent one after the other (a second turn is a scripted follow-up) |
-| `start` | `null`, or a file in `cad_copilot/bench/suite/fixtures/` (STEP, IGES, BREP, STL, FCStd) imported before the first turn |
+| `start` | `null`, or a file in `openfillet/bench/suite/fixtures/` (STEP, IGES, BREP, STL, FCStd) imported before the first turn |
 | `checks` | what must hold at the end |
 | `description`, `timeout`, `max_steps` | optional: a note for people, seconds per run, model calls per turn |
 | `tier`, `difficulty` | optional: `basic` (the default) or `advanced`; 1 (easy), 2 (medium) or 3 (hard). Reports split pass rates by tier |
-| `images` | optional: image files in `cad_copilot/bench/suite/fixtures/` sent with the first turn (a drawing, a sketch photo) |
+| `images` | optional: image files in `openfillet/bench/suite/fixtures/` sent with the first turn (a drawing, a sketch photo) |
 | `export` | optional: a file name such as `output.step`; after the run the harness writes the result there (in the run's `files/`), as a user's download would be |
 
 The **basic** tier (33 tasks) covers primitives and booleans, sketch and pad, holes, patterns, fillets and
@@ -126,7 +126,7 @@ raised face, a stepped shaft with keyway and retaining-ring groove, a V-belt pul
 with counterbored holes, an involute spur gear, a bent sheet-metal bracket, a finned heatsink, a pin
 assembly with a clearance check and a reported clearance, a block toleranced with ISO fits (modelled at
 mid-tolerance, checked to ±0.001 mm), a fully parametric flange whose hole count follows a parameter, two
-multi-change edits of imported STEP parts and a three-turn design change. `cad-copilot bench --list` shows
+multi-change edits of imported STEP parts and a three-turn design change. `openfillet bench --list` shows
 the tasks with their tiers.
 
 ### What is measured
@@ -149,7 +149,7 @@ therefore two solids. The bounding box is the exact one (not FreeCAD's padded `B
 | `expression_drives` | after setting the alias to `value` and recomputing, the nested `checks` pass (the value is restored afterwards) | `parameter`, `value`, `checks` |
 | `file_exported` | a file at `path` (relative to the run's folder) and/or of `format` was written and can be read; nested `checks` run on its content | `path`, `format`, `checks` |
 | `answer_number` | the final answer contains the number (or one of a list) within `rel` (default 0.01) or `tol` | `value`, `rel`, `tol` |
-| `python` | a function in `cad_copilot/bench/suite/checks.py` returns true | `function`, `args` |
+| `python` | a function in `openfillet/bench/suite/checks.py` returns true | `function`, `args` |
 
 Every check also takes an optional `label` for the report. Nested `checks` may use `solids`, `valid`,
 `bbox`, `volume`, `area` and `cyl_faces`.
@@ -161,7 +161,7 @@ have `hole: false`.
 
 ### Custom checks
 
-`cad_copilot/bench/suite/checks.py` holds functions for anything else. Each is called inside FreeCAD as
+`openfillet/bench/suite/checks.py` holds functions for anything else. Each is called inside FreeCAD as
 `function(env, **args)`, where `env` has `App`, `doc`, `objects` (the result objects), `shape` (their
 combined shape), `text` (the final answer), `workdir` (the run's folder) and `description` (what the
 other checks see). Return `True`/`False` or `(ok, "detail")`. The file is parsed (not imported) when tasks
@@ -173,21 +173,21 @@ spokes), `section_faces` (separate regions and their area in a horizontal cut: f
 
 ### Reference solutions
 
-Every task has a reference solution, `cad_copilot/bench/suite/solutions/<id>.py`: plain FreeCAD Python run in the same fresh
+Every task has a reference solution, `openfillet/bench/suite/solutions/<id>.py`: plain FreeCAD Python run in the same fresh
 document (with the fixture already imported). It can use `App`/`FreeCAD`, `Part`, `Sketcher`, `math`, `doc`
 (the document), `workdir` (where exports go) and `fixture`; for questions it sets `answer` to the final text.
-The suite ships inside the package, where `pyflakes cad_copilot` lints it, so the solutions import what
+The suite ships inside the package, where `pyflakes openfillet` lints it, so the solutions import what
 they use (`import FreeCAD as App`, `doc = App.ActiveDocument`, `workdir = globals()["workdir"]`).
-`cad-copilot bench --solutions` runs them, and a test runs all of them on every CI build, so a model is never
+`openfillet bench --solutions` runs them, and a test runs all of them on every CI build, so a model is never
 failed by a broken check.
 
 ### Adding a task
 
-1. Write `cad_copilot/bench/suite/tasks/<id>.json`. Make the request unambiguous where the checks are strict (state axes
+1. Write `openfillet/bench/suite/tasks/<id>.json`. Make the request unambiguous where the checks are strict (state axes
    and positions), or loosen the check (`any_orientation`, wider `tol`).
-2. If it edits or measures an existing part, add the fixture to `cad_copilot/bench/suite/fixtures/` (the STEP fixtures are
-   made by `cad_copilot/bench/suite/fixtures/make_fixtures.py`).
-3. Write `cad_copilot/bench/suite/solutions/<id>.py` and check it: `cad-copilot bench --solutions --task <id>`.
+2. If it edits or measures an existing part, add the fixture to `openfillet/bench/suite/fixtures/` (the STEP fixtures are
+   made by `openfillet/bench/suite/fixtures/make_fixtures.py`).
+3. Write `openfillet/bench/suite/solutions/<id>.py` and check it: `openfillet bench --solutions --task <id>`.
 4. Run it against a model or two and read the transcripts of the failures: is the model wrong, or the
    task?
 5. `python -m pytest tests` checks the task file; `python -m pytest tests/freecad` runs every solution.
@@ -200,9 +200,9 @@ Runs of the same profile are pooled across folders; replayed cassettes and refer
 marked, since they are not model results.
 
 ```bash
-python -m cad_copilot bench --table bench-results                       # print it
-python -m cad_copilot bench --table run1 run2 --by category             # pool two runs, rows by category
-python -m cad_copilot bench --table bench-results --update docs/results.md   # replace the published table
+python -m openfillet bench --table bench-results                       # print it
+python -m openfillet bench --table run1 run2 --by category             # pool two runs, rows by category
+python -m openfillet bench --table bench-results --update docs/results.md   # replace the published table
 ```
 
 `--update` replaces the text between `<!-- bench-results:start -->` and `<!-- bench-results:end -->`.
@@ -227,13 +227,13 @@ come from `tests/scripted_model.py`, a scripted stand-in model, so the replay ne
 with real recordings:
 
 ```bash
-python -m cad_copilot bench --profile anthropic --task box-basic --task plate-4-holes --task param-plate \
+python -m openfillet bench --profile anthropic --task box-basic --task plate-4-holes --task param-plate \
   --record bench/cassettes --out /tmp/bench-record --allow-remote
 ```
 
-Live and recording runs send the tasks to the profiles' model services, so CAD Copilot needs your
+Live and recording runs send the tasks to the profiles' model services, so OpenFillet needs your
 permission for each service that is not on this computer: add `--allow-remote` (this run only) or allow
-it once with `cad-copilot consent --grant PROFILE` (see [Addon Index](addon-index.md#headless-use)).
+it once with `openfillet consent --grant PROFILE` (see [Addon Index](addon-index.md#headless-use)).
 
 ## CI
 
@@ -245,5 +245,5 @@ it once with `cad-copilot consent --grant PROFILE` (see [Addon Index](addon-inde
   the results folder. Inputs: profiles, tier, tasks, repeats, whether to record cassettes and the FreeCAD
   version. It also writes the pass-rate table (`table.md`, and by category and difficulty) to the artifact
   and the job summary.
-  An optional secret `CAD_COPILOT_BENCH_CONFIG` holds a complete settings file, for your own profiles and
+  An optional secret `OPENFILLET_BENCH_CONFIG` holds a complete settings file, for your own profiles and
   prices.

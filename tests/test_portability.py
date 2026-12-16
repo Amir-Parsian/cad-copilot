@@ -15,14 +15,14 @@ import urllib.request
 
 import pytest
 
-from cad_copilot import cli
-from cad_copilot.cli import join_command_line, split_command_line
-from cad_copilot.desktop import launcher, window
-from cad_copilot.mcp import connect
-from cad_copilot.web import server
-from cad_copilot.web.server import TICKET_SECONDS, WebApp, login_ticket, make_server
+from openfillet import cli
+from openfillet.cli import join_command_line, split_command_line
+from openfillet.desktop import launcher, window
+from openfillet.mcp import connect
+from openfillet.web import server
+from openfillet.web.server import TICKET_SECONDS, WebApp, login_ticket, make_server
 
-STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cad_copilot", "web", "static")
+STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "openfillet", "web", "static")
 
 
 # ----------------------------------------------------------------------
@@ -60,12 +60,12 @@ def test_joined_command_lines_split_back_into_the_same_arguments():
     assert split_command_line(join_command_line(args, windows=True), windows=True) == args
 
 
-def test_cad_copilot_args_with_a_windows_path(monkeypatch):
-    """The documented Windows setup: freecadcmd with the options in $CAD_COPILOT_ARGS."""
+def test_openfillet_args_with_a_windows_path(monkeypatch):
+    """The documented Windows setup: freecadcmd with the options in $OPENFILLET_ARGS."""
     seen = []
     monkeypatch.setattr(cli, "cmd_config_path", lambda args: seen.append(args.config) or 0)
-    path = r"C:\Users\Jane Doe\AppData\Roaming\cad-copilot\config.json"
-    monkeypatch.setenv("CAD_COPILOT_ARGS", '--config "%s" config-path' % path)
+    path = r"C:\Users\Jane Doe\AppData\Roaming\openfillet\config.json"
+    monkeypatch.setenv("OPENFILLET_ARGS", '--config "%s" config-path' % path)
     monkeypatch.setattr(cli.os, "name", "nt")
     try:
         assert cli.main() == 0
@@ -80,8 +80,8 @@ def test_cad_copilot_args_with_a_windows_path(monkeypatch):
 
 def test_mcp_client_setup_with_windows_paths(monkeypatch):
     """The setup FreeCAD's MCP dialog shows is valid JSON with Windows paths (backslashes, spaces)."""
-    conn = r"C:\Users\Jane Doe\AppData\Roaming\FreeCAD\v1-1\cad_copilot\mcp.json"
-    package = r"C:\Users\Jane Doe\AppData\Roaming\FreeCAD\Mod\cad copilot\cad_copilot"
+    conn = r"C:\Users\Jane Doe\AppData\Roaming\FreeCAD\v1-1\openfillet\mcp.json"
+    package = r"C:\Users\Jane Doe\AppData\Roaming\FreeCAD\Mod\cad copilot\openfillet"
     with monkeypatch.context() as m:
         m.setattr(connect, "PACKAGE_DIR", package)
         m.setattr(connect.os, "path", ntpath)
@@ -90,18 +90,18 @@ def test_mcp_client_setup_with_windows_paths(monkeypatch):
     assert "\\\\Jane Doe\\\\" in text  # escaped as JSON requires
     server_setup = json.loads(text[text.index("{"):])["mcpServers"]["freecad"]
     assert server_setup["command"] == "python"
-    assert server_setup["args"] == ["-m", "cad_copilot", "mcp", "--connect", conn]
+    assert server_setup["args"] == ["-m", "openfillet", "mcp", "--connect", conn]
     assert server_setup["env"]["PYTHONPATH"] == r"C:\Users\Jane Doe\AppData\Roaming\FreeCAD\Mod\cad copilot"
 
 
 def test_readme_mcp_setups_are_valid_json():
-    """The README's client configurations parse, and their $CAD_COPILOT_ARGS split as intended."""
+    """The README's client configurations parse, and their $OPENFILLET_ARGS split as intended."""
     readme = open(os.path.join(os.path.dirname(STATIC), "..", "..", "README.md"), encoding="utf-8").read()
     blocks = re.findall(r"```json\n(.*?)```", readme, re.S)
     found = {}
     for block in blocks:
         for setup in json.loads(block).get("mcpServers", {}).values():
-            args = setup.get("env", {}).get("CAD_COPILOT_ARGS")
+            args = setup.get("env", {}).get("OPENFILLET_ARGS")
             if args:
                 found[setup["command"]] = split_command_line(args, windows=setup["command"].endswith(".exe"))
     assert found[r"C:\Program Files\FreeCAD 1.0\bin\freecadcmd.exe"] == ["mcp", "--root", r"C:\Users\me\My CAD"]
@@ -154,7 +154,7 @@ def test_login_with_a_ticket_sets_the_session_cookie():
         url = launcher.ticket_url(port, "tok-123")
         assert url.startswith("http://127.0.0.1:%d/login?ticket=" % port) and "tok-123" not in url
         status, headers, raw = get(url)
-        cookie = "cad_copilot_%d=tok-123" % port
+        cookie = "openfillet_%d=tok-123" % port
         assert status == 200 and headers["Set-Cookie"].startswith(cookie + ";") and b'url=/"' in raw
         status, _, raw = get(url)  # used up
         assert status == 403 and b"expired" in raw

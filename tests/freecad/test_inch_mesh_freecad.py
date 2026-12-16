@@ -210,7 +210,7 @@ def test_convert_an_stl_box_and_drill_fillet_and_cut_it(run, doc, App, stl_box):
     cut = run("boolean", operation="cut", base=fil["created"]["name"], tools=[cyl["created"]["name"]])
     assert cut["created"]["valid"] and cut["created"]["volume"] < fil["created"]["volume"]
     # and it exports as STEP now
-    from cad_copilot.tools.io_tools import export_objects
+    from openfillet.tools.io_tools import export_objects
 
     assert export_objects(run.ctx, [doc.getObject(cut["created"]["name"])], str(App.getUserAppDataDir()) +
                           "/copilot_test_block.step") > 0

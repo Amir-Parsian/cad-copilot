@@ -6,12 +6,12 @@ import os
 
 import pytest
 
-from cad_copilot.config import Profile, Settings
-from cad_copilot.llm import ChatResponse, Message
-from cad_copilot.llm.pricing import PRICE_KEYS
-from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, TextBlock, ToolCall, Usage
-from cad_copilot.web.settings import apply_update, public_settings
-from cad_copilot.web.store import StoreError
+from openfillet.config import Profile, Settings
+from openfillet.llm import ChatResponse, Message
+from openfillet.llm.pricing import PRICE_KEYS
+from openfillet.llm.types import STOP_END, STOP_TOOL_USE, TextBlock, ToolCall, Usage
+from openfillet.web.settings import apply_update, public_settings
+from openfillet.web.store import StoreError
 import test_web
 from test_web import new_project
 

@@ -7,11 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from cad_copilot.agent.context import assembly_summary
-from cad_copilot.llm.types import ToolCall
-from cad_copilot.tools import ToolError, build_registry
-from cad_copilot.tools import assembly_api as api
-from cad_copilot.tools.assembly_tools import (
+from openfillet.agent.context import assembly_summary
+from openfillet.llm.types import ToolCall
+from openfillet.tools import ToolError, build_registry
+from openfillet.tools import assembly_api as api
+from openfillet.tools.assembly_tools import (
     bom_csv,
     bom_markdown,
     bom_totals,
@@ -19,7 +19,7 @@ from cad_copilot.tools.assembly_tools import (
     normalize_element,
     split_ref,
 )
-from cad_copilot.tools.fc import PREPARE_SUFFIX, FreeCADContext
+from openfillet.tools.fc import PREPARE_SUFFIX, FreeCADContext
 
 
 # ----------------------------------------------------------------------

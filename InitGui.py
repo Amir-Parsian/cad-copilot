@@ -1,30 +1,30 @@
-# CAD Copilot - FreeCAD GUI entry point.
+# OpenFillet - FreeCAD GUI entry point.
 #
 # FreeCAD executes this file at startup for every add-on folder in Mod/. The
-# add-on folder itself is on sys.path, so the ``cad_copilot`` package imports
-# directly. Keep this file small: the real code lives in cad_copilot/.
+# add-on folder itself is on sys.path, so the ``openfillet`` package imports
+# directly. Keep this file small: the real code lives in openfillet/.
 
 import FreeCADGui as Gui
 
 
-class CadCopilotWorkbench(Gui.Workbench):
-    MenuText = "CAD Copilot"
+class OpenFilletWorkbench(Gui.Workbench):
+    MenuText = "OpenFillet"
     ToolTip = "AI assistant that models in FreeCAD with the LLM of your choice"
 
     def __init__(self):
-        import cad_copilot
+        import openfillet
 
-        self.__class__.Icon = cad_copilot.ICON_PATH
+        self.__class__.Icon = openfillet.ICON_PATH
 
     def Initialize(self):
-        from cad_copilot.gui import commands
+        from openfillet.gui import commands
 
         commands.register()
-        self.appendToolbar("CAD Copilot", commands.COMMANDS)
-        self.appendMenu("CAD Copilot", commands.COMMANDS)
+        self.appendToolbar("OpenFillet", commands.COMMANDS)
+        self.appendMenu("OpenFillet", commands.COMMANDS)
 
     def Activated(self):
-        from cad_copilot.gui.panel import show_panel
+        from openfillet.gui.panel import show_panel
 
         show_panel()
 
@@ -35,17 +35,17 @@ class CadCopilotWorkbench(Gui.Workbench):
         return "Gui::PythonWorkbench"
 
 
-Gui.addWorkbench(CadCopilotWorkbench())
+Gui.addWorkbench(OpenFilletWorkbench())
 
 # The copilot panel is useful in every workbench: register the commands, add
-# "CAD Copilot" to the Tools menu everywhere and optionally open the panel,
+# "OpenFillet" to the Tools menu everywhere and optionally open the panel,
 # once the main window exists.
 try:
     from PySide import QtCore
-    from cad_copilot.gui.commands import startup as _cad_copilot_startup
+    from openfillet.gui.commands import startup as _openfillet_startup
 
-    QtCore.QTimer.singleShot(0, _cad_copilot_startup)
+    QtCore.QTimer.singleShot(0, _openfillet_startup)
 except Exception as _exc:  # never break FreeCAD startup
     import FreeCAD
 
-    FreeCAD.Console.PrintWarning("CAD Copilot: %s\n" % _exc)
+    FreeCAD.Console.PrintWarning("OpenFillet: %s\n" % _exc)

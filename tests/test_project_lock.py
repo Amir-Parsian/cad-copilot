@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from cad_copilot.web import project_lock
+from openfillet.web import project_lock
 import test_web
 from test_web import new_project
 
@@ -47,7 +47,7 @@ def test_another_program_holds_it(tmp_path):
     assert project_lock.holder(folder)["app"] == "desktop"
     with pytest.raises(project_lock.ProjectLocked) as info:
         project_lock.acquire(folder, "freecad")
-    assert str(info.value).startswith("This project is open in the CAD Copilot desktop app (process %d, since "
+    assert str(info.value).startswith("This project is open in the OpenFillet desktop app (process %d, since "
                                       % os.getppid())
     project_lock.release(folder)  # not ours: left alone
     assert project_lock.read(folder)["app"] == "desktop"
@@ -80,7 +80,7 @@ def test_service_waits_for_freecad(web):  # noqa: F811 - the fixture
     folder = web.store.project_dir(pid)
     other_lock(folder, app="freecad")
     status, data = c.json("GET", "/api/projects/%s/tree" % pid)
-    assert status == 423 and data["error"].startswith("This project is open in FreeCAD (the CAD Copilot add-on)")
+    assert status == 423 and data["error"].startswith("This project is open in FreeCAD (the OpenFillet add-on)")
     assert project_lock.read(folder)["app"] == "freecad"  # untouched
     os.remove(project_lock.lock_path(folder))
     assert c.json("GET", "/api/projects/%s/tree" % pid)[0] == 200

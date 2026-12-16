@@ -1,6 +1,6 @@
 """Web app service with a real FreeCAD: upload CAD files, change them through the copilot, download them.
 
-FreeCAD runs on the test's main thread (as it does in ``cad-copilot serve``); chat turns run in their
+FreeCAD runs on the test's main thread (as it does in ``openfillet serve``); chat turns run in their
 own threads and the test pumps the FreeCAD job queue until a turn is done.
 """
 
@@ -11,12 +11,12 @@ import zipfile
 
 import pytest
 
-from cad_copilot.config import Profile, Settings
-from cad_copilot.llm import ChatResponse, Message, ProviderConfig
-from cad_copilot.llm.base import Provider
-from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, TextBlock, ToolCall
-from cad_copilot.web.service import COMMANDS_PREFIX, FreeCADBackend, FreeCADWorker, ProjectService
-from cad_copilot.web.store import ProjectStore, StoreError
+from openfillet.config import Profile, Settings
+from openfillet.llm import ChatResponse, Message, ProviderConfig
+from openfillet.llm.base import Provider
+from openfillet.llm.types import STOP_END, STOP_TOOL_USE, TextBlock, ToolCall
+from openfillet.web.service import COMMANDS_PREFIX, FreeCADBackend, FreeCADWorker, ProjectService
+from openfillet.web.store import ProjectStore, StoreError
 
 BOX_VOLUME = 40 * 30 * 10
 HOLE_VOLUME = math.pi * 5 ** 2 * 10
@@ -322,7 +322,7 @@ def test_design_tree_follows_the_model(web, plate_step):
 
 
 def test_properties_of_what_the_user_clicks(web, plate_step):
-    from cad_copilot.scene.properties import num
+    from openfillet.scene.properties import num
 
     svc, worker, provider, _ = web
     pid = svc.create_project("Plate")["id"]
@@ -400,7 +400,7 @@ def test_assembly_download_keeps_every_part_in_place(web, plate_step, tmp_path, 
     import Mesh
     import Part
 
-    from cad_copilot.tools.fc import global_shape
+    from openfillet.tools.fc import global_shape
 
     svc, worker, provider, _ = web
     pin_step = str(tmp_path / "pin.step")

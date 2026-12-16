@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from cad_copilot.scene.properties import (
+from openfillet.scene.properties import (
     direction,
     display_value,
     element_rows,
@@ -13,7 +13,7 @@ from cad_copilot.scene.properties import (
     placement,
     property_label,
 )
-from cad_copilot.tools.registry import ToolError
+from openfillet.tools.registry import ToolError
 
 
 # ----------------------------------------------------------------------
@@ -391,7 +391,7 @@ def test_unreadable_properties_do_not_break_the_panel():
 
 
 def test_measures_are_kept_until_the_geometry_changes(monkeypatch):
-    import cad_copilot.scene.properties as props
+    import openfillet.scene.properties as props
 
     class Counted(Solid):
         reads = 0

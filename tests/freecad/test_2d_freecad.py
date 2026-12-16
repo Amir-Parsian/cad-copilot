@@ -5,9 +5,9 @@ import os
 
 import pytest
 
-from cad_copilot.drawing2d import read_drawing
-from cad_copilot.drawing2d.dxf import write_dxf
-from cad_copilot.drawing2d.geometry import Line
+from openfillet.drawing2d import read_drawing
+from openfillet.drawing2d.dxf import write_dxf
+from openfillet.drawing2d.geometry import Line
 
 PI = math.pi
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")

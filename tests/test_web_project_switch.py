@@ -14,8 +14,8 @@ import time
 
 import pytest
 
-from cad_copilot.llm import ChatResponse, Message
-from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall
+from openfillet.llm import ChatResponse, Message
+from openfillet.llm.types import STOP_END, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall
 
 from test_web import new_project, web  # noqa: F401 - ``web`` is the fixture
 

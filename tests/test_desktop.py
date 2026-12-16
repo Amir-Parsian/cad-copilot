@@ -15,11 +15,11 @@ import urllib.request
 
 import pytest
 
-from cad_copilot import cli
-from cad_copilot.desktop import engine as engine_module
-from cad_copilot.desktop import freecad, launcher, window
-from cad_copilot.desktop.engine import EngineControl, EngineError, EngineProcess, fetch_info, free_port
-from cad_copilot.desktop.freecad import Engine
+from openfillet import cli
+from openfillet.desktop import engine as engine_module
+from openfillet.desktop import freecad, launcher, window
+from openfillet.desktop.engine import EngineControl, EngineError, EngineProcess, fetch_info, free_port
+from openfillet.desktop.freecad import Engine
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAKE_ENGINE = os.path.join(HERE, "fake_engine.py")
@@ -140,7 +140,7 @@ def test_a_named_path_can_be_a_program_a_folder_or_a_bundle(tmp_path):
 @pytest.fixture(autouse=True)
 def own_cache(tmp_path, monkeypatch):
     """The FreeCAD that worked last time is remembered in a folder of the test's own, not the user's cache."""
-    monkeypatch.setenv("CAD_COPILOT_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("OPENFILLET_CACHE", str(tmp_path / "cache"))
 
 
 @pytest.fixture
@@ -168,11 +168,11 @@ def test_search_order(tmp_path, no_system_freecad, monkeypatch):
     gone = Engine.from_json({"command": [str(tmp_path / "old" / "freecadcmd")]})
     assert [e.command for e in freecad.candidates(remembered=gone, environ=environ)] == [[cmd], [gui, "-c"]]
 
-    # --freecad and $CAD_COPILOT_FREECAD narrow the search to that path
+    # --freecad and $OPENFILLET_FREECAD narrow the search to that path
     assert [e.command for e in freecad.candidates(explicit=other, remembered=last, environ=environ)] == [[other]]
     environ[freecad.ENV_VAR] = other
     found = freecad.candidates(remembered=same, environ=environ)
-    assert [e.command for e in found] == [[other]] and found[0].source == "$CAD_COPILOT_FREECAD"
+    assert [e.command for e in found] == [[other]] and found[0].source == "$OPENFILLET_FREECAD"
     assert freecad.candidates(explicit=str(tmp_path / "missing"), environ=environ) == []
 
     # a Python that can import FreeCAD, or $FREECAD_LIB
@@ -269,7 +269,7 @@ def test_a_projects_folder_cannot_choose_the_freecad_the_app_runs(tmp_path, no_s
     assert launcher.main(argv) == 2
     assert [e.command for e in tried] == [[other], [good]]
     # ... unless that cache is inside the projects folder
-    monkeypatch.setenv("CAD_COPILOT_CACHE", str(projects / ".app"))
+    monkeypatch.setenv("OPENFILLET_CACHE", str(projects / ".app"))
     with open(launcher.engine_memory(), "w") as fh:
         json.dump(Engine([other], other, "x").to_json(), fh)
     del tried[:]
@@ -278,17 +278,17 @@ def test_a_projects_folder_cannot_choose_the_freecad_the_app_runs(tmp_path, no_s
 
 
 def test_where_the_engine_that_worked_is_remembered(tmp_path, monkeypatch):
-    monkeypatch.setenv("CAD_COPILOT_CACHE", str(tmp_path / "c"))
+    monkeypatch.setenv("OPENFILLET_CACHE", str(tmp_path / "c"))
     assert launcher.engine_memory() == str(tmp_path / "c" / "freecad.json")
-    monkeypatch.delenv("CAD_COPILOT_CACHE")
+    monkeypatch.delenv("OPENFILLET_CACHE")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
-    expected = (os.path.join(str(tmp_path / "local"), "cad-copilot", "cache", "freecad.json") if os.name == "nt"
-                else os.path.join(str(tmp_path / "xdg"), "cad-copilot", "freecad.json"))
+    expected = (os.path.join(str(tmp_path / "local"), "openfillet", "cache", "freecad.json") if os.name == "nt"
+                else os.path.join(str(tmp_path / "xdg"), "openfillet", "freecad.json"))
     assert launcher.engine_memory() == expected
     if os.name != "nt":
         monkeypatch.setenv("XDG_CACHE_HOME", "relative")  # not the current folder
-        assert launcher.engine_memory() == os.path.join(os.path.expanduser("~"), ".cache", "cad-copilot", "freecad.json")
+        assert launcher.engine_memory() == os.path.join(os.path.expanduser("~"), ".cache", "openfillet", "freecad.json")
 
 
 def test_the_engine_does_not_run_in_the_projects_folder(tmp_path):
@@ -330,7 +330,7 @@ def test_engine_starts_answers_and_stops_with_its_lifeline(tmp_path):
         assert info["boot"] == [engine_module.BOOT_SCRIPT] and os.path.isfile(engine_module.BOOT_SCRIPT)
         assert info["args"] == ["--config", str(tmp_path / "config.json"), "serve", "--managed", "--host", "127.0.0.1",
                                 "--port", str(port), "--data", data, "--max-upload-mb", "7"]
-        assert os.path.isdir(os.path.join(info["root"], "cad_copilot"))
+        assert os.path.isdir(os.path.join(info["root"], "openfillet"))
         assert engine_module.describe(proc.engine, info) == "FreeCAD 9.9 (fake FreeCAD)"
         assert token not in " ".join(proc.proc.args)
 
@@ -429,7 +429,7 @@ def test_engine_control_needs_its_key(tmp_path):
 
     try:
         assert control.url.startswith("http://127.0.0.1:")
-        assert control.env() == {"CAD_COPILOT_CONTROL": control.url, "CAD_COPILOT_CONTROL_KEY": "the-key"}
+        assert control.env() == {"OPENFILLET_CONTROL": control.url, "OPENFILLET_CONTROL_KEY": "the-key"}
         assert send("/restart", b"wrong")[0] == 403 and send("/restart", b"")[0] == 403 and not calls
         status, headers, body = send("/restart", b"the-key")
         assert status == 200 and body == {"ok": True, "result": True} and calls == ["restart"]
@@ -442,11 +442,11 @@ def test_engine_control_needs_its_key(tmp_path):
 def test_boot_script(tmp_path):
     """What FreeCAD runs: the command line comes from the environment, and the process leaves at once."""
     def boot(args, **extra):
-        env = dict(os.environ, CAD_COPILOT_ROOT=engine_module.PACKAGE_ROOT, **extra)
-        env.pop("CAD_COPILOT_ENGINE_ARGS", None)
+        env = dict(os.environ, OPENFILLET_ROOT=engine_module.PACKAGE_ROOT, **extra)
+        env.pop("OPENFILLET_ENGINE_ARGS", None)
         env.pop("PYTHONPATH", None)
         if args is not None:
-            env["CAD_COPILOT_ENGINE_ARGS"] = json.dumps(args)
+            env["OPENFILLET_ENGINE_ARGS"] = json.dumps(args)
         return subprocess.run([sys.executable, engine_module.BOOT_SCRIPT], env=env, cwd=str(tmp_path),
                               capture_output=True, text=True, timeout=60)
 
@@ -844,7 +844,7 @@ def test_native_window(monkeypatch):
 
     win = window.open_window("auto", "/x/open.html", "http://127.0.0.1:1/login?token=t", "/x/profile", {"PATH": ""})
     assert win.kind == "native" and win.tracks_close
-    assert events == [("CAD Copilot", "http://127.0.0.1:1/login?token=t",
+    assert events == [("OpenFillet", "http://127.0.0.1:1/login?token=t",
                        {"width": 1440, "height": 900, "min_size": (800, 500)})]
     assert fake.settings == {"ALLOW_DOWNLOADS": True}
     alive = iter([True, True, False])

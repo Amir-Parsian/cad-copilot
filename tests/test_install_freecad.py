@@ -1,4 +1,4 @@
-"""``cad-copilot install-freecad`` and the app's offer to get FreeCAD: no network, nothing big downloaded."""
+"""``openfillet install-freecad`` and the app's offer to get FreeCAD: no network, nothing big downloaded."""
 
 import hashlib
 import io
@@ -8,9 +8,9 @@ import subprocess
 
 import pytest
 
-from cad_copilot import cli
-from cad_copilot.desktop import freecad, install_freecad, launcher
-from cad_copilot.desktop.install_freecad import Asset, InstallError, Release, Target
+from openfillet import cli
+from openfillet.desktop import freecad, install_freecad, launcher
+from openfillet.desktop.install_freecad import Asset, InstallError, Release, Target
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="uses executable scripts")
 
@@ -213,7 +213,7 @@ def test_windows_runs_the_installer_for_this_user_without_elevation(tmp_path):
     name = "FreeCAD_26.3-Windows-x86_64-installer.exe"
     where = install_freecad.install(target=Target("windows", "x86_64"), release=release_with(name, b"MZ"),
                                     opener=served(b"MZ"), run=run, environ=environ)
-    installer = os.path.join(str(tmp_path / "local"), "cad-copilot", "freecad", name)
+    installer = os.path.join(str(tmp_path / "local"), "openfillet", "freecad", name)
     assert seen["cmd"] == [installer, "/S", "/CurrentUser"] and seen["env"]["__COMPAT_LAYER"] == "RunAsInvoker"
     assert where == os.path.join(str(tmp_path / "local"), "Programs") and not os.path.exists(installer)
 

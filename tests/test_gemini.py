@@ -1,8 +1,8 @@
 import pytest
 
-from cad_copilot.llm import ChatRequest, Message, ProviderConfig, ToolSpec, create_provider
-from cad_copilot.llm.gemini import to_gemini_schema
-from cad_copilot.llm.types import ImageBlock, TextBlock, ToolResult
+from openfillet.llm import ChatRequest, Message, ProviderConfig, ToolSpec, create_provider
+from openfillet.llm.gemini import to_gemini_schema
+from openfillet.llm.types import ImageBlock, TextBlock, ToolResult
 
 TOOLS = [ToolSpec("make_box", "Make a box", {"type": "object", "properties": {"length": {"type": "number", "default": 1}},
                                               "required": ["length"], "additionalProperties": False})]
@@ -149,8 +149,8 @@ def test_compacted_conversation_requests_are_well_formed(scripted_http, long_con
 
 
 def plain_agent(p):
-    from cad_copilot.agent import Agent, AgentSettings
-    from cad_copilot.tools import ToolContext, ToolRegistry
+    from openfillet.agent import Agent, AgentSettings
+    from openfillet.tools import ToolContext, ToolRegistry
 
     return Agent(p, ToolRegistry(), ToolContext(), "sys", AgentSettings(provider_retries=0))
 
@@ -190,7 +190,7 @@ def test_blank_raw_turn_from_an_old_log_is_replaced_when_sent(fake_http):
 
 
 def test_truncated_stream_is_an_incomplete_reply(fake_http):
-    from cad_copilot.llm.base import IncompleteReplyError
+    from openfillet.llm.base import IncompleteReplyError
 
     events = [cand([{"text": "Half "}]), cand([{"text": "a sent"}])]  # no finishReason: the stream was cut
     with pytest.raises(IncompleteReplyError) as exc:

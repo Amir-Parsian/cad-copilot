@@ -1,4 +1,4 @@
-"""MCP server with a real FreeCAD: `python -m cad_copilot mcp` (and freecadcmd) driven over stdio as a subprocess."""
+"""MCP server with a real FreeCAD: `python -m openfillet mcp` (and freecadcmd) driven over stdio as a subprocess."""
 
 import json
 import os
@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from cad_copilot.cli import join_command_line
+from openfillet.cli import join_command_line
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -71,7 +71,7 @@ def freecad_env(tmp_path):
 
     env = dict(os.environ)
     env["FREECAD_LIB"] = os.path.dirname(FreeCAD.__file__)
-    env["CAD_COPILOT_CONFIG"] = str(tmp_path / "config.json")
+    env["OPENFILLET_CONFIG"] = str(tmp_path / "config.json")
     env["PYTHONPATH"] = ROOT + os.pathsep + env.get("PYTHONPATH", "")
     return env
 
@@ -85,12 +85,12 @@ def initialize(client):
 
 
 def test_headless_mcp_session(tmp_path):
-    from cad_copilot.tools import build_registry
+    from openfillet.tools import build_registry
 
     root = tmp_path / "work"
     root.mkdir()
     saved = tmp_path / "model.FCStd"
-    client = Client([sys.executable, "-m", "cad_copilot", "mcp", "--root", str(root), "--save", str(saved)],
+    client = Client([sys.executable, "-m", "openfillet", "mcp", "--root", str(root), "--save", str(saved)],
                     freecad_env(tmp_path), str(tmp_path))
     try:
         init = initialize(client)
@@ -148,8 +148,8 @@ def test_headless_mcp_session(tmp_path):
 @pytest.mark.skipif(shutil.which("freecadcmd") is None, reason="freecadcmd is not on PATH")
 def test_freecadcmd_keeps_stdout_clean(tmp_path):
     env = freecad_env(tmp_path)
-    env["CAD_COPILOT_ARGS"] = join_command_line(["mcp", "--allow-python", "--root", str(tmp_path)])
-    code = "import sys; sys.path.insert(0, %r); import cad_copilot.cli as c; c.main()" % ROOT
+    env["OPENFILLET_ARGS"] = join_command_line(["mcp", "--allow-python", "--root", str(tmp_path)])
+    code = "import sys; sys.path.insert(0, %r); import openfillet.cli as c; c.main()" % ROOT
     client = Client([shutil.which("freecadcmd"), "-c", code], env, str(tmp_path))
     try:
         initialize(client)

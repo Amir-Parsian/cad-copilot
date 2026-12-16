@@ -2,7 +2,7 @@
 
 Run by tests/freecad/test_gui_consent_freecad.py, or by hand:
 
-    CAD_COPILOT_ROOT=$PWD SMOKE_OUT=consent-smoke xvfb-run -a freecad tests/freecad/gui_consent_smoke.py
+    OPENFILLET_ROOT=$PWD SMOKE_OUT=consent-smoke xvfb-run -a freecad tests/freecad/gui_consent_smoke.py
 
 It declines and then allows a remote service in the consent dialog, checks that a local one is not
 asked about, opens Settings > Privacy and withdraws the permission. It writes SMOKE_OUT/result.json
@@ -14,11 +14,11 @@ import sys
 import tempfile
 import traceback
 
-ROOT = os.environ.get("CAD_COPILOT_ROOT") or os.getcwd()
+ROOT = os.environ.get("OPENFILLET_ROOT") or os.getcwd()
 OUT = os.path.abspath(os.environ.get("SMOKE_OUT") or "consent-smoke")
 os.makedirs(OUT, exist_ok=True)
-os.environ["CAD_COPILOT_CONFIG"] = os.path.join(tempfile.mkdtemp(), "config.json")
-os.environ["CAD_COPILOT_KEYRING"] = "off"
+os.environ["OPENFILLET_CONFIG"] = os.path.join(tempfile.mkdtemp(), "config.json")
+os.environ["OPENFILLET_KEYRING"] = "off"
 sys.path.insert(0, ROOT)
 
 from PySide import QtCore, QtWidgets  # noqa: E402
@@ -52,11 +52,11 @@ def grab_and(answer, name):
 
 def run():
     try:
-        from cad_copilot.config import Profile
-        from cad_copilot.llm import consent
-        from cad_copilot.gui.consent_dialog import ensure_consent
-        from cad_copilot.gui.settings_dialog import SettingsDialog
-        from cad_copilot.gui.panel import CopilotPanel
+        from openfillet.config import Profile
+        from openfillet.llm import consent
+        from openfillet.gui.consent_dialog import ensure_consent
+        from openfillet.gui.settings_dialog import SettingsDialog
+        from openfillet.gui.panel import CopilotPanel
         claude = Profile.from_preset("anthropic")
         grab_and("Don't send", "consent_dialog.png")
         state["declined"] = ensure_consent(None, claude) is False and not consent.allowed(claude.service_url)

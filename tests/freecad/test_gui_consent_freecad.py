@@ -19,11 +19,11 @@ def _freecad_gui():
 
 @pytest.mark.skipif(not (_freecad_gui() and shutil.which("xvfb-run")), reason="needs the FreeCAD GUI and xvfb-run")
 def test_consent_dialog_and_privacy_tab(tmp_path):
-    env = dict(os.environ, CAD_COPILOT_ROOT=ROOT, SMOKE_OUT=str(tmp_path), QT_QPA_PLATFORM="xcb")
+    env = dict(os.environ, OPENFILLET_ROOT=ROOT, SMOKE_OUT=str(tmp_path), QT_QPA_PLATFORM="xcb")
     proc = subprocess.run(["xvfb-run", "-a", _freecad_gui(), os.path.join(HERE, "gui_consent_smoke.py")], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
     result = json.loads((tmp_path / "result.json").read_text())
     assert result["ok"], (result, proc.stdout[-3000:])
-    assert result["dialogs"][0] == "CAD Copilot - send data to api.anthropic.com?"
+    assert result["dialogs"][0] == "OpenFillet - send data to api.anthropic.com?"
     assert result["panel_default_profile"] == "Ollama (local)"
     assert (tmp_path / "consent_dialog.png").exists() and (tmp_path / "privacy_tab.png").exists()

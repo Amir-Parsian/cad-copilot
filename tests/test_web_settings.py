@@ -12,14 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from cad_copilot import config as config_module
-from cad_copilot.config import Profile, Settings, load_settings, save_settings
-from cad_copilot.llm import ChatResponse, Message
-from cad_copilot.llm.types import STOP_END, TextBlock
-from cad_copilot.web.server import make_server
-from cad_copilot.web.service import DESKTOP_PROMPT, ENVIRONMENT_PROMPT, FreeCADWorker, ProjectService
-from cad_copilot.web.settings import apply_update, profile_from_json, public_settings
-from cad_copilot.web.store import ProjectStore, StoreError
+from openfillet import config as config_module
+from openfillet.config import Profile, Settings, load_settings, save_settings
+from openfillet.llm import ChatResponse, Message
+from openfillet.llm.types import STOP_END, TextBlock
+from openfillet.web.server import make_server
+from openfillet.web.service import DESKTOP_PROMPT, ENVIRONMENT_PROMPT, FreeCADWorker, ProjectService
+from openfillet.web.settings import apply_update, profile_from_json, public_settings
+from openfillet.web.store import ProjectStore, StoreError
 
 from test_web import Client, FakeBackend, Scripted, make_registry, new_project
 
@@ -316,7 +316,7 @@ def test_session_token(tmp_path, monkeypatch):
     w = start(tmp_path, monkeypatch, token="tok-123")
     try:
         c = w.client
-        cookie = "cad_copilot_%d" % w.port
+        cookie = "openfillet_%d" % w.port
         status, _, raw = c.request("GET", "/")
         assert status == 401 and b"not signed in" in raw and b"app.js" not in raw
         for path in ("/api/info", "/api/projects", "/static/app.js", "/favicon.svg", "/api/settings"):
@@ -336,7 +336,7 @@ def test_session_token(tmp_path, monkeypatch):
         assert c.json("GET", "/api/info", headers=signed_in)[0] == 200
         assert c.json("POST", "/api/projects", {"name": "x"}, headers=signed_in)[0] == 201
         # another port's cookie, or a wrong value, is not this session's
-        assert c.request("GET", "/api/info", headers={"Cookie": "cad_copilot_1=tok-123"})[0] == 401
+        assert c.request("GET", "/api/info", headers={"Cookie": "openfillet_1=tok-123"})[0] == 401
         assert c.request("GET", "/api/info", headers={"Cookie": "%s=tok-1234" % cookie})[0] == 401
     finally:
         w.httpd.shutdown()
@@ -465,7 +465,7 @@ def test_desktop_prompt_says_freecad_is_in_the_background(tmp_path, monkeypatch)
         w.provider.script = ["Hello."]
         w.client.chat(pid, "hi")
         agent = w.service._runtimes[pid].agent
-        assert "CAD Copilot desktop app" in agent.system_prompt and "# Web project" not in agent.system_prompt
+        assert "OpenFillet desktop app" in agent.system_prompt and "# Web project" not in agent.system_prompt
     finally:
         w.httpd.shutdown()
         w.httpd.server_close()
@@ -480,11 +480,11 @@ def test_desktop_prompt_says_freecad_is_in_the_background(tmp_path, monkeypatch)
 def fake_freecad(tmp_path, monkeypatch):
     """A FreeCAD module whose user data folder is ``tmp_path/freecad``."""
     user = tmp_path / "freecad"
-    (user / "cad_copilot").mkdir(parents=True)
+    (user / "openfillet").mkdir(parents=True)
     module = types.ModuleType("FreeCAD")
     module.getUserAppDataDir = lambda: str(user) + os.sep
     monkeypatch.setitem(sys.modules, "FreeCAD", module)
-    for name in ("CAD_COPILOT_CONFIG", "CAD_COPILOT_DATA"):
+    for name in ("OPENFILLET_CONFIG", "OPENFILLET_DATA"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
@@ -493,19 +493,35 @@ def fake_freecad(tmp_path, monkeypatch):
     return user
 
 
+def test_folders_from_before_the_rename_stay_in_use_until_there_are_new_ones(fake_freecad, tmp_path):
+    for standalone, config_base, data_base, old in (
+            (True, tmp_path / "xdg-config", tmp_path / "xdg-data", "cad-copilot"),
+            (False, fake_freecad, fake_freecad, "cad_copilot")):
+        (config_base / old).mkdir(parents=True)
+        (config_base / old / "config.json").write_text("{}")
+        (data_base / old / "projects").mkdir(parents=True)
+        assert config_module.config_path(standalone) == str(config_base / old / "config.json")
+        assert config_module.data_dir(standalone) == str(data_base / old / "projects")
+        (config_base / "openfillet").mkdir(exist_ok=True)
+        (config_base / "openfillet" / "config.json").write_text("{}")
+        (data_base / "openfillet" / "projects").mkdir(parents=True)
+        assert config_module.config_path(standalone) == str(config_base / "openfillet" / "config.json")
+        assert config_module.data_dir(standalone) == str(data_base / "openfillet" / "projects")
+
+
 def test_the_app_keeps_its_own_settings_folder(fake_freecad, tmp_path, monkeypatch):
-    addon = str(fake_freecad / "cad_copilot" / "config.json")
+    addon = str(fake_freecad / "openfillet" / "config.json")
     # inside FreeCAD (the add-on) the settings live with FreeCAD's; the app's do not depend on FreeCAD
     assert config_module.config_path() == addon
-    assert config_module.config_path(standalone=True) == str(tmp_path / "xdg-config" / "cad-copilot" / "config.json")
-    assert config_module.data_dir() == str(fake_freecad / "cad_copilot" / "projects")
-    assert config_module.data_dir(standalone=True) == str(tmp_path / "xdg-data" / "cad-copilot" / "projects")
-    monkeypatch.setenv("CAD_COPILOT_CONFIG", str(tmp_path / "mine.json"))
+    assert config_module.config_path(standalone=True) == str(tmp_path / "xdg-config" / "openfillet" / "config.json")
+    assert config_module.data_dir() == str(fake_freecad / "openfillet" / "projects")
+    assert config_module.data_dir(standalone=True) == str(tmp_path / "xdg-data" / "openfillet" / "projects")
+    monkeypatch.setenv("OPENFILLET_CONFIG", str(tmp_path / "mine.json"))
     assert config_module.config_path(standalone=True) == str(tmp_path / "mine.json")
 
 
 def test_first_start_imports_the_addon_settings(fake_freecad, tmp_path):
-    addon = str(fake_freecad / "cad_copilot" / "config.json")
+    addon = str(fake_freecad / "openfillet" / "config.json")
     target = str(tmp_path / "app" / "config.json")
     assert config_module.import_addon_settings(target) is None  # nothing to import
     settings = Settings.default()
@@ -585,8 +601,8 @@ def test_saving_in_the_page_keeps_the_key_for_a_path_change_and_takes_a_new_one(
 
 def test_the_freecad_settings_dialog_drops_the_key_of_a_moved_profile(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    qt = pytest.importorskip("cad_copilot.gui.qt")
-    from cad_copilot.gui.settings_dialog import SettingsDialog
+    qt = pytest.importorskip("openfillet.gui.qt")
+    from openfillet.gui.settings_dialog import SettingsDialog
 
     app = qt.QtWidgets.QApplication.instance() or qt.QtWidgets.QApplication([])
     told = []

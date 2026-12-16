@@ -5,7 +5,7 @@ requires = ["hatchling>=1.26", "hatch-fancy-pypi-readme>=22.5"]
 build-backend = "hatchling.build"
 
 [project]
-name = "cad-copilot"
+name = "openfillet"
 version = "0.1.0a1"
 description = "AI CAD copilot: a desktop app with FreeCAD as its engine, and pluggable LLM providers"
 dynamic = ["readme"]
@@ -45,31 +45,31 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Amir-Parsian/cad-copilot"
-Documentation = "https://github.com/Amir-Parsian/cad-copilot#readme"
-Source = "https://github.com/Amir-Parsian/cad-copilot"
-Issues = "https://github.com/Amir-Parsian/cad-copilot/issues"
-Releases = "https://github.com/Amir-Parsian/cad-copilot/releases"
+Homepage = "https://github.com/Amir-Parsian/openfillet"
+Documentation = "https://github.com/Amir-Parsian/openfillet#readme"
+Source = "https://github.com/Amir-Parsian/openfillet"
+Issues = "https://github.com/Amir-Parsian/openfillet/issues"
+Releases = "https://github.com/Amir-Parsian/openfillet/releases"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
 window = ["pywebview>=4"]  # optional: the desktop app in a native window instead of a browser app window
 
 [project.scripts]
-cad-copilot = "cad_copilot.cli:main"
+openfillet = "openfillet.cli:main"
 
 [project.gui-scripts]
-cad-copilot-app = "cad_copilot.desktop.launcher:main"  # the desktop app, without a console window on Windows
+openfillet-app = "openfillet.desktop.launcher:main"  # the desktop app, without a console window on Windows
 
 # The wheel holds the whole package folder: code, the web app's static files, icons and any other data
 # (tests/test_packaging.py checks that nothing the app needs is left out).
 [tool.hatch.build.targets.wheel]
-packages = ["cad_copilot"]
+packages = ["openfillet"]
 core-metadata-version = "2.4"  # PEP 639 license fields; the newest version every index and installer reads
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "/cad_copilot", "/tests", "/bench", "/docs", "/InitGui.py", "/package.xml", "/install.sh", "/install.ps1",
+    "/openfillet", "/tests", "/bench", "/docs", "/InitGui.py", "/package.xml", "/install.sh", "/install.ps1",
     "/README.md", "/LICENSE",
 ]
 exclude = ["__pycache__", "*.py[cod]", "/docs/demo"]  # the demo film (7 MB) stays on GitHub
@@ -84,16 +84,16 @@ path = "README.md"
 # Images: from raw.githubusercontent.com, so PyPI shows them (a blob/ page is HTML, not the image).
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
 pattern = '!\[([^\]]*)\]\((?!https?://)([^)\s]+)\)'
-replacement = '![\1](https://raw.githubusercontent.com/Amir-Parsian/cad-copilot/main/\2)'
+replacement = '![\1](https://raw.githubusercontent.com/Amir-Parsian/openfillet/main/\2)'
 
 # Links to files in the repository and to sections of the README, made absolute for the PyPI page.
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
 pattern = '\]\((?!https?://|#|mailto:)([^)\s]+)\)'
-replacement = '](https://github.com/Amir-Parsian/cad-copilot/blob/main/\1)'
+replacement = '](https://github.com/Amir-Parsian/openfillet/blob/main/\1)'
 
 [[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
 pattern = '\]\(#([^)\s]+)\)'
-replacement = '](https://github.com/Amir-Parsian/cad-copilot#\1)'
+replacement = '](https://github.com/Amir-Parsian/openfillet#\1)'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

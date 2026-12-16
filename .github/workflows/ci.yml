@@ -31,7 +31,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install pytest pyflakes
-      - run: python -m pyflakes cad_copilot InitGui.py
+      - run: python -m pyflakes openfillet InitGui.py
       - run: python -m pytest -q tests --ignore=tests/freecad
 
   freecad:
@@ -66,11 +66,11 @@ jobs:
       - name: Desktop app finds FreeCAD and starts it as its engine
         if: ${{ !cancelled() }}
         run: |
-          python -m cad_copilot --config "$RUNNER_TEMP/app-config.json" --data "$RUNNER_TEMP/app-projects" --check \
+          python -m openfillet --config "$RUNNER_TEMP/app-config.json" --data "$RUNNER_TEMP/app-projects" --check \
             || { cat "$RUNNER_TEMP/app-projects/.app/engine.log"; exit 1; }
       - name: Benchmark replay (recorded cassettes, no API keys)
         if: ${{ !cancelled() }}
-        run: python -m cad_copilot bench --replay bench/cassettes --out bench-replay --jobs 2 --min-pass-rate 1
+        run: python -m openfillet bench --replay bench/cassettes --out bench-replay --jobs 2 --min-pass-rate 1
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -81,16 +81,16 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           node-version: "24"
-      - name: MCP Inspector (reference client) against `cad-copilot mcp`
+      - name: MCP Inspector (reference client) against `openfillet mcp`
         if: ${{ !cancelled() }}
         env:
-          CAD_COPILOT_CONFIG: ${{ runner.temp }}/config.json
+          OPENFILLET_CONFIG: ${{ runner.temp }}/config.json
         run: |
           set -euo pipefail
           inspect() {
             npx -y @modelcontextprotocol/inspector@2.17.0 --cli --cwd "$GITHUB_WORKSPACE" \
-              -e "FREECAD_LIB=$CONDA_PREFIX/lib" -e "CAD_COPILOT_CONFIG=$CAD_COPILOT_CONFIG" \
-              "$(which python)" -m cad_copilot mcp "$@"
+              -e "FREECAD_LIB=$CONDA_PREFIX/lib" -e "OPENFILLET_CONFIG=$OPENFILLET_CONFIG" \
+              "$(which python)" -m openfillet mcp "$@"
           }
           inspect --method tools/list | python -c "import json, sys; names = [t['name'] for t in json.load(sys.stdin)['tools']]; assert 'create_primitive' in names and 'set_view' not in names, names; print(len(names), 'tools')"
           inspect --save "$RUNNER_TEMP/model.FCStd" --method tools/call --tool-name create_primitive \
@@ -106,7 +106,7 @@ jobs:
       - name: GUI smoke test (chat panel inside FreeCAD)
         if: ${{ !cancelled() }}
         env:
-          CAD_COPILOT_ROOT: ${{ github.workspace }}
+          OPENFILLET_ROOT: ${{ github.workspace }}
           SMOKE_OUT: ${{ github.workspace }}/smoke
           QT_QPA_PLATFORM: xcb
         run: |
@@ -140,7 +140,7 @@ jobs:
       - run: python -m twine check --strict dist/*
       - name: The wheel holds everything the app needs
         env:
-          CAD_COPILOT_WHEEL: dist/*.whl
+          OPENFILLET_WHEEL: dist/*.whl
         run: python -m pytest -q tests/test_packaging.py
       - name: shellcheck install.sh
         if: runner.os == 'Linux'
@@ -153,14 +153,14 @@ jobs:
           for method in pipx venv files; do
             home="$RUNNER_TEMP/home-$method"
             mkdir -p "$home"
-            HOME="$home" CAD_COPILOT_SPEC="$wheel" CAD_COPILOT_METHOD="$method" CAD_COPILOT_INSTALL_FREECAD=no sh install.sh </dev/null
-            launcher="$home/.local/bin/cad-copilot"
-            [ "$method" = pipx ] && launcher="${PIPX_BIN_DIR:-$home/.local/bin}/cad-copilot"  # runners set PIPX_BIN_DIR
+            HOME="$home" OPENFILLET_SPEC="$wheel" OPENFILLET_METHOD="$method" OPENFILLET_INSTALL_FREECAD=no sh install.sh </dev/null
+            launcher="$home/.local/bin/openfillet"
+            [ "$method" = pipx ] && launcher="${PIPX_BIN_DIR:-$home/.local/bin}/openfillet"  # runners set PIPX_BIN_DIR
             HOME="$home" "$launcher" --version
             test "$(HOME="$home" "$launcher" tools | wc -l)" -gt 10
             # again: an upgrade in place, and PATH is not added twice
-            HOME="$home" CAD_COPILOT_SPEC="$wheel" CAD_COPILOT_METHOD="$method" CAD_COPILOT_INSTALL_FREECAD=no sh install.sh </dev/null >/dev/null
-            [ "$method" = pipx ] || test "$(grep -c 'CAD Copilot installer' "$home/.profile")" = 1
+            HOME="$home" OPENFILLET_SPEC="$wheel" OPENFILLET_METHOD="$method" OPENFILLET_INSTALL_FREECAD=no sh install.sh </dev/null >/dev/null
+            [ "$method" = pipx ] || test "$(grep -c 'OpenFillet installer' "$home/.profile")" = 1
           done
       - name: install.ps1 with each way of installing (no FreeCAD on the runner)
         if: runner.os == 'Windows'
@@ -169,15 +169,15 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $wheel = (Get-Item dist\*.whl).FullName
           foreach ($method in 'pipx', 'venv', 'files') {
-            $env:CAD_COPILOT_SPEC = $wheel
-            $env:CAD_COPILOT_METHOD = $method
-            $env:CAD_COPILOT_INSTALL_FREECAD = 'no'
-            $env:CAD_COPILOT_HOME = "$env:RUNNER_TEMP\app-$method"
-            $env:CAD_COPILOT_BIN_DIR = "$env:RUNNER_TEMP\bin-$method"
+            $env:OPENFILLET_SPEC = $wheel
+            $env:OPENFILLET_METHOD = $method
+            $env:OPENFILLET_INSTALL_FREECAD = 'no'
+            $env:OPENFILLET_HOME = "$env:RUNNER_TEMP\app-$method"
+            $env:OPENFILLET_BIN_DIR = "$env:RUNNER_TEMP\bin-$method"
             Get-Content -Raw install.ps1 | Invoke-Expression
             $pipxBin = if ($env:PIPX_BIN_DIR) { $env:PIPX_BIN_DIR } else { "$env:USERPROFILE\.local\bin" }
-            $launcher = if ($method -eq 'pipx') { "$pipxBin\cad-copilot.exe" } else { "$env:CAD_COPILOT_BIN_DIR\cad-copilot.cmd" }
+            $launcher = if ($method -eq 'pipx') { "$pipxBin\openfillet.exe" } else { "$env:OPENFILLET_BIN_DIR\openfillet.cmd" }
             $version = & $launcher --version
-            if ($LASTEXITCODE -ne 0 -or $version -notmatch 'cad-copilot \d') { throw "$method gave: $version" }
+            if ($LASTEXITCODE -ne 0 -or $version -notmatch 'openfillet \d') { throw "$method gave: $version" }
             Write-Host "$method -> $launcher -> $version"
           }

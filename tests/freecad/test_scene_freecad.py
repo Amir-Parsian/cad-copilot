@@ -5,10 +5,10 @@ import json
 import math
 import os
 
-from cad_copilot.scene.appearance import COLOR_PROPERTY
-from cad_copilot.scene.png import decode_png
-from cad_copilot.scene.raster import Camera, render
-from cad_copilot.scene.tessellate import get_scene
+from openfillet.scene.appearance import COLOR_PROPERTY
+from openfillet.scene.png import decode_png
+from openfillet.scene.raster import Camera, render
+from openfillet.scene.tessellate import get_scene
 
 DATA = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 
@@ -85,7 +85,7 @@ def test_cache_reuse_and_change_detection(doc, ctx):
         assert scene.object("Ball").positions is first.object("Ball").positions  # untouched: not tessellated again
     # a colour change keeps the triangles but changes the key
     before = get_scene(ctx)
-    from cad_copilot.scene.appearance import store_appearance
+    from openfillet.scene.appearance import store_appearance
 
     store_appearance(other, (1, 0, 0))
     after = get_scene(ctx)

@@ -16,18 +16,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from cad_copilot.config import Profile, Settings
-from cad_copilot.llm import ChatResponse, Message, ProviderConfig
-from cad_copilot.llm.base import Provider
-from cad_copilot.llm.http import CancelledError
-from cad_copilot.llm.types import STOP_END, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall, ToolResult
-from cad_copilot.scene.model import Scene, SceneObject
-from cad_copilot.scene.tree import design_tree
-from cad_copilot.tools import ToolContext, ToolError, ToolRegistry, build_registry
-from cad_copilot.tools.io_tools import resolve_path
-from cad_copilot.tools.registry import string
-from cad_copilot.web.server import content_disposition, make_server
-from cad_copilot.web.service import (
+from openfillet.config import Profile, Settings
+from openfillet.llm import ChatResponse, Message, ProviderConfig
+from openfillet.llm.base import Provider
+from openfillet.llm.http import CancelledError
+from openfillet.llm.types import STOP_END, STOP_TOOL_USE, StreamEvent, TextBlock, ToolCall, ToolResult
+from openfillet.scene.model import Scene, SceneObject
+from openfillet.scene.tree import design_tree
+from openfillet.tools import ToolContext, ToolError, ToolRegistry, build_registry
+from openfillet.tools.io_tools import resolve_path
+from openfillet.tools.registry import string
+from openfillet.web.server import content_disposition, make_server
+from openfillet.web.service import (
     COMMANDS_PREFIX,
     FreeCADWorker,
     ProjectService,
@@ -36,7 +36,7 @@ from cad_copilot.web.service import (
     download_name,
     transcript_entries,
 )
-from cad_copilot.web.store import Project, ProjectStore, StoreError, safe_filename
+from openfillet.web.store import Project, ProjectStore, StoreError, safe_filename
 
 
 # ----------------------------------------------------------------------
@@ -237,7 +237,7 @@ class Client:
     def request(self, method, path, body=None, data=None, headers=None, csrf=True):
         hdrs = dict(headers or {})
         if csrf and method != "GET":
-            hdrs["X-CAD-Copilot"] = "1"
+            hdrs["X-OpenFillet"] = "1"
         if body is not None:
             data = json.dumps(body).encode()
             hdrs["Content-Type"] = "application/json"
@@ -502,7 +502,7 @@ def test_tool_paths_stay_in_project_folder(tmp_path):
 
 def test_mutations_need_header_and_known_host(web):
     c = web.client
-    assert c.json("POST", "/api/projects", {"name": "x"}, csrf=False) == (403, {"error": "missing X-CAD-Copilot header"})
+    assert c.json("POST", "/api/projects", {"name": "x"}, csrf=False) == (403, {"error": "missing X-OpenFillet header"})
     status, res = c.json("GET", "/api/projects", headers={"Host": "evil.example:8765"})
     assert status == 403 and "host" in res["error"]
     assert c.json("GET", "/api/projects", headers={"Host": "localhost:1234"})[0] == 200
@@ -550,7 +550,7 @@ def test_a_refusal_reaches_a_client_that_is_still_sending(web):
 def test_static_files(web):
     c = web.client
     status, headers, body = c.request("GET", "/")
-    assert status == 200 and b"CAD Copilot" in body
+    assert status == 200 and b"OpenFillet" in body
     assert "script-src 'self'" in headers["Content-Security-Policy"]
     assert c.request("GET", "/static/app.js")[0] == 200
     assert c.request("GET", "/static/app.css")[2].startswith(b":root")
@@ -595,7 +595,7 @@ def test_chat_turn_runs_tools_on_freecad_thread_and_persists(web):
     assert events[-1]["status"] == "done" and [f["name"] for f in events[-1]["files"]] == ["base.step"]
 
     # FreeCAD work only ever ran on the worker thread
-    assert web.backend.threads == {"cad-copilot-freecad"}
+    assert web.backend.threads == {"openfillet-freecad"}
     # the model saw the document and the project files; manage_document is not offered on the web
     first = web.provider.requests[0][0].content[0].text
     assert "objects: base.step" in first and "Project files (relative paths" in first and "base.step" in first
@@ -799,13 +799,13 @@ def test_transcript_entries():
 
 
 def test_cli_serve_needs_freecad(monkeypatch, capsys):
-    import cad_copilot.cli as cli
+    import openfillet.cli as cli
 
     monkeypatch.delitem(sys.modules, "FreeCAD", raising=False)  # as from the installed command
     monkeypatch.setattr(cli, "find_freecad", lambda: False)
     monkeypatch.setattr(cli, "run_in_freecad", lambda args, argv: 7)  # without FreeCAD: run again inside it
     assert cli.main(["serve", "--port", "0"]) == 7
-    monkeypatch.setenv("CAD_COPILOT_ENGINE_ARGS", "[]")  # already inside the FreeCAD it started: no loop
+    monkeypatch.setenv("OPENFILLET_ENGINE_ARGS", "[]")  # already inside the FreeCAD it started: no loop
     assert cli.main(["serve", "--port", "0"]) == 2
     assert "FreeCAD could not be imported" in capsys.readouterr().err
 
@@ -840,7 +840,7 @@ def test_mesh_endpoint_etag_gzip_and_updates(web):
     # and undo changes it back
     c.json("POST", "/api/projects/%s/undo" % pid)
     assert c.request("GET", "/api/projects/%s/mesh" % pid, headers={"If-None-Match": etag})[0] == 304
-    assert web.backend.threads == {"cad-copilot-freecad"}
+    assert web.backend.threads == {"openfillet-freecad"}
     assert c.request("GET", "/api/projects/zzzzzzzzzzzz/mesh")[0] == 404
 
 
@@ -901,7 +901,7 @@ def test_damaged_model_without_backup_starts_empty_and_keeps_it(web):
 def test_check_fcstd(tmp_path):
     import zipfile
 
-    from cad_copilot.web.store import check_fcstd
+    from openfillet.web.store import check_fcstd
 
     path = str(tmp_path / "m.FCStd")
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -945,7 +945,7 @@ def test_tree_endpoint_etag_and_updates(web):
     # undo brings the first tree back
     c.json("POST", "/api/projects/%s/undo" % pid)
     assert c.request("GET", "/api/projects/%s/tree" % pid, headers={"If-None-Match": etag})[0] == 304
-    assert web.backend.threads == {"cad-copilot-freecad"}
+    assert web.backend.threads == {"openfillet-freecad"}
     assert c.request("GET", "/api/projects/zzzzzzzzzzzz/tree")[0] == 404
 
 
@@ -972,7 +972,7 @@ def test_properties_of_objects_faces_and_edges(web):
     assert web.backend.property_calls == calls == 4
     assert c.request("GET", "/api/projects/zzzzzzzzzzzz/properties?object=x")[0] == 404
     assert c.request("POST", url + "?object=bracket.step")[0] == 405
-    assert web.backend.threads == {"cad-copilot-freecad"}
+    assert web.backend.threads == {"openfillet-freecad"}
 
 
 def test_chat_with_selection_and_camera(web):
@@ -1062,7 +1062,7 @@ def test_toolbar_commands(web):
                                                                   "radius": "2"}})  # coerced like a model's call
     assert status == 200 and res["changed"] is True and res["result"]["created"]["name"] == "Fillet"
     assert model() == ["block.step", "tool:fillet"]
-    assert web.backend.threads == {"cad-copilot-freecad"}
+    assert web.backend.threads == {"openfillet-freecad"}
     assert c.json("POST", "/api/projects/%s/undo" % pid)[1]["undone"] == 1
     assert model() == ["block.step"] and web.service._runtimes[pid].commands == []
 
@@ -1115,7 +1115,7 @@ def test_toolbar_commands(web):
 
 
 def test_describe_command():
-    from cad_copilot.web.service import describe_command
+    from openfillet.web.service import describe_command
 
     assert describe_command("hole", {"object": "Body", "face": "Face6", "positions": [[1, 2, 3]], "through_all": True,
                                      "depth": None, "model_thread": False}, {"created": {"name": "Hole"}}) == \
@@ -1175,7 +1175,7 @@ def test_page_loads_the_ribbon(web):
     assert status == 200 and b"window.CopilotRibbon" in body
     assert set(re.findall(rb"https?://[^\"' ]+", body)) == {b"http://www.w3.org/2000/svg"}  # nothing remote
     # every tool the ribbon runs is one the server lets it run
-    from cad_copilot.web.service import COMMAND_TOOLS
+    from openfillet.web.service import COMMAND_TOOLS
     used = set(re.findall(rb'(?:tool: |exec\()"([a-z_]+)"', body))
     assert used and {u.decode() for u in used} <= set(COMMAND_TOOLS)
 
@@ -1185,7 +1185,7 @@ def test_page_loads_the_ribbon(web):
 # ----------------------------------------------------------------------
 
 def test_feature_catalog_names_every_tool():
-    from cad_copilot.web.features import BACKGROUND_TOOLS, FEATURES
+    from openfillet.web.features import BACKGROUND_TOOLS, FEATURES
 
     tools = {t.name for t in build_registry()}
     named = {t for f in FEATURES for t in f.tools}
@@ -1246,10 +1246,10 @@ class HeadlessCtx(ToolContext):
 
 
 def test_view_tools_without_gui(monkeypatch):
-    from cad_copilot.llm.types import ImageBlock
-    from cad_copilot.scene import tessellate
-    from cad_copilot.scene.png import decode_png
-    from cad_copilot.tools.document_tools import _selection
+    from openfillet.llm.types import ImageBlock
+    from openfillet.scene import tessellate
+    from openfillet.scene.png import decode_png
+    from openfillet.tools.document_tools import _selection
     from tests.test_scene import cube
 
     reg = build_registry()
