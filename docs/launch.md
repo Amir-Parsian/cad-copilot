@@ -1,7 +1,7 @@
 # Launch: repository metadata, release checklist and the name
 
-Everything here is prepared for the repository owner. Nothing in this file has been applied: no command
-below has been run, no setting changed, nothing published.
+For the repository owner. Done so far: the repository is renamed and has its description and topics. Still to
+do: the social preview, the release itself, and after it the website link.
 
 - [Repository metadata](#repository-metadata): description, website, topics and the `gh api` commands
 - [Social preview](#social-preview)
@@ -16,7 +16,7 @@ below has been run, no setting changed, nothing published.
 
 ## Repository metadata
 
-The repository has no description, website or topics yet. Proposed:
+The description and topics were set on 2026-12-16; the website is still empty.
 
 **Description** (GitHub allows up to 350 characters; this is 215):
 
@@ -32,7 +32,7 @@ the project gets a documentation site or its own domain later, point it there.)
 `mechanical-engineering`, `3d-modeling`, `parametric-design`, `cad-automation`, `engineering-drawings`,
 `techdraw`, `step`, `mcp`, `model-context-protocol`, `claude`, `openai`, `gemini`, `ollama`, `python`.
 
-Commands, for the owner to run once (they change the live repository):
+The commands, to set them again or change them (they change the live repository):
 
 ```bash
 gh api -X PATCH repos/Amir-Parsian/openfillet \
@@ -51,9 +51,6 @@ EOF
 gh api repos/Amir-Parsian/openfillet --jq '{description, homepage, topics}'
 ```
 
-Rename the repository to `openfillet` before running them (*Settings → General → Repository name*, or
-`gh repo rename openfillet`); GitHub redirects the old address.
-
 ## Social preview
 
 [`docs/images/social-preview.png`](images/social-preview.png) is 1280 × 640 (GitHub's recommended size,
@@ -63,25 +60,18 @@ regenerating the screenshots.
 
 ## Release checklist
 
-For 0.1.0, the first public release. Versions are in three places: `pyproject.toml`,
-`openfillet/__init__.py` (`__version__`) and `package.xml` (`<version>` and `<date>`, which the FreeCAD
-Addon Manager shows). They already say 0.1.0.
+For 0.1.0, the first public release. The version (`pyproject.toml`, `openfillet/__init__.py`, `package.xml`),
+the [changelog](../CHANGELOG.md) and the [release notes](release-notes-0.1.0.md) are ready.
 
-1. **Merge** the launch work and let CI pass on `main` (unit tests on Python 3.8 to 3.13, the FreeCAD
-   1.0 and latest jobs with the benchmark replay, the MCP Inspector check and the GUI smoke test).
-2. **Screenshots**: if the UI changed since they were made, regenerate them (see [Screenshots](#screenshots)),
-   look at every image, and commit them. Upload the new social preview.
-3. **Changelog**: in [`CHANGELOG.md`](../CHANGELOG.md), add what was merged since it was written to the 0.1.0
-   section, replace "Unreleased" in the `[0.1.0]` heading with the release date, and leave an empty
-   `[Unreleased]` section on top. Set `<date>` in `package.xml` to the same date.
-4. **Release notes**: check [`docs/release-notes-0.1.0.md`](release-notes-0.1.0.md) against what is merged
-   (the install lines depend on whether the PyPI release is ready) and remove its leading comment.
-5. **PyPI**: the release workflow that builds the wheel and sdist and publishes them to PyPI is being added
-   by the PyPI-packaging work (a separate change; see that workflow's header for its trigger and setup).
-   Before the first tag, register the project on PyPI as a *pending trusted publisher* for this repository
-   and that workflow, so no API token is needed. Optionally publish to TestPyPI first and
-   `pip install --index-url https://test.pypi.org/simple/ openfillet` in a clean virtual environment.
-6. **Tag** on the merged `main`:
+1. **PyPI and GitHub, once**: add the pending trusted publisher and the `pypi` environment
+   ([releasing.md](releasing.md#one-time-setup-repository-owner)). Without the publisher, the upload fails.
+2. **The name**: check it for trademarks ([below](#the-name-openfillet-formerly-cad-copilot)). After the
+   upload, PyPI, the tag and the release all carry it.
+3. **The date**: the changelog's `[0.1.0]` heading and `<date>` in `package.xml` say 2026-12-16. If you tag
+   on another day, change both.
+4. **CI** passes on `main`. The README already describes the published package (the PyPI badge and
+   `pipx install openfillet`), so tag soon after merging; until then the one-line installers use GitHub.
+5. **Tag** the merged `main`. This publishes to PyPI and creates the GitHub release:
 
    ```bash
    git switch main && git pull
@@ -89,25 +79,18 @@ Addon Manager shows). They already say 0.1.0.
    git push origin v0.1.0
    ```
 
-7. **GitHub release** (unless the release workflow creates it):
-
-   ```bash
-   gh release create v0.1.0 --title "OpenFillet 0.1.0" --notes-file docs/release-notes-0.1.0.md --verify-tag
-   ```
-
-8. **Check the published package** in a clean environment: `pip install openfillet`, `openfillet --version`,
+6. **Check the published package** in a clean environment: `pipx install openfillet`, `openfillet --version`,
    `openfillet --check` with FreeCAD installed, and the add-on install from the Addon Manager's custom
-   repository.
-9. **Repository metadata**: run the commands under [Repository metadata](#repository-metadata), add the
-   website once PyPI has the package, and uncomment the PyPI badge at the top of the README.
-10. **The FreeCAD name**: the README and the demo film name FreeCAD as the engine, in plain text and without
-    its logo, and the README says that OpenFillet is not affiliated with or endorsed by the FreeCAD
-    project. Check freecad.org (and the FreeCAD Project Association) for a trademark or branding policy, which
-    could not be reached from the environment these documents were written in, and follow it.
-11. **Optional, the owner's call**: list the add-on in FreeCAD's Addon Manager index (an *Addon - Addition* issue in
-    [FreeCAD/Addons](https://github.com/FreeCAD/Addons)), and announce it (FreeCAD forum,
-    r/FreeCAD, Show HN). Benchmark results from real models make a stronger announcement than claims; the
-    **Benchmark** workflow produces them with the repository's API keys.
+   repository. Look at the [PyPI page](https://pypi.org/project/openfillet/) and the release page.
+7. **The website**: run the `homepage` command under [Repository metadata](#repository-metadata).
+8. **The FreeCAD name**: the README and the demo film name FreeCAD as the engine, in plain text and without
+   its logo, and the README says that OpenFillet is not affiliated with or endorsed by the FreeCAD
+   project. Check freecad.org (and the FreeCAD Project Association) for a trademark or branding policy, which
+   could not be reached from the environment these documents were written in, and follow it.
+9. **Optional, the owner's call**: list the add-on in FreeCAD's Addon Manager index (an *Addon - Addition* issue in
+   [FreeCAD/Addons](https://github.com/FreeCAD/Addons)), and announce it (FreeCAD forum,
+   r/FreeCAD, Show HN). Benchmark results from real models make a stronger announcement than claims; the
+   **Benchmark** workflow produces them with the repository's API keys.
 
 ## Screenshots
 
@@ -142,8 +125,8 @@ animation about 220 KB); keep it that way.
 
 [`docs/demo/openfillet-demo.mp4`](demo/openfillet-demo.mp4) (1920 × 1080, 1 min 48 s, about 7 MB, no
 sound) is the one to post in an announcement, on the release page or in a talk;
-[`docs/demo/poster.png`](demo/poster.png) is its preview image, and the README shows it linked to the
-film. It tells one story in six captioned steps:
+[`docs/demo/poster.png`](demo/poster.png) is its preview image. The README shows a shorter, animated
+version linked to the film ([`docs/demo/preview.webp`](demo/preview.webp), from the web cut below). It tells one story in six captioned steps:
 
 1. one sentence becomes a pillow block for a 6204 bearing (base, bolt holes, housing, seat, bore, grey
    cast iron, 2.10 kg), built tool call by tool call;
@@ -183,9 +166,9 @@ python3 tools/demo/make_demo.py --compose /tmp/demo-take   # compose again from 
 Watch the whole film before committing it.
 
 **Playing it on GitHub.** GitHub does not play a video file that is committed to the repository inside
-the README: the README shows the poster, and the link opens the file's page, where it can be downloaded.
-For a player inline in the README, the owner can drag the MP4 into the README editor on github.com (it is
-uploaded as a `user-attachments` link) and put that link on a line of its own in place of the poster. The
+the README, but it does play an animated image, so the README shows `preview.webp`, and the link opens the
+film's page. For a player with controls inline in the README, the owner can drag the MP4 into the README editor on github.com (it is
+uploaded as a `user-attachments` link) and put that link on a line of its own in place of the preview. The
 same upload works in a release's notes and in issues.
 
 ## Short cuts for LinkedIn and a website
@@ -203,10 +186,12 @@ Nothing is added to the app's own picture.
 | `docs/demo/openfillet-square.mp4` | 1080 × 1080, H.264, silent AAC track | places that crop to a square |
 | `docs/demo/openfillet-web.mp4`, `.webm` | 1600 × 900, no sound track | a muted, looping video on a website |
 | `docs/demo/openfillet-web-poster.jpg` | 1600 × 900 | the website video's first frame |
+| `docs/demo/preview.webp` | 960 × 540, animated, about 4 MB | the top of the README and the release page |
 
 ```bash
 python3 tools/demo/make_social.py                         # every version (about 3 minutes)
 python3 tools/demo/make_social.py --only linkedin         # one of: linkedin, square, web
+python3 tools/demo/make_social.py --preview               # only preview.webp, from the web cut
 python3 tools/demo/make_social.py --stills /tmp/stills    # a frame from every scene, to check the crops
 ```
 

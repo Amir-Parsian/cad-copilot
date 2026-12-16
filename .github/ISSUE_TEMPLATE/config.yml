@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Installing and finding FreeCAD
+    url: https://github.com/Amir-Parsian/openfillet/blob/main/docs/install.md
+    about: What the installers do, their options and how to uninstall.
+  - name: Setting up a model
+    url: https://github.com/Amir-Parsian/openfillet#set-up-a-model
+    about: API keys, local models with Ollama, and context windows.

@@ -1,0 +1,54 @@
+name: Bug report
+description: Something crashed, failed or built the wrong geometry
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. Please remove API keys and anything private before you post: issues are public.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Add a screenshot if it helps. For wrong geometry, say which dimension or feature is wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      description: The request you typed, word for word, and the steps before it. Attach the model or file if you can share it.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where were you using it?
+      options:
+        - Desktop app
+        - FreeCAD add-on
+        - Web server (openfillet serve)
+        - MCP client
+        - Command line
+        - Installer
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and provider
+      placeholder: for example Claude through Anthropic, or a local model through Ollama
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: What `openfillet --version` and `openfillet --check` print, and your operating system. Shorten paths that show your name.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Error message or log
+      description: If FreeCAD did not start, its output is in `.app/engine.log` in the projects folder.
+      render: text

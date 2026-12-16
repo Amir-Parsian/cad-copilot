@@ -60,7 +60,7 @@ def test_changelog_follows_keep_a_changelog():
     defined = set(re.findall(r"^\[([^\]]+)\]: https://", text, re.M))
     for ref in set(re.findall(r"\[(#\d+)\]", text)) | set(headings):
         assert ref in defined, ref
-    # every merged pull request so far is in 0.1.0
+    # every pull request that built 0.1.0 is in it
     for n in range(1, 19):
         assert "[#%d]" % n in text, n
     version = re.search(r'^version = "([^"]+)"', read("pyproject.toml"), re.M).group(1)
@@ -129,6 +129,33 @@ def test_showcase_calls_are_valid_tool_calls(showcase):
         assert name in reg, name
         reg.prepare(ToolCall("c%d" % i, name, args))  # raises on a schema mismatch
     assert len(showcase.PROMPTS) == 3
+
+
+def test_readme_preview_is_an_animation():
+    """GitHub plays an animated image at the top of the README, but not a video from the repository."""
+    readme = read("README.md")
+    assert readme.index("docs/demo/preview.webp") < readme.index("docs/images/hero.png")
+    path = os.path.join(ROOT, "docs", "demo", "preview.webp")
+    if not os.path.isdir(os.path.dirname(path)):
+        pytest.skip("the source distribution leaves the films out (pyproject.toml)")
+    with open(path, "rb") as fh:
+        head = fh.read(21)
+    assert head[:4] == b"RIFF" and head[8:16] == b"WEBPVP8X" and head[20] & 0x02  # the animation flag
+    assert os.path.getsize(path) < 5 * 1024 * 1024, "the README loads it on every visit"
+
+
+def test_release_is_dated_and_has_notes():
+    """The changelog, package.xml and the notes the release workflow publishes agree on the version."""
+    version = re.search(r'^version = "([^"]+)"', read("pyproject.toml"), re.M).group(1)
+    dated = re.search(r"^## \[%s\] - (\d{4}-\d\d-\d\d)$" % re.escape(version), read("CHANGELOG.md"), re.M)
+    assert dated, "the changelog's section for %s needs a date" % version
+    if not re.search(r"a|b|rc|dev", version):  # a pre-release keeps the manifest of the release it leads to
+        manifest = read("package.xml")
+        assert "<version>%s</version>" % version in manifest
+        assert "<date>%s</date>" % dated.group(1) in manifest
+    notes = os.path.join(ROOT, "docs", "release-notes-%s.md" % version)
+    if os.path.isfile(notes):
+        assert "<!--" not in read("docs", "release-notes-%s.md" % version), "a draft's comment is still there"
 
 
 def test_demo_film_is_in_the_repository():
