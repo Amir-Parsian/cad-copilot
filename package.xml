@@ -3,7 +3,7 @@
   <name>OpenFillet</name>
   <description>An AI copilot in a chat panel: it models, edits and inspects geometry through a large language model of your choice (Anthropic Claude, OpenAI, Google Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-compatible API).</description>
   <version>0.1.0</version>
-  <date>2026-12-16</date>
+  <date>2026-12-19</date>
   <maintainer email="noreply@github.com">Amir-Parsian</maintainer>
   <license file="LICENSE">MIT</license>
   <url type="repository" branch="main">https://github.com/Amir-Parsian/openfillet</url>

@@ -8,7 +8,7 @@ tool names and the MCP surface; such changes are listed under **Changed** or **R
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-16
+## [0.1.0] - 2026-12-19
 
 The first public release. The app, its tools and the add-on came with pull requests #1 to #18, and most of
 what follows them in this list with [#20], which closed the gaps found in a review of the product.

@@ -67,7 +67,7 @@ the [changelog](../CHANGELOG.md) and the [release notes](release-notes-0.1.0.md)
    ([releasing.md](releasing.md#one-time-setup-repository-owner)). Without the publisher, the upload fails.
 2. **The name**: check it for trademarks ([below](#the-name-openfillet-formerly-cad-copilot)). After the
    upload, PyPI, the tag and the release all carry it.
-3. **The date**: the changelog's `[0.1.0]` heading and `<date>` in `package.xml` say 2026-12-16. If you tag
+3. **The date**: the changelog's `[0.1.0]` heading and `<date>` in `package.xml` say 2026-12-19. If you tag
    on another day, change both.
 4. **CI** passes on `main`. The README already describes the published package (the PyPI badge and
    `pipx install openfillet`), so tag soon after merging; until then the one-line installers use GitHub.
