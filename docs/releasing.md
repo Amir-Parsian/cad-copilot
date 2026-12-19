@@ -40,7 +40,9 @@ workflow through GitHub's OpenID Connect token, so no PyPI API token is created 
    A pre-release (`0.1.0a1`, `0.2.0rc1`) is the exception: `package.xml` keeps the version of the release
    it leads to. FreeCAD's Addon Manager reads a suffix as newer than the plain version (0.1.0 < 0.1.0a1),
    so with the suffix in the manifest the release itself would look like a step back. Add a section for
-   the version to `CHANGELOG.md` (`tests/test_launch_assets.py` looks for it).
+   the version to `CHANGELOG.md` (`tests/test_launch_assets.py` looks for it), with the day of the tag as its
+   date, and set the same `<date>` in `package.xml`. To write the GitHub release's text yourself, put it in
+   `docs/release-notes-X.Y.Z.md`.
 2. Optional: *Actions → Release → Run workflow* with *publish: testpypi*, then try it:
    `pipx install --index-url https://test.pypi.org/simple/ openfillet`.
 3. Tag and push the tag:
@@ -59,8 +61,9 @@ The workflow then:
   `openfillet install-freecad` on a runner without FreeCAD), and checks the wheel holds every file of the
   package (`tests/test_packaging.py`);
 - publishes to PyPI (environment `pypi`, waiting for your approval if you set a reviewer);
-- creates the GitHub release `vX.Y.Z` with generated notes and the sdist and wheel attached (tags with
-  `a`, `b`, `rc` or `dev` become pre-releases).
+- creates the GitHub release `vX.Y.Z` with the sdist and wheel attached and the text of
+  `docs/release-notes-X.Y.Z.md`, or generated notes when there is no such file (tags with `a`, `b`, `rc` or
+  `dev` become pre-releases).
 
 A version can be uploaded to PyPI only once. If something is wrong after publishing, fix it and release
 the next version (yanking the bad one on PyPI if needed).

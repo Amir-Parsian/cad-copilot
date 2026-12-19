@@ -154,6 +154,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4  # for the release notes
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: dist
@@ -165,10 +168,15 @@ jobs:
         run: |
           pre=""
           case "$TAG" in *a[0-9]*|*b[0-9]*|*rc[0-9]*|*dev*) pre="--prerelease" ;; esac
+          # the written notes for this version, or a list of the merged pull requests when there are none
+          if [ -f "docs/release-notes-${TAG#v}.md" ]; then
+            notes=(--notes-file "docs/release-notes-${TAG#v}.md")
+          else
+            notes=(--generate-notes --notes "Install: \`pipx install openfillet==${TAG#v}\` or \`uv tool install openfillet==${TAG#v}\` (https://pypi.org/project/openfillet/${TAG#v}/)")
+          fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes $pre \
-              --title "OpenFillet ${TAG#v}" \
-              --notes "Install: \`pipx install openfillet==${TAG#v}\` or \`uv tool install openfillet==${TAG#v}\` (https://pypi.org/project/openfillet/${TAG#v}/)"
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag $pre \
+              --title "OpenFillet ${TAG#v}" "${notes[@]}"
           fi

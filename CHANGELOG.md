@@ -8,19 +8,70 @@ tool names and the MCP surface; such changes are listed under **Changed** or **R
 
 ## [Unreleased]
 
-Launch-readiness work: fixes for the 15 gaps found in a review of the product.
+## [0.1.0] - 2026-12-19
+
+The first public release. The app, its tools and the add-on came with pull requests #1 to #18, and most of
+what follows them in this list with [#20], which closed the gaps found in a review of the product.
 
 ### Added
 
+- **The copilot and its CAD tools** ([#1]): an agent loop that drives FreeCAD through 64 tools (inspect,
+  sketch, extrude/pad, pocket, revolve, loft, sweep, primitives, booleans, fillet, chamfer, shell,
+  patterns, transforms, parameters and expressions, STEP/IGES/BREP/STL/OBJ/3MF import and export,
+  screenshots, `run_python` with approval, FreeCAD API lookup). Tools detect Part versus PartDesign and
+  create the matching feature. Every change runs in its own undo transaction and is rolled back if the
+  feature fails or the shape is invalid; **Undo turn** reverts a whole request.
+- **Providers** ([#1], [#19]): Anthropic Messages, OpenAI Responses and Chat Completions, Google Gemini and any
+  OpenAI-compatible API (OpenRouter, Groq, DeepSeek, Mistral, xAI, Together, Azure OpenAI, Ollama, LM
+  Studio, vLLM, llama.cpp), standard library HTTP and SSE only. Profiles can be switched mid-conversation.
+- **The FreeCAD add-on** ([#1]): a chat panel docked in FreeCAD, with streaming replies, tool calls you can
+  expand, settings and transcripts; a headless CLI for `freecadcmd`.
+- **The web app** ([#3]): projects, uploads of STEP, IGES, BREP, STL, OBJ, 3MF, PLY and FCStd files, chat
+  turns that keep running when the page is closed, and downloads of the changed model in any format
+  under the uploaded file's name.
+- **3D view in the web app** ([#4]): a WebGL viewer that follows every change, face and edge picking that is
+  sent with the next message, standard views, and a server-side `capture_view` that renders the model
+  without FreeCAD's GUI for vision models.
+- **Hole tool** ([#5]): clearance, tapped, counterbored and countersunk holes for metric screws M1.6 to M24,
+  sized from ISO tables ([docs/holes.md](docs/holes.md)).
+- **Long conversations** ([#6]): old screenshots and tool results are trimmed and older turns summarized for
+  the model as a conversation nears the context window; the transcript keeps everything.
+- **Benchmark** ([#7], [#20]): 47 CAD tasks with geometric checks (33 basic, 14 advanced), record and
+  replay of provider exchanges (cassettes), reports, and a manual GitHub workflow for real models
+  ([docs/benchmark.md](docs/benchmark.md)).
+- **Assemblies** ([#9]): parts as links, joints through FreeCAD's Assembly workbench, collision and
+  clearance checks, bills of materials ([docs/assemblies.md](docs/assemblies.md)).
+- **Materials, mass and inertia** ([#11]): a table of common metals, plastics and woods plus FreeCAD's
+  material library, saved in the document; mass, centre of mass and inertia ([docs/materials.md](docs/materials.md)).
+- **DXF and SVG** ([#12]): 2D drawings import as sketches; faces, sections and projections export as DXF or
+  SVG for laser, waterjet, plasma and CNC-router cutting ([docs/dxf-svg.md](docs/dxf-svg.md)).
+- **Engineering drawings** ([#10]): TechDraw pages on ISO sheets with a filled-in title block, first- or
+  third-angle views, overall dimensions, hole callouts and positions, section views; PDF, SVG and DXF
+  export, also without the GUI ([docs/drawings.md](docs/drawings.md)).
+- **MCP server** ([#8]): `openfillet mcp` for Claude Desktop, Claude Code, Cursor and other MCP clients,
+  headless, or in an open FreeCAD window through the add-on's MCP listener and a relay.
+- **The desktop app** ([#13]): `openfillet` opens OpenFillet's own window and runs FreeCAD in the
+  background as its engine; it finds FreeCAD, restarts it after a crash, and keeps the engine private to
+  the session with a token.
+- **Design tree** ([#15]): the model's features in the sidebar, as in FreeCAD's tree; select, highlight
+  and hide objects from it.
+- **Collapsible files panel** ([#14]).
+- **Search (Ctrl+K)** ([#16]): commands, what the copilot can do, projects, objects and files, with typo
+  tolerance.
+- **Properties panel** ([#17]): the properties of a picked face, edge or object, including the parameters
+  and expressions that drive it.
+- **Command ribbon** ([#18]): commands for the selection (fillet, chamfer, hole, shell, extrude, pocket,
+  material, colour, mass, measure, delete, view) that run as undoable steps, plus suggested requests.
 - **One-line install**: `install.sh` (Linux, macOS) and `install.ps1` (Windows) install OpenFillet
   without root through pipx, uv or a private venv, and offer to download FreeCAD;
   `openfillet install-freecad` downloads FreeCAD's latest release for this computer and checks its
-  SHA-256. Packaged for PyPI as `openfillet`, with a release workflow that publishes through Trusted
+  SHA-256. Running it again upgrades. Packaged for PyPI as `openfillet`, with a release workflow that publishes through Trusted
   Publishing ([docs/install.md](docs/install.md), [docs/releasing.md](docs/releasing.md)).
-- **Benchmark results you can publish**: an advanced tier of tasks next to the 33 basic ones,
-  `openfillet bench --table` for a Markdown pass-rate table by model ([docs/results.md](docs/results.md)),
+- **Benchmark results you can publish**: `openfillet bench --table` for a Markdown pass-rate table by model ([docs/results.md](docs/results.md)),
   and a CADGenBench adapter that packages a submission without uploading it
   ([docs/cadgenbench.md](docs/cadgenbench.md)).
+- **Linux, macOS and Windows**: CI runs the unit tests and the installers on all three. The integration tests
+  with FreeCAD run on Linux.
 - **Demo film**: [`docs/demo/openfillet-demo.mp4`](docs/demo/openfillet-demo.mp4), 1 min 48 s of the
   real app: a pillow block from one sentence, changed in place, checked for milling and fixed by hand,
   drawn with a section and downloaded as STEP. `tools/demo/make_demo.py` records it again
@@ -53,12 +104,13 @@ Launch-readiness work: fixes for the 15 gaps found in a review of the product.
   kept on reload; Markdown numbered lists render correctly.
 - **The add-on catches up with the app**: projects, the command ribbon, an editable properties panel and
   Ctrl+K search in the FreeCAD panel ([docs/addon-panel.md](docs/addon-panel.md)).
-- **Launch assets**: README screenshots and a demo animation (made by `tools/screenshots/`), this
-  changelog, release notes and a launch guide ([docs/launch.md](docs/launch.md)).
+- **For contributors**: [CONTRIBUTING.md](CONTRIBUTING.md), and forms for bug reports and feature requests.
 
 ### Changed
 
-- **The project is now called OpenFillet** (it was CAD Copilot): the command is `openfillet`, the Python
+For anyone who used the project from GitHub before this release:
+
+- **The project is now called OpenFillet** ([#24]; it was CAD Copilot): the command is `openfillet`, the Python
   package `openfillet` and the environment variables `OPENFILLET_...`. Settings, projects and saved API keys
   from before the rename stay in use. Uninstall the old `cad-copilot` package or add-on folder yourself, and
   point MCP clients at `openfillet mcp`.
@@ -70,64 +122,6 @@ Launch-readiness work: fixes for the 15 gaps found in a review of the product.
 - A project is locked while the app or the add-on has it open.
 - Run with `--window none`, the app reports an engine that keeps stopping on standard error only; it no
   longer opens a page in the browser of a computer that nobody may be looking at.
-
-## [0.1.0] - Unreleased
-
-The first public release. Everything merged up to now (pull requests #1 to #18). When the tag is made, replace
-"Unreleased" in this heading with the date, and add the launch-readiness work merged alongside it
-(see [docs/launch.md](docs/launch.md#release-checklist)).
-
-### Added
-
-- **The copilot and its CAD tools** ([#1]): an agent loop that drives FreeCAD through about 50 tools (inspect,
-  sketch, extrude/pad, pocket, revolve, loft, sweep, primitives, booleans, fillet, chamfer, shell,
-  patterns, transforms, parameters and expressions, STEP/IGES/BREP/STL/OBJ/3MF import and export,
-  screenshots, `run_python` with approval, FreeCAD API lookup). Tools detect Part versus PartDesign and
-  create the matching feature. Every change runs in its own undo transaction and is rolled back if the
-  feature fails or the shape is invalid; **Undo turn** reverts a whole request.
-- **Providers** ([#1]): Anthropic Messages, OpenAI Chat Completions, Google Gemini and any
-  OpenAI-compatible API (OpenRouter, Groq, DeepSeek, Mistral, xAI, Together, Azure OpenAI, Ollama, LM
-  Studio, vLLM, llama.cpp), standard library HTTP and SSE only. Profiles can be switched mid-conversation.
-- **The FreeCAD add-on** ([#1]): a chat panel docked in FreeCAD, with streaming replies, tool calls you can
-  expand, settings and transcripts; a headless CLI for `freecadcmd`.
-- **The web app** ([#3]): projects, uploads of STEP, IGES, BREP, STL, OBJ, 3MF, PLY and FCStd files, chat
-  turns that keep running when the page is closed, and downloads of the changed model in any format
-  under the uploaded file's name.
-- **3D view in the web app** ([#4]): a WebGL viewer that follows every change, face and edge picking that is
-  sent with the next message, standard views, and a server-side `capture_view` that renders the model
-  without FreeCAD's GUI for vision models.
-- **Hole tool** ([#5]): clearance, tapped, counterbored and countersunk holes for metric screws M1.6 to M24,
-  sized from ISO tables ([docs/holes.md](docs/holes.md)).
-- **Long conversations** ([#6]): old screenshots and tool results are trimmed and older turns summarized for
-  the model as a conversation nears the context window; the transcript keeps everything.
-- **Benchmark** ([#7]): 33 CAD tasks with geometric checks, record and replay of provider exchanges
-  (cassettes), reports, and a manual GitHub workflow for real models ([docs/benchmark.md](docs/benchmark.md)).
-- **Assemblies** ([#9]): parts as links, joints through FreeCAD's Assembly workbench, collision and
-  clearance checks, bills of materials ([docs/assemblies.md](docs/assemblies.md)).
-- **Materials, mass and inertia** ([#11]): a table of common metals, plastics and woods plus FreeCAD's
-  material library, saved in the document; mass, centre of mass and inertia ([docs/materials.md](docs/materials.md)).
-- **DXF and SVG** ([#12]): 2D drawings import as sketches; faces, sections and projections export as DXF or
-  SVG for laser, waterjet, plasma and CNC-router cutting ([docs/dxf-svg.md](docs/dxf-svg.md)).
-- **Engineering drawings** ([#10]): TechDraw pages on ISO sheets with a filled-in title block, first- or
-  third-angle views, overall dimensions, hole callouts and positions, section views; PDF, SVG and DXF
-  export, also without the GUI ([docs/drawings.md](docs/drawings.md)).
-- **MCP server** ([#8]): `openfillet mcp` for Claude Desktop, Claude Code, Cursor and other MCP clients,
-  headless, or in an open FreeCAD window through the add-on's MCP listener and a relay.
-- **The desktop app** ([#13]): `openfillet` opens OpenFillet's own window and runs FreeCAD in the
-  background as its engine; it finds FreeCAD, restarts it after a crash, and keeps the engine private to
-  the session with a token.
-- **Design tree** ([#15]): the model's features in the sidebar, as in FreeCAD's tree; select, highlight
-  and hide objects from it.
-- **Collapsible files panel** ([#14]).
-- **Search (Ctrl+K)** ([#16]): commands, what the copilot can do, projects, objects and files, with typo
-  tolerance.
-- **Properties panel** ([#17]): the properties of a picked face, edge or object, including the parameters
-  and expressions that drive it.
-- **Command ribbon** ([#18]): commands for the selection (fillet, chamfer, hole, shell, extrude, pocket,
-  material, colour, mass, measure, delete, view) that run as undoable steps, plus suggested requests.
-
-### Changed
-
 - The chat panel wraps long lines in the transcript ([#2]).
 
 ### Security
@@ -136,16 +130,11 @@ The first public release. Everything merged up to now (pull requests #1 to #18).
   requests; the desktop app's engine also needs a per-start session token ([#3], [#13]).
 - `run_python` asks before running, and file tools are confined to the project folder in the app
   ([#1], [#3]).
-
-## [0.1.0a1] - 2026-12-15
-
-A pre-release of 0.1.0 on PyPI: `main` as it is on this date, with everything listed above. It makes
-`openfillet` installable with `pipx` and `uv` before the 0.1.0 release. The add-on's `package.xml` stays
-at 0.1.0 ([docs/releasing.md](docs/releasing.md#each-release)).
+- `openfillet serve` needs a session token too, and a profile's saved API key is dropped when its address
+  moves to another server.
 
 [Unreleased]: https://github.com/Amir-Parsian/openfillet/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Amir-Parsian/openfillet/releases/tag/v0.1.0
-[0.1.0a1]: https://github.com/Amir-Parsian/openfillet/releases/tag/v0.1.0a1
 [#1]: https://github.com/Amir-Parsian/openfillet/pull/1
 [#2]: https://github.com/Amir-Parsian/openfillet/pull/2
 [#3]: https://github.com/Amir-Parsian/openfillet/pull/3
@@ -164,3 +153,6 @@ at 0.1.0 ([docs/releasing.md](docs/releasing.md#each-release)).
 [#16]: https://github.com/Amir-Parsian/openfillet/pull/16
 [#17]: https://github.com/Amir-Parsian/openfillet/pull/17
 [#18]: https://github.com/Amir-Parsian/openfillet/pull/18
+[#19]: https://github.com/Amir-Parsian/openfillet/pull/19
+[#20]: https://github.com/Amir-Parsian/openfillet/pull/20
+[#24]: https://github.com/Amir-Parsian/openfillet/pull/24

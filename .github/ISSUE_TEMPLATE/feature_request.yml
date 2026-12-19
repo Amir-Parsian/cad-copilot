@@ -1,0 +1,22 @@
+name: Feature request
+description: Something OpenFillet should do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: The part or the job, not only the feature. An example request you would type is ideal.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should OpenFillet do?
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it now?
+      description: By hand in FreeCAD, in another CAD program, or not at all.

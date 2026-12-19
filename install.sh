@@ -62,8 +62,19 @@ find_python() {
 # the ways to install
 # ---------------------------------------------------------------------------------------------------
 
-with_pipx() {
+pipx_install() {
     if [ -n "$PYTHON" ]; then pipx install --force --python "$PYTHON" "$1"; else pipx install --force "$1"; fi
+}
+
+with_pipx() {
+    pipx_install "$1" && return 0
+    # An installed copy that pipx can no longer use is replaced: its Python is gone, or pipx (1.21) does not
+    # reuse it because others may write to its folder, as with python.org's Python on macOS. A copy that
+    # still works stays, whatever else went wrong.
+    pipx list --short 2>/dev/null | grep -q '^openfillet ' || return 1
+    pipx runpip openfillet --version >/dev/null 2>&1 && return 1
+    say "pipx cannot update the installed copy; replacing it ..."
+    pipx uninstall openfillet && pipx_install "$1"
 }
 
 with_uv() {

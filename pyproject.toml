@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "openfillet"
-version = "0.1.0a1"
+version = "0.1.0"
 description = "AI CAD copilot: a desktop app with FreeCAD as its engine, and pluggable LLM providers"
 dynamic = ["readme"]
 license = "MIT"
@@ -49,6 +49,7 @@ Homepage = "https://github.com/Amir-Parsian/openfillet"
 Documentation = "https://github.com/Amir-Parsian/openfillet#readme"
 Source = "https://github.com/Amir-Parsian/openfillet"
 Issues = "https://github.com/Amir-Parsian/openfillet/issues"
+Changelog = "https://github.com/Amir-Parsian/openfillet/blob/main/CHANGELOG.md"
 Releases = "https://github.com/Amir-Parsian/openfillet/releases"
 
 [project.optional-dependencies]
@@ -70,9 +71,9 @@ core-metadata-version = "2.4"  # PEP 639 license fields; the newest version ever
 [tool.hatch.build.targets.sdist]
 include = [
     "/openfillet", "/tests", "/bench", "/docs", "/InitGui.py", "/package.xml", "/install.sh", "/install.ps1",
-    "/README.md", "/LICENSE",
+    "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/LICENSE",
 ]
-exclude = ["__pycache__", "*.py[cod]", "/docs/demo"]  # the demo film (7 MB) stays on GitHub
+exclude = ["__pycache__", "*.py[cod]", "/docs/demo"]  # the demo films stay on GitHub
 core-metadata-version = "2.4"
 
 [tool.hatch.metadata.hooks.fancy-pypi-readme]

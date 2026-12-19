@@ -1,37 +1,48 @@
 # OpenFillet
 
+[![PyPI](https://img.shields.io/pypi/v/openfillet.svg)](https://pypi.org/project/openfillet/)
 [![CI](https://github.com/Amir-Parsian/openfillet/actions/workflows/ci.yml/badge.svg)](https://github.com/Amir-Parsian/openfillet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
-<!-- After the first PyPI release:
-[![PyPI](https://img.shields.io/pypi/v/openfillet.svg)](https://pypi.org/project/openfillet/)
--->
 
 **Say what the part should be; the copilot builds it in FreeCAD as real, editable CAD, one undo step at a
 time, with the model of your choice.**
 
-![The OpenFillet desktop app: the chat that built a mounting plate and its drawing, two edges picked in
-the 3D view with the Fillet and Chamfer commands above them, and their properties in the sidebar](docs/images/hero.png)
+[![One sentence becomes a pillow-block bearing housing; the bearing is changed in place, the part is checked
+for CNC milling and fixed by hand, a drawing with a section is made, and the part is cut open in the 3D
+view](docs/demo/preview.webp)](docs/demo/openfillet-demo.mp4)
 
-<sub>The desktop app with FreeCAD as its engine. The model's side of this conversation is a scripted replay
-([tools/screenshots](tools/screenshots/make_screenshots.py)); the geometry, the drawing and the window are
-real.</sub>
+<sub>Recorded in the real app with a real FreeCAD; the model's replies are a scripted replay
+([tools/demo](tools/demo/make_demo.py)). [Watch the whole film (1 min 48 s)](docs/demo/openfillet-demo.mp4).</sub>
 
-**Watch the demo (1 min 48 s):** [![One sentence becomes a pillow-block bearing housing; the bearing is
-changed in place, the part is checked for CNC milling and fixed by hand, a drawing with a section is made,
-and the part is cut open in the 3D view](docs/demo/poster.png)](docs/demo/openfillet-demo.mp4)
+**Install** on Linux or macOS, then run `openfillet`:
 
-<sub>A pillow block for a 6204 bearing from one sentence, changed to a 6206 in place, checked for 3-axis
-milling from the ribbon (two sharp corners), filleted by hand from two edges picked in the 3D view, drawn
-on A3 with a section through the bore, cut open with a section plane and downloaded as STEP. Recorded in
-the real app with FreeCAD; the model's replies are a scripted replay
-([tools/demo](tools/demo/make_demo.py)).</sub>
+```bash
+curl -LsSf https://raw.githubusercontent.com/Amir-Parsian/openfillet/main/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Amir-Parsian/openfillet/main/install.ps1 | iex"
+```
+
+Or `pipx install openfillet`. The installer offers to download FreeCAD if you don't have it, and **Open sample
+project** on the first screen plays a recorded demo without an API key. More: [Install and
+start](#install-and-start), [Set up a model](#set-up-a-model), [Use from an MCP client](#use-from-an-mcp-client).
 
 An AI CAD copilot with its own interface and [FreeCAD](https://www.freecad.org) as the engine in the
 background. Describe a part in plain language, and the copilot builds or changes it through FreeCAD
 tools. It sketches, extrudes, pockets, fillets, applies booleans, assigns materials, measures mass and
 exports, and it makes dimensioned 2D drawings (PDF, SVG, DXF). Every step is one undo step, and it can
 check its own work by measuring the geometry and looking at the 3D view.
+
+![The OpenFillet desktop app: the chat that built a mounting plate and its drawing, two edges picked in
+the 3D view with the Fillet and Chamfer commands above them, and their properties in the sidebar](docs/images/hero.png)
+
+<sub>The desktop app. The model's side of this conversation is a scripted replay
+([tools/screenshots](tools/screenshots/make_screenshots.py)); the geometry, the drawing and the window are
+real.</sub>
 
 OpenFillet is a desktop app: you start `openfillet`, and a window opens with your projects, the chat
 and a 3D view. FreeCAD must be installed, but you never see it: the app finds it, starts it without its
@@ -179,17 +190,14 @@ pipx install openfillet          # or: uv tool install openfillet
 openfillet install-freecad       # only if you don't have FreeCAD yet
 ```
 
-(Until the first release is on PyPI, the one-line installers install from GitHub, and
-`pipx install git+https://github.com/Amir-Parsian/openfillet` does the same.)
-
 OpenFillet uses [FreeCAD](https://www.freecad.org/downloads.php) 0.21 or newer as its engine (1.0+
 recommended; assembly joints need 1.0+). `openfillet install-freecad` downloads FreeCAD's latest
 release from FreeCAD's GitHub, checks the download against the SHA-256 digest GitHub lists for it and
 installs it for you alone; if you start
 `openfillet` in a terminal without FreeCAD, it offers to do that for you.
 
-Other ways: `pip install git+https://github.com/Amir-Parsian/openfillet`, or without installing, from
-a clone of this repository:
+For the newest code instead of the last release: `pipx install git+https://github.com/Amir-Parsian/openfillet`,
+or without installing, from a clone of this repository:
 
 ```bash
 python -m openfillet
@@ -777,6 +785,9 @@ See [docs/architecture.md](docs/architecture.md) for the design (the desktop app
 threading, history replay, context compaction, transactions) and how to add tools or providers.
 
 ## Development
+
+Bug reports, ideas and code are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how to set up, what a change
+needs and where to start.
 
 ```bash
 python -m pytest tests --ignore=tests/freecad      # unit tests, no FreeCAD needed
